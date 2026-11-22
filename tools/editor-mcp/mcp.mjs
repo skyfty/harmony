@@ -227,6 +227,39 @@ async function main() {
   )
 
   server.registerTool(
+    HARMONY_AGENT_TOOLS.assetDiagnostics,
+    {
+      title: 'Inspect Harmony asset runtime diagnostics',
+      description: 'Inspect catalog resolution, the effective runtime registry entry, cache availability, reference paths, and publish-blocking diagnostics for one asset.',
+      inputSchema: z.object({
+        assetId: z.string().min(1),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => executeTool(() => call('asset.diagnostics', args)),
+  )
+
+  server.registerTool(
+    HARMONY_AGENT_TOOLS.assetRegistryEdit,
+    {
+      title: 'Set a Harmony runtime asset registry entry',
+      description: 'Atomically set one validated asset registry entry with revision protection and undo support. Cached local package entries require the asset to exist in the editor cache.',
+      inputSchema: z.object({
+        expectedRevision: z.number().int().nonnegative(),
+        assetId: z.string().min(1),
+        label: z.string().optional(),
+        entry: z.record(z.string(), z.unknown()),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+    },
+    async (args) => executeTool(() => call('asset.registry_edit', args)),
+  )
+
+  server.registerTool(
     HARMONY_AGENT_TOOLS.catalogSearch,
     {
       title: 'Search Harmony asset catalog',

@@ -7,6 +7,7 @@ import {
   type SceneMaterialProps,
   type SceneMaterialTextureSlot,
   type SceneMaterialType,
+  type SceneAssetRegistryEntry,
   type SceneNode,
   type SceneNodeComponentState,
   type SceneNodeMaterial,
@@ -50,6 +51,7 @@ import { createTextureSettings } from '@schema/material'
 import { PARTICLE_COMPONENT_MAX_BURST } from '@schema/particles/particleSchema'
 import { ensureBehaviorParams } from '@schema/behaviors/definitions'
 import { getRuntimeObject, resolveSceneNodeWorldMatrix, useSceneStore } from '@/stores/sceneStore'
+import { useAssetCacheStore } from '@/stores/assetCacheStore'
 import { createWarpGateNode } from '@/stores/warpGateNodeUtils'
 import { AgentBridgeError } from '@/agent/errors'
 import { setAgentCameraState, setAgentTool } from '@/agent/viewportControl'
@@ -173,6 +175,98 @@ function validateMaterialType(value: unknown, label: string): asserts value is S
       'VALIDATION_FAILED',
       `${label} must be one of: ${HARMONY_MATERIAL_TYPES.join(', ')}`,
     )
+  }
+}
+
+function normalizeAssetRegistryEntry(
+  value: unknown,
+  label: string,
+): SceneAssetRegistryEntry {
+  if (!isRecord(value)) {
+    throw new AgentBridgeError('VALIDATION_FAILED', `${label} must be an object`)
+  }
+  const sourceType = value.sourceType
+  if (sourceType !== 'package' && sourceType !== 'server' && sourceType !== 'url') {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `${label}.sourceType must be package, server, or url`,
+    )
+  }
+
+  const optionalString = (key: string): string | undefined => {
+    const candidate = value[key]
+    if (candidate === undefined || candidate === null) {
+      return undefined
+    }
+    if (typeof candidate !== 'string') {
+      throw new AgentBridgeError('VALIDATION_FAILED', `${label}.${key} must be a string or null`)
+    }
+    return candidate.trim() || undefined
+  }
+  const bytes = value.bytes
+  if (bytes !== undefined && (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0)) {
+    throw new AgentBridgeError('VALIDATION_FAILED', `${label}.bytes must be a non-negative finite number`)
+  }
+
+  const name = optionalString('name')
+  const contentHash = optionalString('contentHash')
+  const contentHashAlgorithm = optionalString('contentHashAlgorithm')
+  const common = {
+    ...(typeof value.assetType === 'string' && value.assetType.trim()
+      ? { assetType: value.assetType.trim() as SceneAssetRegistryEntry['assetType'] }
+      : {}),
+    ...(name ? { name } : {}),
+    ...(typeof bytes === 'number' ? { bytes } : {}),
+    ...(contentHash ? { contentHash } : {}),
+    ...(contentHashAlgorithm
+      ? { contentHashAlgorithm: contentHashAlgorithm as SceneAssetRegistryEntry['contentHashAlgorithm'] }
+      : {}),
+  }
+
+  if (sourceType === 'package') {
+    const zipPath = optionalString('zipPath')
+    const inline = optionalString('inline')
+    if (!zipPath && !inline) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `${label} package entries must contain zipPath or inline data`,
+      )
+    }
+    return {
+      ...common,
+      sourceType,
+      zipPath: zipPath ?? '',
+      ...(inline ? { inline } : {}),
+    }
+  }
+
+  if (sourceType === 'url') {
+    const url = optionalString('url')
+    if (!url) {
+      throw new AgentBridgeError('VALIDATION_FAILED', `${label}.url must be a non-empty string`)
+    }
+    return {
+      ...common,
+      sourceType,
+      url,
+    }
+  }
+
+  const serverAssetId = optionalString('serverAssetId')
+  const fileKey = optionalString('fileKey')
+  const resolvedUrl = optionalString('resolvedUrl')
+  if (!fileKey && !resolvedUrl) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `${label} server entries must contain fileKey or resolvedUrl`,
+    )
+  }
+  return {
+    ...common,
+    sourceType,
+    ...(serverAssetId ? { serverAssetId } : {}),
+    fileKey: fileKey ?? null,
+    resolvedUrl: resolvedUrl ?? null,
   }
 }
 
@@ -1534,6 +1628,43 @@ async function executeOperation(
         preserveWorldPosition: Boolean(operation.parentId),
       })
       return { nodeId: result.node.id, assetId: result.asset.id }
+    }
+    case 'asset.registry.set': {
+      const assetId = operation.assetId.trim()
+      if (!assetId) {
+        throw new AgentBridgeError('VALIDATION_FAILED', 'asset.registry.set.assetId must be non-empty')
+      }
+      const entry = normalizeAssetRegistryEntry(operation.entry, 'asset.registry.set.entry')
+      if (entry.sourceType === 'package' && entry.zipPath === `local::${assetId}`) {
+        const assetCache = useAssetCacheStore()
+        const asset = store.getAsset(assetId)
+        await assetCache.ensureAssetEntry(assetId, { asset })
+        const cacheEntry = assetCache.getEntry(assetId)
+        if (!assetCache.hasCache(assetId)) {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            `local package registry entry for ${assetId} requires a cached asset`,
+            { cacheStatus: cacheEntry.status, cacheError: cacheEntry.error },
+          )
+        }
+        if (entry.bytes === undefined && cacheEntry.size > 0) {
+          entry.bytes = cacheEntry.size
+        }
+        if (!entry.contentHash && cacheEntry.contentHash) {
+          entry.contentHash = cacheEntry.contentHash
+          entry.contentHashAlgorithm = cacheEntry.contentHashAlgorithm as SceneAssetRegistryEntry['contentHashAlgorithm']
+        }
+      }
+      const previousEntry = store.assetRegistry[assetId] ?? null
+      store.assetRegistry = {
+        ...store.assetRegistry,
+        [assetId]: entry,
+      }
+      return {
+        assetId,
+        entry,
+        previousEntry,
+      }
     }
     case 'material.create': {
       if (operation.type !== undefined) {

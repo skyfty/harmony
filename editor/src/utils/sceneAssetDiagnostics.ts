@@ -586,6 +586,31 @@ function resolveEffectiveRegistryEntry(
   return assetRegistry[canonicalAssetId] ?? assetRegistry[assetId] ?? scene.assetRegistry?.[canonicalAssetId] ?? scene.assetRegistry?.[assetId] ?? null
 }
 
+function resolveEffectiveRegistryEntryWithOrigin(
+  scene: AssetLookupScene,
+  assetRegistry: Record<string, SceneAssetRegistryEntry>,
+  assetId: string,
+): {
+  entry: SceneAssetRegistryEntry | null
+  origin: 'scene-override' | 'project-override' | 'asset-registry' | null
+} {
+  const canonicalAssetId = normalizeDiagnosticAssetId(assetId, assetRegistry) ?? assetId
+  const sceneOverride = scene.sceneOverrideAssets?.[canonicalAssetId] ?? scene.sceneOverrideAssets?.[assetId]
+  if (sceneOverride) {
+    return { entry: sceneOverride, origin: 'scene-override' }
+  }
+  const projectOverride = scene.projectOverrideAssets?.[canonicalAssetId] ?? scene.projectOverrideAssets?.[assetId]
+  if (projectOverride) {
+    return { entry: projectOverride, origin: 'project-override' }
+  }
+  const entry = assetRegistry[canonicalAssetId]
+    ?? assetRegistry[assetId]
+    ?? scene.assetRegistry?.[canonicalAssetId]
+    ?? scene.assetRegistry?.[assetId]
+    ?? null
+  return { entry, origin: entry ? 'asset-registry' : null }
+}
+
 function isValidRegistryEntry(entry: SceneAssetRegistryEntry | SceneAssetOverrideEntry | null): boolean {
   if (!entry) {
     return false
@@ -605,6 +630,55 @@ function isValidRegistryEntry(entry: SceneAssetRegistryEntry | SceneAssetOverrid
     resolvedUrl: entry.resolvedUrl,
   })
   return Boolean(resolvedUrl)
+}
+
+export function inspectSceneAssetResolution(
+  scene: AssetLookupScene,
+  assetId: string,
+  assetRegistry: Record<string, SceneAssetRegistryEntry> = scene.assetRegistry ?? {},
+): {
+  requestedAssetId: string
+  canonicalAssetId: string
+  catalogAsset: ProjectAsset | null
+  registryKey: string | null
+  registryOrigin: 'scene-override' | 'project-override' | 'asset-registry' | null
+  registryEntry: SceneAssetRegistryEntry | null
+  runtimeValid: boolean
+  diagnosticCode: 'missing-registry-entry' | 'invalid-registry-entry' | null
+  diagnosticMessage: string | null
+  references: SceneAssetReferenceRecord[]
+} {
+  const requestedAssetId = assetId.trim()
+  const resolution = getCanonicalAssetFromCatalog(scene, assetRegistry, requestedAssetId)
+  const canonicalAssetId = resolution.canonicalAssetId ?? requestedAssetId
+  const { entry, origin } = resolveEffectiveRegistryEntryWithOrigin(scene, assetRegistry, requestedAssetId)
+  const runtimeValid = isValidRegistryEntry(entry)
+  const references = collectSceneAssetReferenceRecords(scene).filter((reference) => (
+    reference.assetId === requestedAssetId
+    || reference.assetId === canonicalAssetId
+    || (normalizeDiagnosticAssetId(reference.assetId, assetRegistry) ?? reference.assetId) === canonicalAssetId
+  ))
+  const diagnosticCode = entry
+    ? (runtimeValid ? null : 'invalid-registry-entry')
+    : 'missing-registry-entry'
+  const diagnosticMessage = diagnosticCode === 'invalid-registry-entry'
+    ? `Asset ${canonicalAssetId} has an invalid export registry entry and cannot be resolved at runtime.`
+    : diagnosticCode === 'missing-registry-entry'
+      ? `Asset ${canonicalAssetId} is referenced by the scene, but no matching runtime registry entry exists.`
+      : null
+
+  return {
+    requestedAssetId,
+    canonicalAssetId,
+    catalogAsset: resolution.asset,
+    registryKey: entry ? canonicalAssetId : null,
+    registryOrigin: origin,
+    registryEntry: entry,
+    runtimeValid,
+    diagnosticCode,
+    diagnosticMessage,
+    references,
+  }
 }
 
 function collectCanonicalReferenceMap(

@@ -8801,6 +8801,7 @@ function createContentHistoryEntry(store: SceneState): SceneHistoryEntry {
     nodes: cloneSceneNodes(store.nodes),
     materials: cloneSceneMaterials(store.materials),
     groundSettings: resolveGroundSettingsFromNodes(store.nodes, store.groundSettings),
+    assetRegistry: cloneSceneAssetRegistry(store.assetRegistry),
   }
 }
 
@@ -9186,6 +9187,7 @@ function applyHistoryEntry(store: SceneState, entry: SceneHistoryEntry): void {
       replaceSceneNodes(store, cloneSceneNodes(entry.nodes))
       store.materials = cloneSceneMaterials(entry.materials)
       store.groundSettings = cloneGroundSettings(entry.groundSettings)
+      store.assetRegistry = cloneSceneAssetRegistry(entry.assetRegistry)
       break
     }
     case 'asset-catalog': {
@@ -11221,6 +11223,7 @@ export const useSceneStore = defineStore('scene', {
         )
         this.materials = cloneSceneMaterials(before.materials)
         this.groundSettings = cloneGroundSettings(before.groundSettings)
+        this.assetRegistry = cloneSceneAssetRegistry(before.assetRegistry)
         this.setSelection(this.selectedNodeIds)
         await this.refreshRuntimeState({ showOverlay: false, refreshViewport: false })
         throw error

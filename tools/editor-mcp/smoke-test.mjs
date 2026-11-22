@@ -28,6 +28,8 @@ try {
     'harmony_editor_status',
     'harmony_editor_wait',
     'harmony_scene_query',
+    'harmony_asset_diagnostics',
+    'harmony_asset_registry_edit',
     'harmony_catalog_search',
     'harmony_component_schema',
     'harmony_apply_operations',

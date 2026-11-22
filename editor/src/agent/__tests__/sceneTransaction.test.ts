@@ -2,7 +2,10 @@ import * as THREE from 'three'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSceneStore } from '@/stores/sceneStore'
+import { useAssetCacheStore } from '@/stores/assetCacheStore'
 import type { ProjectAsset } from '@/types/project-asset'
+import { applySceneOperations } from '@/agent/operations'
+import { queryScene } from '@/agent/query'
 
 describe('Agent scene transactions', () => {
   beforeEach(() => {
@@ -113,6 +116,94 @@ describe('Agent scene transactions', () => {
 
     await store.redo()
     expect(store.findAssetInCatalog(asset.id)?.name).toBe('Agent texture')
+    vi.clearAllTimers()
+  })
+
+  it('repairs a cached local asset registry entry as one undoable revision', async () => {
+    const store = useSceneStore()
+    vi.spyOn(store, 'flushPendingSceneAutoSave').mockResolvedValue(null)
+    const assetId = 'cached-model-asset'
+    const assetCache = useAssetCacheStore()
+    Object.assign(assetCache.ensureEntry(assetId), {
+      status: 'cached',
+      blob: new Blob(['glb'], { type: 'model/gltf-binary' }),
+      size: 3,
+      mimeType: 'model/gltf-binary',
+      filename: 'cached-model.glb',
+    })
+    const object = new THREE.Group()
+    object.name = 'Cached model root'
+    const node = store.addSceneNode({
+      nodeType: 'Group',
+      object,
+      name: object.name,
+    })
+    node.sourceAssetId = assetId
+
+    const initialRevision = store.sceneRevision
+    const initialUndoCount = store.undoStack.length
+    const result = await applySceneOperations(store, {
+      expectedRevision: initialRevision,
+      operations: [{
+        op: 'asset.registry.set',
+        assetId,
+        entry: {
+          sourceType: 'package',
+          zipPath: `local::${assetId}`,
+          assetType: 'model',
+          name: 'Cached model',
+        },
+      }],
+    })
+
+    expect(result.afterRevision).toBe(initialRevision + 1)
+    expect(store.undoStack).toHaveLength(initialUndoCount + 1)
+    expect(store.assetRegistry[assetId]).toMatchObject({
+      sourceType: 'package',
+      zipPath: `local::${assetId}`,
+      bytes: 3,
+    })
+    expect(queryScene(store, { assetId }).assets?.[0]).toMatchObject({
+      requestedAssetId: assetId,
+      canonicalAssetId: assetId,
+      runtimeValid: true,
+      diagnosticCode: null,
+      registryEntry: {
+        sourceType: 'package',
+        validForRuntime: true,
+        zipPath: `local::${assetId}`,
+      },
+      cache: {
+        status: 'cached',
+        hasData: true,
+        size: 3,
+      },
+    })
+
+    await store.undo()
+    expect(store.assetRegistry[assetId]).toBeUndefined()
+    vi.clearAllTimers()
+  })
+
+  it('rejects invalid registry entries without changing scene history', async () => {
+    const store = useSceneStore()
+    const initialRevision = store.sceneRevision
+    const initialUndoCount = store.undoStack.length
+
+    await expect(applySceneOperations(store, {
+      operations: [{
+        op: 'asset.registry.set',
+        assetId: 'invalid-entry-asset',
+        entry: {
+          sourceType: 'url',
+          url: '   ',
+        },
+      }],
+    })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+
+    expect(store.sceneRevision).toBe(initialRevision)
+    expect(store.undoStack).toHaveLength(initialUndoCount)
+    expect(store.assetRegistry['invalid-entry-asset']).toBeUndefined()
     vi.clearAllTimers()
   })
 })

@@ -4,6 +4,7 @@ import type {
   SceneMaterialProps,
   SceneMaterialTextureSlot,
   SceneMaterialType,
+  SceneAssetRegistryEntry,
   Vector3Like,
 } from './core'
 
@@ -241,6 +242,7 @@ export interface HarmonySceneQueryResult {
   sceneRevision: number
   totalMatched: number
   nodes: HarmonyNodeSummary[]
+  assets?: HarmonyAssetResolutionSnapshot[]
   nextCursor: string | null
 }
 
@@ -265,6 +267,45 @@ export interface HarmonyAssetSummary {
 export interface HarmonyAssetSearchResult {
   assets: HarmonyAssetSummary[]
   nextCursor: string | null
+}
+
+export interface HarmonyAssetRegistryEntrySnapshot {
+  sourceType: string
+  validForRuntime: boolean
+  assetType: string | null
+  name: string | null
+  bytes: number | null
+  serverAssetId: string | null
+  fileKey: string | null
+  zipPath: string | null
+  hasInline: boolean
+  hasUrl: boolean
+  urlOrigin: string | null
+  resolvedUrlOrigin: string | null
+}
+
+export interface HarmonyAssetCacheSnapshot {
+  status: 'idle' | 'downloading' | 'cached' | 'error'
+  hasData: boolean
+  size: number
+  mimeType: string | null
+  filename: string | null
+  downloadUrlOrigin: string | null
+  contentHash: string | null
+}
+
+export interface HarmonyAssetResolutionSnapshot {
+  requestedAssetId: string
+  canonicalAssetId: string
+  catalogAsset: HarmonyAssetSummary | null
+  registryKey: string | null
+  registryOrigin: 'scene-override' | 'project-override' | 'asset-registry' | null
+  registryEntry: HarmonyAssetRegistryEntrySnapshot | null
+  cache: HarmonyAssetCacheSnapshot
+  runtimeValid: boolean
+  diagnosticCode: 'missing-registry-entry' | 'invalid-registry-entry' | null
+  diagnosticMessage: string | null
+  referencePaths: string[]
 }
 
 export type HarmonyLocalAssetImportType =
@@ -388,6 +429,11 @@ export type HarmonyOperation =
       position: Vector3Like
       rotation?: Vector3Like
       scale?: Vector3Like
+    }
+  | {
+      op: 'asset.registry.set'
+      assetId: string
+      entry: SceneAssetRegistryEntry
     }
   | {
       op: 'material.create'
@@ -538,6 +584,8 @@ export const HARMONY_AGENT_METHODS = {
   status: 'editor.status',
   wait: 'editor.wait',
   sceneQuery: 'scene.query',
+  assetDiagnostics: 'asset.diagnostics',
+  assetRegistryEdit: 'asset.registry_edit',
   catalogSearch: 'catalog.search',
   componentSchema: 'component.schema',
   sceneApply: 'scene.apply',
@@ -555,6 +603,8 @@ export const HARMONY_AGENT_TOOLS = {
   status: 'harmony_editor_status',
   wait: 'harmony_editor_wait',
   sceneQuery: 'harmony_scene_query',
+  assetDiagnostics: 'harmony_asset_diagnostics',
+  assetRegistryEdit: 'harmony_asset_registry_edit',
   catalogSearch: 'harmony_catalog_search',
   componentSchema: 'harmony_component_schema',
   apply: 'harmony_apply_operations',
@@ -588,6 +638,7 @@ export const HARMONY_AGENT_OPERATION_NAMES = [
   'component.remove',
   'component.set_enabled',
   'asset.place',
+  'asset.registry.set',
   'material.create',
   'material.update',
   'material.apply_asset',

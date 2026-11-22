@@ -56,6 +56,7 @@ export type SceneHistoryEntry =
       nodes: SceneNode[]
       materials: SceneMaterial[]
       groundSettings: GroundSettings
+      assetRegistry: Record<string, SceneAssetRegistryEntry>
     }
   | {
       kind: 'batch'

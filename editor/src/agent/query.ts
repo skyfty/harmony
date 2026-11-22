@@ -10,6 +10,7 @@ import type {
   HarmonyAssetSearchQuery,
   HarmonyAssetSearchResult,
   HarmonyAssetSummary,
+  HarmonyAssetResolutionSnapshot,
   HarmonyBounds,
   HarmonyComponentSnapshot,
   HarmonyGeometrySnapshot,
@@ -25,6 +26,8 @@ import {
 } from '@/stores/sceneStore'
 import type { ProjectAsset } from '@/types/project-asset'
 import { extractSurfaceImageMetadataFromUserData } from '@/utils/surfaceImageDecal'
+import { inspectSceneAssetResolution } from '@/utils/sceneAssetDiagnostics'
+import { useAssetCacheStore } from '@/stores/assetCacheStore'
 
 type SceneStore = ReturnType<typeof useSceneStore>
 
@@ -295,6 +298,9 @@ export function queryScene(store: SceneStore, query: HarmonySceneQuery = {}): Ha
 
   const page = matched.slice(offset, offset + limit)
   const nextOffset = offset + page.length
+  const assets = query.assetId?.trim()
+    ? [toAssetResolutionSnapshot(store, query.assetId.trim())]
+    : undefined
   return {
     sceneId: store.currentSceneId,
     sceneName: store.currentSceneMeta?.name ?? null,
@@ -307,7 +313,70 @@ export function queryScene(store: SceneStore, query: HarmonySceneQuery = {}): Ha
       query.includeMaterials === true,
       query.includeGeometry === true,
     )),
+    ...(assets ? { assets } : {}),
     nextCursor: nextOffset < matched.length ? String(nextOffset) : null,
+  }
+}
+
+function toUrlOrigin(value: string | null | undefined): string | null {
+  const normalized = typeof value === 'string' ? value.trim() : ''
+  if (!normalized) {
+    return null
+  }
+  try {
+    return new URL(normalized).origin
+  } catch {
+    return null
+  }
+}
+
+function toAssetResolutionSnapshot(
+  store: SceneStore,
+  assetId: string,
+): HarmonyAssetResolutionSnapshot {
+  const inspection = inspectSceneAssetResolution(
+    {
+      ...store,
+      assetRegistry: store.assetRegistry ?? {},
+    } as never,
+    assetId,
+    store.assetRegistry ?? {},
+  )
+  const cacheEntry = useAssetCacheStore().getEntry(inspection.canonicalAssetId)
+  const entry = inspection.registryEntry
+  return {
+    requestedAssetId: inspection.requestedAssetId,
+    canonicalAssetId: inspection.canonicalAssetId,
+    catalogAsset: inspection.catalogAsset ? toAssetSummary(inspection.catalogAsset) : null,
+    registryKey: inspection.registryKey,
+    registryOrigin: inspection.registryOrigin,
+    registryEntry: entry ? {
+      sourceType: entry.sourceType,
+      validForRuntime: inspection.runtimeValid,
+      assetType: entry.assetType ?? null,
+      name: entry.name ?? null,
+      bytes: typeof entry.bytes === 'number' ? entry.bytes : null,
+      serverAssetId: entry.sourceType === 'server' ? entry.serverAssetId?.trim() || null : null,
+      fileKey: entry.sourceType === 'server' ? entry.fileKey?.trim() || null : null,
+      zipPath: entry.sourceType === 'package' ? entry.zipPath?.trim() || null : null,
+      hasInline: entry.sourceType === 'package' && Boolean(entry.inline?.trim?.()),
+      hasUrl: entry.sourceType === 'url' && Boolean(entry.url?.trim?.()),
+      urlOrigin: entry.sourceType === 'url' ? toUrlOrigin(entry.url) : null,
+      resolvedUrlOrigin: entry.sourceType === 'server' ? toUrlOrigin(entry.resolvedUrl) : null,
+    } : null,
+    cache: {
+      status: cacheEntry.status,
+      hasData: Boolean(cacheEntry.blob || cacheEntry.bytes),
+      size: cacheEntry.size,
+      mimeType: cacheEntry.mimeType,
+      filename: cacheEntry.filename,
+      downloadUrlOrigin: toUrlOrigin(cacheEntry.downloadUrl),
+      contentHash: cacheEntry.contentHash ?? null,
+    },
+    runtimeValid: inspection.runtimeValid,
+    diagnosticCode: inspection.diagnosticCode,
+    diagnosticMessage: inspection.diagnosticMessage,
+    referencePaths: inspection.references.map((reference) => reference.path),
   }
 }
 

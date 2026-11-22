@@ -258,6 +258,13 @@ async function executeRequest(
     }
     case 'scene.query':
       return queryScene(store, params as HarmonySceneQuery)
+    case 'asset.diagnostics': {
+      const assetId = typeof params.assetId === 'string' ? params.assetId.trim() : ''
+      if (!assetId) {
+        throw new AgentBridgeError('VALIDATION_FAILED', 'assetId must be a non-empty string')
+      }
+      return queryScene(store, { assetId, limit: 100 }).assets?.[0] ?? null
+    }
     case 'catalog.search':
       return searchCatalog(store, params)
     case 'component.schema':
@@ -272,6 +279,31 @@ async function executeRequest(
         captureScreenshot: screenshotProvider ?? undefined,
       })
       return { ...result, sessionId: getSessionId() }
+    }
+    case 'asset.registry_edit': {
+      if (state.paused) {
+        throw new AgentBridgeError('WRITE_LEASE_DENIED', 'Agent writes are paused in the editor')
+      }
+      const assetId = typeof params.assetId === 'string' ? params.assetId.trim() : ''
+      if (!assetId) {
+        throw new AgentBridgeError('VALIDATION_FAILED', 'assetId must be a non-empty string')
+      }
+      const expectedRevision = typeof params.expectedRevision === 'number'
+        ? params.expectedRevision
+        : undefined
+      const result = await applySceneOperations(store, {
+        expectedRevision,
+        label: typeof params.label === 'string' ? params.label : `Set registry entry for ${assetId}`,
+        atomic: true,
+        operations: [{
+          op: 'asset.registry.set',
+          assetId,
+          entry: params.entry as never,
+        }],
+      }, {
+        captureScreenshot: screenshotProvider ?? undefined,
+      })
+      return { ...result, assetId, sessionId: getSessionId() }
     }
     case 'asset.import_local': {
       if (state.paused) {
