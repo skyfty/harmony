@@ -14,8 +14,12 @@ import { computeBoxExtentsAlongBasis } from '@schema/instancedMeshTiling'
 
 import {
   WALL_COMPONENT_TYPE,
+  WALL_DEFAULT_BODY_HEIGHT,
+  WALL_DEFAULT_BODY_OFFSET_Y,
   WALL_DEFAULT_HEIGHT,
+  WALL_DEFAULT_POST_HEIGHT,
   WALL_DEFAULT_POST_SPACING,
+  WALL_DEFAULT_POST_WIDTH,
   WALL_DEFAULT_REPEAT_INSTANCE_STEP,
   WALL_DEFAULT_THICKNESS,
   WALL_DEFAULT_WIDTH,
@@ -24,8 +28,22 @@ import {
   WALL_MIN_POST_SPACING,
   WALL_MIN_THICKNESS,
   WALL_MIN_WIDTH,
+  WALL_TEXTURE_OFFSET_MAX,
+  WALL_TEXTURE_OFFSET_MIN,
+  WALL_TEXTURE_REPEAT_MAX,
+  WALL_TEXTURE_REPEAT_MIN,
+  createDefaultWallTextureMapping,
+  normalizeWallBodyTextureLayout,
+  normalizeWallBodyVerticalAnchor,
+  normalizeWallPostFacing,
+  normalizeWallTextureMapping,
+  type WallBodyTextureLayout,
+  type WallBodyVerticalAnchor,
   type WallForwardAxis,
   type WallModelOrientation,
+  type WallPostFacing,
+  type WallTextureMapping,
+  type WallTextureWrapMode,
   type WallUvAxis,
   type WallRenderMode,
   type WallComponentProps,
@@ -41,6 +59,10 @@ const localHeight = ref<string>(String(WALL_DEFAULT_HEIGHT))
 const localWidth = ref<string>(String(WALL_DEFAULT_WIDTH))
 const localRepeatInstanceStep = ref<string>(String(WALL_DEFAULT_REPEAT_INSTANCE_STEP))
 const localPostSpacing = ref<string>(String(WALL_DEFAULT_POST_SPACING))
+const localPostWidth = ref<string>(String(WALL_DEFAULT_POST_WIDTH))
+const localPostHeight = ref<string>(String(WALL_DEFAULT_POST_HEIGHT))
+const localBodyHeight = ref<string>(String(WALL_DEFAULT_BODY_HEIGHT))
+const localBodyOffsetY = ref<string>(String(WALL_DEFAULT_BODY_OFFSET_Y))
 
 const isSyncingFromScene = ref(false)
 const isApplyingDimensions = ref(false)
@@ -228,12 +250,74 @@ const WALL_RENDER_MODE_ITEMS: Array<{ title: string; value: WallRenderMode }> = 
   { title: 'Texture', value: 'texture' },
 ]
 
+const WALL_TEXTURE_WRAP_ITEMS: Array<{ title: string; value: WallTextureWrapMode }> = [
+  { title: 'Repeat', value: 'repeat' },
+  { title: 'Clamp', value: 'clamp' },
+]
+
+const WALL_POST_FACING_ITEMS: Array<{ title: string; value: WallPostFacing }> = [
+  { title: 'Along Wall', value: 'wall' },
+  { title: 'Face Camera', value: 'camera' },
+]
+
+const WALL_BODY_TEXTURE_LAYOUT_ITEMS: Array<{ title: string; value: WallBodyTextureLayout }> = [
+  { title: 'Stretch', value: 'stretch' },
+  { title: 'Repeat', value: 'repeat' },
+]
+
+const WALL_BODY_VERTICAL_ANCHOR_ITEMS: Array<{ title: string; value: WallBodyVerticalAnchor }> = [
+  { title: 'Fill', value: 'fill' },
+  { title: 'Top', value: 'top' },
+  { title: 'Center', value: 'center' },
+  { title: 'Bottom', value: 'bottom' },
+]
+
+const WALL_TEXTURE_MAPPING_PARTS: Array<{ title: string; value: WallTexturePart }> = [
+  { title: 'Body', value: 'body' },
+  { title: 'Post', value: 'post' },
+  { title: 'Head', value: 'head' },
+  { title: 'Foot', value: 'foot' },
+]
+
+function resolveWallTextureMappingValue(part: WallTexturePart): WallTextureMapping {
+  const propKey = `${part}TextureMapping` as
+    | 'bodyTextureMapping'
+    | 'postTextureMapping'
+    | 'headTextureMapping'
+    | 'footTextureMapping'
+  return normalizeWallTextureMapping(
+    (wallComponent.value?.props as any)?.[propKey],
+    createDefaultWallTextureMapping(),
+  )
+}
+
+const wallTextureMappingRows = computed(() => WALL_TEXTURE_MAPPING_PARTS.map((part) => ({
+  ...part,
+  mapping: resolveWallTextureMappingValue(part.value),
+})))
+
+const wallPostFacing = computed<WallPostFacing>(() => normalizeWallPostFacing(
+  (wallComponent.value?.props as any)?.postFacing,
+  'wall',
+))
+
+const wallBodyTextureLayout = computed<WallBodyTextureLayout>(() => normalizeWallBodyTextureLayout(
+  (wallComponent.value?.props as any)?.bodyTextureLayout,
+  'stretch',
+))
+
+const wallBodyVerticalAnchor = computed<WallBodyVerticalAnchor>(() => normalizeWallBodyVerticalAnchor(
+  (wallComponent.value?.props as any)?.bodyVerticalAnchor,
+  'fill',
+))
+
 const cornerModels = computed<WallCornerModelRow[]>(() => {
   const raw = wallComponent.value?.props?.cornerModels
   return Array.isArray(raw) ? (raw as WallCornerModelRow[]) : []
 })
 
 const wallBaseOffsetModelValue = computed(() => normalizeOffsetLocal((wallComponent.value?.props as any)?.wallBaseOffsetLocal))
+const wallPostOffsetModelValue = computed(() => normalizeOffsetLocal((wallComponent.value?.props as any)?.postOffsetLocal))
 
 function toFixedTwoDecimals(value: number): number {
   return Math.round(value * 100) / 100
@@ -502,6 +586,26 @@ watch(
       Number.isFinite((props as any).postSpacingMeters)
         ? Math.max(WALL_MIN_POST_SPACING, Number((props as any).postSpacingMeters))
         : WALL_DEFAULT_POST_SPACING,
+    )
+    localPostWidth.value = String(
+      Number.isFinite((props as any).postWidthMeters)
+        ? Math.max(0, Number((props as any).postWidthMeters))
+        : WALL_DEFAULT_POST_WIDTH,
+    )
+    localPostHeight.value = String(
+      Number.isFinite((props as any).postHeightMeters)
+        ? Math.max(0, Number((props as any).postHeightMeters))
+        : WALL_DEFAULT_POST_HEIGHT,
+    )
+    localBodyHeight.value = String(
+      Number.isFinite((props as any).bodyHeightMeters)
+        ? Math.max(0, Number((props as any).bodyHeightMeters))
+        : WALL_DEFAULT_BODY_HEIGHT,
+    )
+    localBodyOffsetY.value = String(
+      Number.isFinite((props as any).bodyOffsetY)
+        ? Number((props as any).bodyOffsetY)
+        : WALL_DEFAULT_BODY_OFFSET_Y,
     )
     nextTick(() => {
       isSyncingFromScene.value = false
@@ -1501,6 +1605,219 @@ function applyPostSpacingUpdate(rawValue: unknown) {
   sceneStore.updateNodeComponentProps(nodeId, component.id, { postSpacingMeters: nextValue } as any)
 }
 
+function applyBodyTextureLayout(rawValue: unknown): void {
+  if (isSyncingFromScene.value) {
+    return
+  }
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  const next = normalizeWallBodyTextureLayout(rawValue, 'stretch')
+  if (!nodeId || !component || next === wallBodyTextureLayout.value) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, { bodyTextureLayout: next } as any)
+}
+
+function applyBodyVerticalAnchor(rawValue: unknown): void {
+  if (isSyncingFromScene.value) {
+    return
+  }
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  const next = normalizeWallBodyVerticalAnchor(rawValue, 'fill')
+  if (!nodeId || !component || next === wallBodyVerticalAnchor.value) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, { bodyVerticalAnchor: next } as any)
+}
+
+function applyBodyNumericUpdate(
+  key: 'bodyHeightMeters' | 'bodyOffsetY',
+  rawValue: unknown,
+): void {
+  if (isSyncingFromScene.value) {
+    return
+  }
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  if (!nodeId || !component) {
+    return
+  }
+  const numeric = typeof rawValue === 'number' ? rawValue : Number(rawValue)
+  if (!Number.isFinite(numeric)) {
+    return
+  }
+  const nextValue = key === 'bodyHeightMeters' ? Math.max(0, numeric) : numeric
+  const current = Number((component.props as any)?.[key])
+  if (key === 'bodyHeightMeters') {
+    localBodyHeight.value = String(nextValue)
+  } else {
+    localBodyOffsetY.value = String(nextValue)
+  }
+  if (Number.isFinite(current) && Math.abs(current - nextValue) <= 1e-6) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, { [key]: nextValue } as any)
+}
+
+function normalizePostDimension(value: unknown): number {
+  const raw = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(raw)) {
+    return 0
+  }
+  return Math.max(0, raw)
+}
+
+function applyPostDimensionUpdate(
+  key: 'postWidthMeters' | 'postHeightMeters',
+  rawValue: unknown,
+) {
+  if (isSyncingFromScene.value) {
+    return
+  }
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  if (!nodeId || !component) {
+    return
+  }
+  const nextValue = normalizePostDimension(rawValue)
+  const currentValue = normalizePostDimension((component.props as any)?.[key])
+  if (key === 'postWidthMeters') {
+    localPostWidth.value = String(nextValue)
+  } else {
+    localPostHeight.value = String(nextValue)
+  }
+  if (Math.abs(currentValue - nextValue) <= 1e-6) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, { [key]: nextValue } as any)
+}
+
+function updateWallPostOffsetAxis(axis: 'x' | 'y' | 'z', rawValue: string): void {
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  if (!nodeId || !component) {
+    return
+  }
+  const value = toFixedTwoDecimals(Number(rawValue))
+  if (!Number.isFinite(value)) {
+    return
+  }
+  const current = normalizeOffsetLocal((component.props as any)?.postOffsetLocal)
+  if (Math.abs(current[axis] - value) <= 1e-6) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, {
+    postOffsetLocal: {
+      ...current,
+      [axis]: value,
+    },
+  } as any)
+}
+
+function resetWallPostOffset(): void {
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  if (!nodeId || !component) {
+    return
+  }
+  const current = normalizeOffsetLocal((component.props as any)?.postOffsetLocal)
+  if (Math.abs(current.x) <= 1e-6 && Math.abs(current.y) <= 1e-6 && Math.abs(current.z) <= 1e-6) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, {
+    postOffsetLocal: { x: 0, y: 0, z: 0 },
+  } as any)
+}
+
+function wallTextureMappingPropKey(
+  part: WallTexturePart,
+): 'bodyTextureMapping' | 'postTextureMapping' | 'headTextureMapping' | 'footTextureMapping' {
+  return `${part}TextureMapping` as
+    | 'bodyTextureMapping'
+    | 'postTextureMapping'
+    | 'headTextureMapping'
+    | 'footTextureMapping'
+}
+
+function updateWallTextureMapping(
+  part: WallTexturePart,
+  update: (mapping: WallTextureMapping) => WallTextureMapping,
+): void {
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  if (!nodeId || !component || isSyncingFromScene.value) {
+    return
+  }
+  const current = resolveWallTextureMappingValue(part)
+  const next = normalizeWallTextureMapping(update(current), current)
+  if (JSON.stringify(current) === JSON.stringify(next)) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, {
+    [wallTextureMappingPropKey(part)]: next,
+  } as any)
+}
+
+function applyWallTextureMappingNumber(
+  part: WallTexturePart,
+  group: 'repeat' | 'offset',
+  axis: 'u' | 'v',
+  rawValue: unknown,
+): void {
+  const numeric = typeof rawValue === 'number' ? rawValue : Number(rawValue)
+  if (!Number.isFinite(numeric)) {
+    return
+  }
+  const min = group === 'repeat' ? WALL_TEXTURE_REPEAT_MIN : WALL_TEXTURE_OFFSET_MIN
+  const max = group === 'repeat' ? WALL_TEXTURE_REPEAT_MAX : WALL_TEXTURE_OFFSET_MAX
+  updateWallTextureMapping(part, (mapping) => ({
+    ...mapping,
+    [group]: {
+      ...mapping[group],
+      [axis]: Math.max(min, Math.min(max, numeric)),
+    },
+  }))
+}
+
+function applyWallTextureWrap(
+  part: WallTexturePart,
+  axis: 'u' | 'v',
+  rawValue: unknown,
+): void {
+  const value: WallTextureWrapMode = rawValue === 'repeat' ? 'repeat' : 'clamp'
+  updateWallTextureMapping(part, (mapping) => ({
+    ...mapping,
+    wrap: {
+      ...mapping.wrap,
+      [axis]: value,
+    },
+  }))
+}
+
+function resetWallTextureMapping(part: WallTexturePart): void {
+  const next = createDefaultWallTextureMapping()
+  const current = resolveWallTextureMappingValue(part)
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  if (!nodeId || !component || JSON.stringify(current) === JSON.stringify(next)) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, {
+    [wallTextureMappingPropKey(part)]: next,
+  } as any)
+}
+
+function applyWallPostFacing(rawValue: unknown): void {
+  const nodeId = selectedNodeId.value
+  const component = wallComponent.value
+  const next = normalizeWallPostFacing(rawValue, 'wall')
+  if (!nodeId || !component || next === wallPostFacing.value) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(nodeId, component.id, { postFacing: next } as any)
+}
+
 async function resolveBodyAssetAutoFitRepeatInstanceStep(
   assetId: string,
   orientation: WallModelOrientation,
@@ -1713,6 +2030,117 @@ async function handleAutoFitRepeatInstanceStep(): Promise<void> {
             <p class="hint-text">
               Texture mode renders alpha-tested wall sheets. Transparent pixels do not render; collision keeps the full wall outline.
             </p>
+            <div class="wall-texture-mapping-section">
+              <div class="wall-texture-mapping-heading">
+                <span>UV Mapping</span>
+                <v-select
+                  v-if="postTextureAsset"
+                  density="compact"
+                  variant="underlined"
+                  label="Post Facing"
+                  hide-details
+                  :items="WALL_POST_FACING_ITEMS"
+                  item-title="title"
+                  item-value="value"
+                  :model-value="wallPostFacing"
+                  @update:modelValue="applyWallPostFacing"
+                />
+              </div>
+              <details
+                v-for="row in wallTextureMappingRows"
+                :key="row.value"
+                class="wall-texture-mapping-details"
+                :open="row.value === 'body' || row.value === 'post'"
+              >
+                <summary>
+                  <span>{{ row.title }}</span>
+                  <span class="wall-texture-mapping-summary">
+                    R {{ row.mapping.repeat.u }}×{{ row.mapping.repeat.v }}
+                    · O {{ row.mapping.offset.u }},{{ row.mapping.offset.v }}
+                  </span>
+                </summary>
+                <div class="wall-texture-mapping-grid">
+                  <v-text-field
+                    density="compact"
+                    variant="underlined"
+                    type="number"
+                    label="Repeat U"
+                    hide-details
+                    :min="WALL_TEXTURE_REPEAT_MIN"
+                    :max="WALL_TEXTURE_REPEAT_MAX"
+                    step="0.1"
+                    :model-value="row.mapping.repeat.u"
+                    @update:modelValue="applyWallTextureMappingNumber(row.value, 'repeat', 'u', $event)"
+                  />
+                  <v-text-field
+                    density="compact"
+                    variant="underlined"
+                    type="number"
+                    label="Repeat V"
+                    hide-details
+                    :min="WALL_TEXTURE_REPEAT_MIN"
+                    :max="WALL_TEXTURE_REPEAT_MAX"
+                    step="0.1"
+                    :model-value="row.mapping.repeat.v"
+                    @update:modelValue="applyWallTextureMappingNumber(row.value, 'repeat', 'v', $event)"
+                  />
+                  <v-text-field
+                    density="compact"
+                    variant="underlined"
+                    type="number"
+                    label="Offset U"
+                    hide-details
+                    :min="WALL_TEXTURE_OFFSET_MIN"
+                    :max="WALL_TEXTURE_OFFSET_MAX"
+                    step="0.01"
+                    :model-value="row.mapping.offset.u"
+                    @update:modelValue="applyWallTextureMappingNumber(row.value, 'offset', 'u', $event)"
+                  />
+                  <v-text-field
+                    density="compact"
+                    variant="underlined"
+                    type="number"
+                    label="Offset V"
+                    hide-details
+                    :min="WALL_TEXTURE_OFFSET_MIN"
+                    :max="WALL_TEXTURE_OFFSET_MAX"
+                    step="0.01"
+                    :model-value="row.mapping.offset.v"
+                    @update:modelValue="applyWallTextureMappingNumber(row.value, 'offset', 'v', $event)"
+                  />
+                  <v-select
+                    density="compact"
+                    variant="underlined"
+                    label="Wrap U"
+                    hide-details
+                    :items="WALL_TEXTURE_WRAP_ITEMS"
+                    item-title="title"
+                    item-value="value"
+                    :model-value="row.mapping.wrap.u"
+                    @update:modelValue="applyWallTextureWrap(row.value, 'u', $event)"
+                  />
+                  <v-select
+                    density="compact"
+                    variant="underlined"
+                    label="Wrap V"
+                    hide-details
+                    :items="WALL_TEXTURE_WRAP_ITEMS"
+                    item-title="title"
+                    item-value="value"
+                    :model-value="row.mapping.wrap.v"
+                    @update:modelValue="applyWallTextureWrap(row.value, 'v', $event)"
+                  />
+                </div>
+                <v-btn
+                  density="compact"
+                  variant="text"
+                  size="small"
+                  prepend-icon="mdi-restore"
+                  text="Reset mapping"
+                  @click="resetWallTextureMapping(row.value)"
+                />
+              </details>
+            </div>
             <div class="asset-pair-panel">
               <div class="asset-pair-grid asset-pair-grid--stacked">
                 <div class="asset-pair-item">
@@ -1745,6 +2173,40 @@ async function handleAutoFitRepeatInstanceStep(): Promise<void> {
                       @keydown.enter.prevent="applyPostSpacingUpdate(localPostSpacing)"
                     />
                   </div>
+                  <div class="wall-post-geometry-grid">
+                    <v-text-field
+                      density="compact"
+                      variant="underlined"
+                      type="text"
+                      label="Post Width (m)"
+                      hint="0 = auto"
+                      persistent-hint
+                      v-model="localPostWidth"
+                      inputmode="decimal"
+                      @blur="applyPostDimensionUpdate('postWidthMeters', localPostWidth)"
+                      @keydown.enter.prevent="applyPostDimensionUpdate('postWidthMeters', localPostWidth)"
+                    />
+                    <v-text-field
+                      density="compact"
+                      variant="underlined"
+                      type="text"
+                      label="Post Height (m)"
+                      hint="0 = full wall"
+                      persistent-hint
+                      v-model="localPostHeight"
+                      inputmode="decimal"
+                      @blur="applyPostDimensionUpdate('postHeightMeters', localPostHeight)"
+                      @keydown.enter.prevent="applyPostDimensionUpdate('postHeightMeters', localPostHeight)"
+                    />
+                  </div>
+                  <InspectorVectorControls
+                    label="Post Offset (m)"
+                    :model-value="wallPostOffsetModelValue"
+                    :step="0.01"
+                    :disabled="!wallComponent"
+                    @dblclick:label="resetWallPostOffset"
+                    @update:axis="updateWallPostOffsetAxis"
+                  />
                 </div>
 
                 <div class="asset-pair-item">
@@ -1759,8 +2221,56 @@ async function handleAutoFitRepeatInstanceStep(): Promise<void> {
                       />
                     </div>
                     <p class="hint-text">
-                      Body fills the height remaining after Head and Foot. With Post enabled, one Body image is fitted per bay.
+                      Height 0 fills the Body zone. Stretch fits one image per bay/continuous wall chain; Repeat tiles continuously along the wall.
                     </p>
+                  </div>
+                  <div class="wall-body-layout-grid">
+                    <v-select
+                      density="compact"
+                      variant="underlined"
+                      label="Body Layout"
+                      hide-details
+                      :items="WALL_BODY_TEXTURE_LAYOUT_ITEMS"
+                      item-title="title"
+                      item-value="value"
+                      :model-value="wallBodyTextureLayout"
+                      @update:modelValue="applyBodyTextureLayout"
+                    />
+                    <v-text-field
+                      density="compact"
+                      variant="underlined"
+                      type="text"
+                      label="Body Height (m)"
+                      hint="0 = fill"
+                      persistent-hint
+                      v-model="localBodyHeight"
+                      inputmode="decimal"
+                      @blur="applyBodyNumericUpdate('bodyHeightMeters', localBodyHeight)"
+                      @keydown.enter.prevent="applyBodyNumericUpdate('bodyHeightMeters', localBodyHeight)"
+                    />
+                    <v-select
+                      density="compact"
+                      variant="underlined"
+                      label="Vertical Anchor"
+                      hide-details
+                      :items="WALL_BODY_VERTICAL_ANCHOR_ITEMS"
+                      item-title="title"
+                      item-value="value"
+                      :model-value="wallBodyVerticalAnchor"
+                      @update:modelValue="applyBodyVerticalAnchor"
+                    />
+                    <v-text-field
+                      density="compact"
+                      variant="underlined"
+                      type="text"
+                      label="Y Offset (m)"
+                      hint="Positive = up"
+                      persistent-hint
+                      v-model="localBodyOffsetY"
+                      inputmode="decimal"
+                      @blur="applyBodyNumericUpdate('bodyOffsetY', localBodyOffsetY)"
+                      @keydown.enter.prevent="applyBodyNumericUpdate('bodyOffsetY', localBodyOffsetY)"
+                    />
                   </div>
                 </div>
 
@@ -2878,6 +3388,67 @@ async function handleAutoFitRepeatInstanceStep(): Promise<void> {
   align-items: center;
   font-size: 0.85rem;
   opacity: 0.9;
+}
+
+.wall-texture-mapping-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0.65rem 0;
+  padding: 0.55rem;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.wall-texture-mapping-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 0.9fr);
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.wall-texture-mapping-details {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding-top: 0.35rem;
+}
+
+.wall-texture-mapping-details summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.wall-texture-mapping-summary {
+  color: rgba(220, 225, 232, 0.6);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.wall-texture-mapping-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem 0.55rem;
+  margin-top: 0.4rem;
+}
+
+.wall-post-geometry-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.wall-body-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.5rem;
 }
 
 .hint-text {

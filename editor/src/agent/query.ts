@@ -4,6 +4,7 @@ import type {
   SceneMaterialProps,
   SceneNode,
   SceneNodeMaterial,
+  WallDynamicMesh,
 } from '@schema/core'
 import { componentManager } from '@schema/components'
 import type {
@@ -131,7 +132,7 @@ function toHarmonyBounds(box: THREE.Box3 | null): HarmonyBounds | null {
   }
 }
 
-function computeVisibleMeshBounds(
+export function computeVisibleMeshBounds(
   root: THREE.Object3D,
   nodeWorldMatrix: THREE.Matrix4,
 ): { local: THREE.Box3; world: THREE.Box3 } | null {
@@ -199,6 +200,34 @@ function toGeometrySnapshot(
       : []
     snapshot.floorVertices = vertices
     snapshot.worldFloorVertices = vertices.map(([x, z]) => {
+      const point = new THREE.Vector3(x, 0, z).applyMatrix4(nodeWorldMatrix)
+      return { x: point.x, y: point.y, z: point.z }
+    })
+  } else if (node.dynamicMesh?.type === 'Wall') {
+    const wall = node.dynamicMesh as WallDynamicMesh
+    const chains = Array.isArray(wall.chains) ? wall.chains : []
+    snapshot.wallChains = chains.map((chain) => ({
+      closed: Boolean(chain.closed),
+      points: chain.points.map((point) => ({
+        x: Number(point.x),
+        y: Number(point.y),
+        z: Number(point.z),
+      })),
+    }))
+    snapshot.worldWallChains = chains.map((chain) => ({
+      closed: Boolean(chain.closed),
+      points: chain.points.map((point) => {
+        const worldPoint = new THREE.Vector3(point.x, point.y, point.z).applyMatrix4(nodeWorldMatrix)
+        return { x: worldPoint.x, y: worldPoint.y, z: worldPoint.z }
+      }),
+    }))
+  } else if (node.dynamicMesh?.type === 'Region') {
+    const region = node.dynamicMesh
+    const vertices = Array.isArray(region.vertices)
+      ? region.vertices.map(([x, z]) => [Number(x), Number(z)] as [number, number])
+      : []
+    snapshot.regionVertices = vertices
+    snapshot.worldRegionVertices = vertices.map(([x, z]) => {
       const point = new THREE.Vector3(x, 0, z).applyMatrix4(nodeWorldMatrix)
       return { x: point.x, y: point.y, z: point.z }
     })

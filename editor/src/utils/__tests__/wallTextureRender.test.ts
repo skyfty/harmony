@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   WALL_COMPONENT_TYPE,
   clampWallProps,
+  createDefaultWallTextureMapping,
   resolveWallComponentPropsFromMesh,
   type WallCornerModelRule,
+  type WallTextureMapping,
 } from '@schema/components'
 import { createWallRenderGroup, type WallTextureResource } from '@schema/wallMesh'
 import {
@@ -20,6 +22,7 @@ import {
 import { WALL_PRESET_FORMAT_VERSION } from '@/utils/wallPreset'
 import { buildWallMesh } from '@schema/sceneGraph/dynamicMeshes/wall'
 import { collectSceneNodeDependencyAssetIds } from '@/utils/sceneAssetCollectors'
+import { computeWallDynamicMeshSignature } from '@/components/editor/WallRenderer'
 
 function makeTextureResource(width = 2, height = 1): WallTextureResource {
   const texture = new THREE.Texture()
@@ -76,10 +79,38 @@ describe('wall texture rendering', () => {
 
     expect(props.wallRenderMode).toBe('texture')
     expect(props.bodyTextureAssetId).toBeNull()
+    expect(props.bodyTextureLayout).toBe('stretch')
+    expect(props.bodyHeightMeters).toBe(0)
+    expect(props.bodyVerticalAnchor).toBe('fill')
+    expect(props.bodyOffsetY).toBe(0)
     expect(props.postTextureAssetId).toBeNull()
     expect(props.postSpacingMeters).toBe(4)
+    expect(props.postWidthMeters).toBe(0)
+    expect(props.postHeightMeters).toBe(0)
+    expect(props.postOffsetLocal).toEqual({ x: 0, y: 0, z: 0 })
+    expect(props.bodyTextureMapping).toEqual(createDefaultWallTextureMapping())
+    expect(props.postTextureMapping).toEqual(createDefaultWallTextureMapping())
+    expect(props.headTextureMapping).toEqual(createDefaultWallTextureMapping())
+    expect(props.footTextureMapping).toEqual(createDefaultWallTextureMapping())
+    expect(props.postFacing).toBe('wall')
     expect(props.headTextureAssetId).toBeNull()
     expect(props.footTextureAssetId).toBeNull()
+  })
+
+  it('normalizes texture mapping ranges and invalid wrap values', () => {
+    const base = resolveWallComponentPropsFromMesh(buildStraightWall())
+    const props = clampWallProps({
+      ...base,
+      bodyTextureMapping: {
+        repeat: { u: 0, v: 1000 },
+        offset: { u: -200, v: 200 },
+        wrap: { u: 'invalid' as any, v: 'invalid' as any },
+      },
+    })
+
+    expect(props.bodyTextureMapping.repeat).toEqual({ u: 0.01, v: 100 })
+    expect(props.bodyTextureMapping.offset).toEqual({ u: -100, v: 100 })
+    expect(props.bodyTextureMapping.wrap).toEqual({ u: 'repeat', v: 'clamp' })
   })
 
   it('keeps texture settings when wall dimensions rebuild the runtime group', () => {
@@ -88,22 +119,45 @@ describe('wall texture rendering', () => {
       ...base,
       wallRenderMode: 'texture',
       bodyTextureAssetId: 'body-image',
+      bodyTextureLayout: 'repeat',
+      bodyHeightMeters: 0.45,
+      bodyVerticalAnchor: 'top',
+      bodyOffsetY: -0.2,
       headTextureAssetId: 'head-image',
       footTextureAssetId: 'foot-image',
       postTextureAssetId: 'post-image',
       postSpacingMeters: 3.5,
+      postWidthMeters: 0.36,
+      postHeightMeters: 2.6,
+      postOffsetLocal: { x: 0.1, y: 0.2, z: -0.03 },
       headAssetHeight: 0.4,
       footAssetHeight: 0.2,
+      postFacing: 'camera',
+      postTextureMapping: {
+        repeat: { u: 1.5, v: 1 },
+        offset: { u: 0.25, v: 0 },
+        wrap: { u: 'repeat', v: 'clamp' },
+      },
     })
 
     expect(options.wallRenderMode).toBe('texture')
     expect(options.bodyTextureAssetId).toBe('body-image')
+    expect(options.bodyTextureLayout).toBe('repeat')
+    expect(options.bodyHeightMeters).toBe(0.45)
+    expect(options.bodyVerticalAnchor).toBe('top')
+    expect(options.bodyOffsetY).toBe(-0.2)
     expect(options.headTextureAssetId).toBe('head-image')
     expect(options.footTextureAssetId).toBe('foot-image')
     expect(options.postTextureAssetId).toBe('post-image')
     expect(options.postSpacingMeters).toBe(3.5)
+    expect(options.postWidthMeters).toBe(0.36)
+    expect(options.postHeightMeters).toBe(2.6)
+    expect(options.postOffsetLocal).toEqual({ x: 0.1, y: 0.2, z: -0.03 })
     expect(options.headAssetHeight).toBe(0.4)
     expect(options.footAssetHeight).toBe(0.2)
+    expect(options.postFacing).toBe('camera')
+    expect(options.postTextureMapping?.repeat.u).toBe(1.5)
+    expect(options.postTextureMapping?.offset.u).toBe(0.25)
   })
 
   it('creates an alpha-tested double-sided body sheet without a procedural box', () => {
@@ -136,6 +190,324 @@ describe('wall texture rendering', () => {
     meshes[0]!.geometry.computeBoundingBox()
     expect(meshes[0]!.geometry.boundingBox?.min.y).toBeCloseTo(baselineY)
     expect(meshes[0]!.geometry.boundingBox?.max.y).toBeCloseTo(baselineY + 3)
+  })
+
+  it('applies per-part repeat, offset, and wrap settings to texture materials', () => {
+    const mapping: WallTextureMapping = {
+      repeat: { u: 2.5, v: 1.25 },
+      offset: { u: 0.2, v: -0.1 },
+      wrap: { u: 'clamp', v: 'repeat' },
+    }
+    const group = createWallRenderGroup(
+      buildStraightWall(),
+      { texturesByAssetId: { body: makeTextureResource() } },
+      {
+        wallRenderMode: 'texture',
+        bodyTextureAssetId: 'body',
+        bodyTextureMapping: mapping,
+      },
+    )
+    const mesh = group.children.find((child): child is THREE.Mesh => (child as THREE.Mesh).isMesh)!
+    const material = mesh.material as THREE.MeshLambertMaterial
+    const texture = material.map!
+
+    expect(texture.wrapS).toBe(THREE.ClampToEdgeWrapping)
+    expect(texture.wrapT).toBe(THREE.RepeatWrapping)
+    expect(texture.repeat.x).toBeCloseTo(2.5)
+    expect(texture.repeat.y).toBeCloseTo(1.25)
+    expect(texture.offset.x).toBeCloseTo(0.2)
+    expect(texture.offset.y).toBeCloseTo(-0.1)
+  })
+
+  it('resolves Body height, vertical anchor, and clamped Y offset', () => {
+    const definition = buildStraightWall(6)
+    const baselineY = Number(definition.chains[0]?.points[0]?.y ?? 0)
+    const bodyBounds = (
+      bodyVerticalAnchor: 'fill' | 'top' | 'center' | 'bottom',
+      bodyHeightMeters: number,
+      bodyOffsetY: number,
+    ) => {
+      const group = createWallRenderGroup(
+        definition,
+        { texturesByAssetId: { body: makeTextureResource(1, 1) } },
+        {
+          wallRenderMode: 'texture',
+          bodyTextureAssetId: 'body',
+          bodyHeightMeters,
+          bodyVerticalAnchor,
+          bodyOffsetY,
+        },
+      )
+      const mesh = group.children.find(
+        (child): child is THREE.Mesh =>
+          (child as THREE.Mesh).isMesh && child.userData.wallTexturePart === 'body',
+      )!
+      mesh.geometry.computeBoundingBox()
+      return mesh.geometry.boundingBox!
+    }
+
+    expect(bodyBounds('fill', 0, 0).min.y).toBeCloseTo(baselineY)
+    expect(bodyBounds('fill', 0, 0).max.y).toBeCloseTo(baselineY + 3)
+    expect(bodyBounds('bottom', 0.5, 0).min.y).toBeCloseTo(baselineY)
+    expect(bodyBounds('bottom', 0.5, 0).max.y).toBeCloseTo(baselineY + 0.5)
+    expect(bodyBounds('center', 0.5, 0).min.y).toBeCloseTo(baselineY + 1.25)
+    expect(bodyBounds('center', 0.5, 0).max.y).toBeCloseTo(baselineY + 1.75)
+    expect(bodyBounds('top', 0.5, -0.15).min.y).toBeCloseTo(baselineY + 2.35)
+    expect(bodyBounds('top', 0.5, -0.15).max.y).toBeCloseTo(baselineY + 2.85)
+    expect(bodyBounds('top', 0.5, 10).min.y).toBeCloseTo(baselineY + 2.5)
+    expect(bodyBounds('top', 0.5, 10).max.y).toBeCloseTo(baselineY + 3)
+  })
+
+  it('stretches Body per bay and repeats Body continuously along the wall', () => {
+    const definition = buildStraightWall(12)
+    const bodyUvRange = (
+      bodyTextureLayout: 'stretch' | 'repeat',
+      postTextureAssetId: string | null,
+    ) => {
+      const group = createWallRenderGroup(
+        definition,
+        {
+          texturesByAssetId: {
+            body: makeTextureResource(1, 1),
+            post: makeTextureResource(1, 4),
+          },
+        },
+        {
+          wallRenderMode: 'texture',
+          bodyTextureAssetId: 'body',
+          bodyTextureLayout,
+          bodyHeightMeters: 1,
+          bodyVerticalAnchor: 'top',
+          postTextureAssetId,
+          postSpacingMeters: 4,
+        },
+      )
+      const mesh = group.children.find(
+        (child): child is THREE.Mesh =>
+          (child as THREE.Mesh).isMesh && child.userData.wallTexturePart === 'body',
+      )!
+      const uv = mesh.geometry.getAttribute('uv')
+      let minU = Number.POSITIVE_INFINITY
+      let maxU = Number.NEGATIVE_INFINITY
+      for (let index = 0; index < uv.count; index += 1) {
+        minU = Math.min(minU, uv.getX(index))
+        maxU = Math.max(maxU, uv.getX(index))
+      }
+      return { minU, maxU, indexCount: mesh.geometry.getIndex()?.count ?? 0 }
+    }
+
+    const stretchWithPosts = bodyUvRange('stretch', 'post')
+    expect(stretchWithPosts.minU).toBeCloseTo(0)
+    expect(stretchWithPosts.maxU).toBeCloseTo(1)
+    expect(stretchWithPosts.indexCount).toBe(18)
+
+    const repeatWithPosts = bodyUvRange('repeat', 'post')
+    expect(repeatWithPosts.minU).toBeCloseTo(0.001, 3)
+    expect(repeatWithPosts.maxU).toBeGreaterThan(10)
+
+    expect(bodyUvRange('stretch', null).maxU).toBeCloseTo(1)
+    expect(bodyUvRange('repeat', null).maxU).toBeCloseTo(12)
+  })
+
+  it('renders one upright camera-following post at every open end and interval', () => {
+    const group = createWallRenderGroup(
+      buildStraightWall(12),
+      {
+        texturesByAssetId: {
+          body: makeTextureResource(1, 1),
+          post: makeTextureResource(1, 4),
+        },
+      },
+      {
+        wallRenderMode: 'texture',
+        bodyTextureAssetId: 'body',
+        postTextureAssetId: 'post',
+        postSpacingMeters: 4,
+        postFacing: 'camera',
+      },
+    )
+    const posts = group.children.filter(
+      (child): child is THREE.Mesh =>
+        (child as THREE.Mesh).isMesh && child.userData.wallPostFacing === 'camera',
+    )
+
+    expect(posts).toHaveLength(4)
+    for (const post of posts) {
+      expect(post.userData.wallTexturePart).toBe('post')
+      post.geometry.computeBoundingBox()
+      expect(post.geometry.boundingBox?.getSize(new THREE.Vector3()).y).toBeCloseTo(3)
+      expect(post.geometry.boundingBox?.getSize(new THREE.Vector3()).x).toBeCloseTo(0.75)
+    }
+    const camera = new THREE.PerspectiveCamera()
+    camera.position.set(8, 12, 9)
+    camera.lookAt(posts[1]!.position)
+    posts[1]!.onBeforeRender(
+      null as any,
+      null as any,
+      camera,
+      posts[1]!.geometry,
+      posts[1]!.material as THREE.Material,
+      null as any,
+    )
+    expect(posts[1]!.quaternion.x).toBeCloseTo(0)
+    expect(posts[1]!.quaternion.z).toBeCloseTo(0)
+    expect(posts.map((post) => post.position.x)).toEqual([-6, -2, 2, 6])
+  })
+
+  it('applies post width, height, and local offset to camera and wall-facing posts', () => {
+    const definition = buildStraightWall(8)
+    const baselineY = Number(definition.chains[0]?.points[0]?.y ?? 0)
+    const assets = {
+      texturesByAssetId: {
+        post: makeTextureResource(1, 4),
+      },
+    }
+    const postOffsetLocal = { x: 0.2, y: 0.5, z: -0.3 }
+
+    const cameraGroup = createWallRenderGroup(definition, assets, {
+      wallRenderMode: 'texture',
+      postTextureAssetId: 'post',
+      postSpacingMeters: 4,
+      postWidthMeters: 0.4,
+      postHeightMeters: 2,
+      postOffsetLocal,
+      postFacing: 'camera',
+    })
+    const cameraPosts = cameraGroup.children.filter(
+      (child): child is THREE.Mesh =>
+        (child as THREE.Mesh).isMesh && child.userData.wallPostFacing === 'camera',
+    )
+    expect(cameraPosts).toHaveLength(3)
+    cameraPosts.forEach((post, index) => {
+      post.geometry.computeBoundingBox()
+      const size = post.geometry.boundingBox!
+      expect(size.getSize(new THREE.Vector3()).x).toBeCloseTo(0.4)
+      expect(size.getSize(new THREE.Vector3()).y).toBeCloseTo(2)
+      expect(post.position.x).toBeCloseTo([-4, 0, 4][index]! + postOffsetLocal.x)
+      expect(post.position.y).toBeCloseTo(baselineY + postOffsetLocal.y + 1)
+      expect(post.position.z).toBeCloseTo(postOffsetLocal.z)
+    })
+
+    const wallGroup = createWallRenderGroup(definition, assets, {
+      wallRenderMode: 'texture',
+      postTextureAssetId: 'post',
+      postSpacingMeters: 100,
+      postWidthMeters: 0.4,
+      postHeightMeters: 2,
+      postOffsetLocal,
+      postFacing: 'wall',
+    })
+    const fixedPost = wallGroup.children.find(
+      (child): child is THREE.Mesh =>
+        (child as THREE.Mesh).isMesh && child.userData.wallTexturePart === 'post',
+    )!
+    fixedPost.geometry.computeBoundingBox()
+    const fixedBounds = fixedPost.geometry.boundingBox!
+    expect(fixedBounds.min.y).toBeCloseTo(baselineY + postOffsetLocal.y)
+    expect(fixedBounds.max.y).toBeCloseTo(baselineY + postOffsetLocal.y + 2)
+    expect(fixedBounds.min.z).toBeCloseTo(postOffsetLocal.z)
+    expect(fixedBounds.max.z).toBeCloseTo(postOffsetLocal.z)
+  })
+
+  it('includes post geometry in the wall render signature', () => {
+    const definition = buildStraightWall()
+    const base = {
+      wallRenderMode: 'texture' as const,
+      postTextureAssetId: 'post',
+      postSpacingMeters: 4,
+      postWidthMeters: 0,
+      postHeightMeters: 0,
+      postOffsetLocal: { x: 0, y: 0, z: 0 },
+    }
+    const baseline = computeWallDynamicMeshSignature(definition, base)
+
+    expect(computeWallDynamicMeshSignature(definition, { ...base, postWidthMeters: 0.4 })).not.toBe(baseline)
+    expect(computeWallDynamicMeshSignature(definition, { ...base, postHeightMeters: 2.5 })).not.toBe(baseline)
+    expect(computeWallDynamicMeshSignature(definition, {
+      ...base,
+      postOffsetLocal: { x: 0, y: 0.2, z: 0 },
+    })).not.toBe(baseline)
+  })
+
+  it('connects Body under fixed and camera-facing posts with a hidden seam', () => {
+    const definition = buildStraightWall(8)
+    const assets = {
+      texturesByAssetId: {
+        body: makeTextureResource(1, 1),
+        post: makeTextureResource(1, 4),
+      },
+    }
+    const bodyMinAbsX = (postFacing: 'wall' | 'camera') => {
+      const group = createWallRenderGroup(definition, assets, {
+        wallRenderMode: 'texture',
+        bodyTextureAssetId: 'body',
+        postTextureAssetId: 'post',
+        postSpacingMeters: 4,
+        postFacing,
+      })
+      const bodyMesh = group.children.find(
+        (child): child is THREE.Mesh =>
+          (child as THREE.Mesh).isMesh && child.userData.wallTexturePart === 'body',
+      )!
+      const position = bodyMesh.geometry.getAttribute('position')
+      const values: number[] = []
+      for (let index = 0; index < position.count; index += 1) {
+        values.push(Math.abs(position.getX(index)))
+      }
+      return Math.min(...values)
+    }
+
+    // A 2mm seam is covered by both post rendering paths.
+    expect(bodyMinAbsX('camera')).toBeCloseTo(0.001, 3)
+    expect(bodyMinAbsX('wall')).toBeCloseTo(0.001, 3)
+
+    const fixedGroup = createWallRenderGroup(definition, assets, {
+      wallRenderMode: 'texture',
+      bodyTextureAssetId: 'body',
+      postTextureAssetId: 'post',
+      postSpacingMeters: 4,
+      postFacing: 'wall',
+    })
+    const fixedPost = fixedGroup.children.find(
+      (child): child is THREE.Mesh =>
+        (child as THREE.Mesh).isMesh && child.userData.wallTexturePart === 'post',
+    )!
+    const fixedPostMaterial = fixedPost.material as THREE.MeshLambertMaterial
+    expect(fixedPostMaterial.polygonOffset).toBe(true)
+    expect(fixedPostMaterial.polygonOffsetFactor).toBe(-1)
+  })
+
+  it('keeps one upright camera-following post at a sharp wall bend', () => {
+    const built = buildWallDynamicMeshFromWorldSegments(
+      [
+        { start: { x: 0, y: 0, z: 0 }, end: { x: 6, y: 0, z: 0 } },
+        { start: { x: 6, y: 0, z: 0 }, end: { x: 6, y: 0, z: 6 } },
+      ],
+      { height: 3, width: 0.2, thickness: 0.2 },
+    )
+    if (!built) {
+      throw new Error('Failed to build bent wall fixture')
+    }
+    const group = createWallRenderGroup(
+      built.definition,
+      {
+        texturesByAssetId: {
+          post: makeTextureResource(1, 4),
+        },
+      },
+      {
+        wallRenderMode: 'texture',
+        postTextureAssetId: 'post',
+        postSpacingMeters: 100,
+        postFacing: 'camera',
+      },
+    )
+    const posts = group.children.filter(
+      (child): child is THREE.Mesh =>
+        (child as THREE.Mesh).isMesh && child.userData.wallPostFacing === 'camera',
+    )
+
+    expect(posts).toHaveLength(3)
   })
 
   it('keeps the existing procedural wall path for model render modes', () => {
@@ -374,6 +746,18 @@ describe('wall texture rendering', () => {
     delete legacyProps.bodyTextureAssetId
     delete legacyProps.headTextureAssetId
     delete legacyProps.footTextureAssetId
+    delete legacyProps.bodyTextureLayout
+    delete legacyProps.bodyHeightMeters
+    delete legacyProps.bodyVerticalAnchor
+    delete legacyProps.bodyOffsetY
+    delete legacyProps.postWidthMeters
+    delete legacyProps.postHeightMeters
+    delete legacyProps.postOffsetLocal
+    delete legacyProps.bodyTextureMapping
+    delete legacyProps.postTextureMapping
+    delete legacyProps.headTextureMapping
+    delete legacyProps.footTextureMapping
+    delete legacyProps.postFacing
     for (const corner of legacyProps.cornerModels) {
       delete corner.bodyTextureAssetId
       delete corner.headTextureAssetId
@@ -389,8 +773,17 @@ describe('wall texture rendering', () => {
     }))
     expect(legacy.formatVersion).toBe(WALL_PRESET_FORMAT_VERSION)
     expect(legacy.wallProps.bodyTextureAssetId).toBeNull()
+    expect(legacy.wallProps.bodyTextureLayout).toBe('stretch')
+    expect(legacy.wallProps.bodyHeightMeters).toBe(0)
+    expect(legacy.wallProps.bodyVerticalAnchor).toBe('fill')
+    expect(legacy.wallProps.bodyOffsetY).toBe(0)
     expect(legacy.wallProps.postTextureAssetId).toBeNull()
     expect(legacy.wallProps.postSpacingMeters).toBe(4)
+    expect(legacy.wallProps.postWidthMeters).toBe(0)
+    expect(legacy.wallProps.postHeightMeters).toBe(0)
+    expect(legacy.wallProps.postOffsetLocal).toEqual({ x: 0, y: 0, z: 0 })
+    expect(legacy.wallProps.bodyTextureMapping).toEqual(createDefaultWallTextureMapping())
+    expect(legacy.wallProps.postFacing).toBe('wall')
 
     const current = parseWallPresetData(JSON.stringify({
       ...BUILTIN_AIR_WALL_PRESET,
@@ -399,18 +792,41 @@ describe('wall texture rendering', () => {
         ...BUILTIN_AIR_WALL_PRESET.wallProps,
         wallRenderMode: 'texture',
         bodyTextureAssetId: 'body-image',
+        bodyTextureLayout: 'repeat',
+        bodyHeightMeters: 0.45,
+        bodyVerticalAnchor: 'top',
+        bodyOffsetY: -0.2,
         headTextureAssetId: 'head-image',
         footTextureAssetId: 'foot-image',
         postTextureAssetId: 'post-image',
         postSpacingMeters: 3.5,
+        postWidthMeters: 0.36,
+        postHeightMeters: 2.4,
+        postOffsetLocal: { x: 0.1, y: 0.2, z: -0.03 },
+        postFacing: 'camera',
+        bodyTextureMapping: {
+          repeat: { u: 2, v: 1 },
+          offset: { u: 0.1, v: 0 },
+          wrap: { u: 'repeat', v: 'clamp' },
+        },
       },
     }))
     expect(current.wallProps.wallRenderMode).toBe('texture')
     expect(current.wallProps.bodyTextureAssetId).toBe('body-image')
+    expect(current.wallProps.bodyTextureLayout).toBe('repeat')
+    expect(current.wallProps.bodyHeightMeters).toBe(0.45)
+    expect(current.wallProps.bodyVerticalAnchor).toBe('top')
+    expect(current.wallProps.bodyOffsetY).toBe(-0.2)
     expect(current.wallProps.headTextureAssetId).toBe('head-image')
     expect(current.wallProps.footTextureAssetId).toBe('foot-image')
     expect(current.wallProps.postTextureAssetId).toBe('post-image')
     expect(current.wallProps.postSpacingMeters).toBe(3.5)
+    expect(current.wallProps.postWidthMeters).toBe(0.36)
+    expect(current.wallProps.postHeightMeters).toBe(2.4)
+    expect(current.wallProps.postOffsetLocal).toEqual({ x: 0.1, y: 0.2, z: -0.03 })
+    expect(current.wallProps.postFacing).toBe('camera')
+    expect(current.wallProps.bodyTextureMapping.repeat.u).toBe(2)
+    expect(current.wallProps.headTextureMapping).toEqual(createDefaultWallTextureMapping())
     expect(collectWallPresetDependencyAssetIds(current)).toEqual(
       expect.arrayContaining(['body-image', 'head-image', 'foot-image']),
     )

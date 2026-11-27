@@ -3,8 +3,37 @@ import { Component, type ComponentRuntimeContext } from '../Component'
 import { componentManager, type ComponentDefinition } from '../componentManager'
 import type { WallDynamicMesh, SceneNodeComponentState, SceneNode } from '../../index'
 import { normalizeWallRenderMode, type WallRenderMode } from '../../wallRenderMode'
+import {
+  cloneWallTextureMapping,
+  createDefaultWallTextureMapping,
+  normalizeWallBodyTextureLayout,
+  normalizeWallBodyVerticalAnchor,
+  normalizeWallPostFacing,
+  normalizeWallTextureMapping,
+  type WallBodyTextureLayout,
+  type WallBodyVerticalAnchor,
+  type WallPostFacing,
+  type WallTextureMapping,
+} from '../../wallTextureMapping'
 
 export { normalizeWallRenderMode, type WallRenderMode } from '../../wallRenderMode'
+export {
+  WALL_TEXTURE_OFFSET_MAX,
+  WALL_TEXTURE_OFFSET_MIN,
+  WALL_TEXTURE_REPEAT_MAX,
+  WALL_TEXTURE_REPEAT_MIN,
+  cloneWallTextureMapping,
+  createDefaultWallTextureMapping,
+  normalizeWallBodyTextureLayout,
+  normalizeWallBodyVerticalAnchor,
+  normalizeWallPostFacing,
+  normalizeWallTextureMapping,
+  type WallBodyTextureLayout,
+  type WallBodyVerticalAnchor,
+  type WallPostFacing,
+  type WallTextureMapping,
+  type WallTextureWrapMode,
+} from '../../wallTextureMapping'
 
 export const WALL_COMPONENT_TYPE = 'wall'
 export const WALL_DEFAULT_HEIGHT = 3
@@ -17,6 +46,11 @@ export const WALL_DEFAULT_REPEAT_INSTANCE_STEP = 0.5
 export const WALL_MIN_REPEAT_INSTANCE_STEP = 0.01
 export const WALL_DEFAULT_POST_SPACING = 4
 export const WALL_MIN_POST_SPACING = 0.1
+export const WALL_DEFAULT_POST_WIDTH = 0
+export const WALL_DEFAULT_POST_HEIGHT = 0
+export const WALL_MIN_POST_DIMENSION = 0
+export const WALL_DEFAULT_BODY_HEIGHT = 0
+export const WALL_DEFAULT_BODY_OFFSET_Y = 0
 
 export type WallForwardAxis = '+x' | '-x' | '+z' | '-z'
 
@@ -108,10 +142,30 @@ export interface WallComponentProps {
   bodyAssetId: string | null
   /** Transparent image asset used for the body in texture render mode. */
   bodyTextureAssetId: string | null
+  /** Tile or stretch the Body texture along its visible wall intervals. */
+  bodyTextureLayout: WallBodyTextureLayout
+  /** Body band height in meters. 0 fills the Body zone remaining after Head and Foot. */
+  bodyHeightMeters: number
+  /** Anchor used when bodyHeightMeters is greater than 0. */
+  bodyVerticalAnchor: WallBodyVerticalAnchor
+  /** Vertical offset from the selected Body anchor in meters. */
+  bodyOffsetY: number
   /** Full-height post image used to divide texture walls into panel bays. */
   postTextureAssetId: string | null
   /** Maximum target distance between adjacent post centers in texture mode. */
   postSpacingMeters: number
+  /** Post plane width in meters. 0 keeps the texture aspect ratio relative to the resolved height. */
+  postWidthMeters: number
+  /** Post plane height in meters. 0 uses the full wall segment height. */
+  postHeightMeters: number
+  /** Local positional offset applied to every texture-mode post. */
+  postOffsetLocal: WallOffsetLocal
+  /** UV mapping for the transparent body texture. */
+  bodyTextureMapping: WallTextureMapping
+  /** UV mapping for the full-height post texture. */
+  postTextureMapping: WallTextureMapping
+  /** Keep post planes along the wall tangent, or make each post face the camera. */
+  postFacing: WallPostFacing
   /** Orientation overrides for the body model. */
   bodyOrientation: WallModelOrientation
   /** UV repeat axis for the body model stretch-tiling. */
@@ -120,6 +174,8 @@ export interface WallComponentProps {
   headAssetId: string | null
   /** Transparent image asset used for the head in texture render mode. */
   headTextureAssetId: string | null
+  /** UV mapping for the transparent head texture. */
+  headTextureMapping: WallTextureMapping
   /** Persisted wall head model height (meters). */
   headAssetHeight: number
   /** Orientation overrides for the head model. */
@@ -130,6 +186,8 @@ export interface WallComponentProps {
   footAssetId: string | null
   /** Transparent image asset used for the foot in texture render mode. */
   footTextureAssetId: string | null
+  /** UV mapping for the transparent foot texture. */
+  footTextureMapping: WallTextureMapping
   /** Persisted wall foot model height (meters). */
   footAssetHeight: number
   /** Orientation overrides for the foot model. */
@@ -371,15 +429,72 @@ export function clampWallProps(props: Partial<WallComponentProps> | null | undef
     }
     return Math.max(WALL_MIN_POST_SPACING, raw)
   }
+  const normalizePostDimension = (value: unknown, fallback: number): number => {
+    const raw = typeof value === 'number' ? value : Number(value)
+    if (!Number.isFinite(raw)) {
+      return fallback
+    }
+    return Math.max(WALL_MIN_POST_DIMENSION, raw)
+  }
+  const defaultTextureMapping = createDefaultWallTextureMapping()
 
   const bodyAssetId = requiredAssetIdOrNull('bodyAssetId')
   const bodyTextureAssetId = optionalAssetIdOrNull('bodyTextureAssetId')
   const postTextureAssetId = optionalAssetIdOrNull('postTextureAssetId')
+  const bodyTextureLayout = normalizeWallBodyTextureLayout(
+    (props as any)?.bodyTextureLayout,
+    'stretch',
+  )
+  const bodyHeightRaw = (props as any)?.bodyHeightMeters
+  const bodyHeightMeters = Math.max(
+    0,
+    typeof bodyHeightRaw === 'number' && Number.isFinite(bodyHeightRaw)
+      ? bodyHeightRaw
+      : Number.isFinite(Number(bodyHeightRaw))
+        ? Number(bodyHeightRaw)
+        : WALL_DEFAULT_BODY_HEIGHT,
+  )
+  const bodyVerticalAnchor = normalizeWallBodyVerticalAnchor(
+    (props as any)?.bodyVerticalAnchor,
+    'fill',
+  )
+  const bodyOffsetRaw = (props as any)?.bodyOffsetY
+  const bodyOffsetY = typeof bodyOffsetRaw === 'number' && Number.isFinite(bodyOffsetRaw)
+    ? bodyOffsetRaw
+    : Number.isFinite(Number(bodyOffsetRaw))
+      ? Number(bodyOffsetRaw)
+      : WALL_DEFAULT_BODY_OFFSET_Y
+  const postWidthMeters = normalizePostDimension(
+    (props as any)?.postWidthMeters,
+    WALL_DEFAULT_POST_WIDTH,
+  )
+  const postHeightMeters = normalizePostDimension(
+    (props as any)?.postHeightMeters,
+    WALL_DEFAULT_POST_HEIGHT,
+  )
+  const postOffsetLocal = normalizeOffsetLocal((props as any)?.postOffsetLocal)
+  const bodyTextureMapping = normalizeWallTextureMapping(
+    (props as any)?.bodyTextureMapping,
+    defaultTextureMapping,
+  )
+  const postTextureMapping = normalizeWallTextureMapping(
+    (props as any)?.postTextureMapping,
+    defaultTextureMapping,
+  )
+  const postFacing = normalizeWallPostFacing((props as any)?.postFacing, 'wall')
   const headAssetId = requiredAssetIdOrNull('headAssetId')
   const headTextureAssetId = optionalAssetIdOrNull('headTextureAssetId')
+  const headTextureMapping = normalizeWallTextureMapping(
+    (props as any)?.headTextureMapping,
+    defaultTextureMapping,
+  )
   const headAssetHeight = Math.max(0, requiredNumber('headAssetHeight'))
   const footAssetId = requiredAssetIdOrNull('footAssetId')
   const footTextureAssetId = optionalAssetIdOrNull('footTextureAssetId')
+  const footTextureMapping = normalizeWallTextureMapping(
+    (props as any)?.footTextureMapping,
+    defaultTextureMapping,
+  )
   const footAssetHeight = Math.max(0, requiredNumber('footAssetHeight'))
 
   const bodyEndCapAssetId = requiredAssetIdOrNull('bodyEndCapAssetId')
@@ -411,17 +526,29 @@ export function clampWallProps(props: Partial<WallComponentProps> | null | undef
     repeatInstanceStep: normalizeRepeatInstanceStep((props as any).repeatInstanceStep),
     bodyAssetId,
     bodyTextureAssetId,
+    bodyTextureLayout,
+    bodyHeightMeters,
+    bodyVerticalAnchor,
+    bodyOffsetY,
     postTextureAssetId,
     postSpacingMeters: normalizePostSpacing((props as any).postSpacingMeters),
+    postWidthMeters,
+    postHeightMeters,
+    postOffsetLocal,
+    bodyTextureMapping,
+    postTextureMapping,
+    postFacing,
     bodyOrientation,
     bodyUvAxis,
     headAssetId,
     headTextureAssetId,
+    headTextureMapping,
     headAssetHeight,
     headOrientation,
     headUvAxis,
     footAssetId,
     footTextureAssetId,
+    footTextureMapping,
     footAssetHeight,
     footOrientation,
     footUvAxis,
@@ -452,17 +579,29 @@ export function resolveWallComponentPropsFromMesh(mesh: WallDynamicMesh | undefi
       repeatInstanceStep: WALL_DEFAULT_REPEAT_INSTANCE_STEP,
       bodyAssetId: null,
       bodyTextureAssetId: null,
+      bodyTextureLayout: 'stretch',
+      bodyHeightMeters: WALL_DEFAULT_BODY_HEIGHT,
+      bodyVerticalAnchor: 'fill',
+      bodyOffsetY: WALL_DEFAULT_BODY_OFFSET_Y,
       postTextureAssetId: null,
       postSpacingMeters: WALL_DEFAULT_POST_SPACING,
+      postWidthMeters: WALL_DEFAULT_POST_WIDTH,
+      postHeightMeters: WALL_DEFAULT_POST_HEIGHT,
+      postOffsetLocal: { x: 0, y: 0, z: 0 },
+      bodyTextureMapping: createDefaultWallTextureMapping(),
+      postTextureMapping: createDefaultWallTextureMapping(),
+      postFacing: 'wall',
       bodyOrientation: { forwardAxis: '+z', yawDeg: 0 },
       bodyUvAxis: 'auto',
       headAssetId: null,
       headTextureAssetId: null,
+      headTextureMapping: createDefaultWallTextureMapping(),
       headAssetHeight: 0,
       headOrientation: { forwardAxis: '+z', yawDeg: 0 },
       headUvAxis: 'auto',
       footAssetId: null,
       footTextureAssetId: null,
+      footTextureMapping: createDefaultWallTextureMapping(),
       footAssetHeight: 0,
       footOrientation: { forwardAxis: '+z', yawDeg: 0 },
       footUvAxis: 'auto',
@@ -493,13 +632,25 @@ export function resolveWallComponentPropsFromMesh(mesh: WallDynamicMesh | undefi
     repeatInstanceStep: WALL_DEFAULT_REPEAT_INSTANCE_STEP,
     bodyAssetId: null,
     bodyTextureAssetId: null,
+    bodyTextureLayout: 'stretch',
+    bodyHeightMeters: WALL_DEFAULT_BODY_HEIGHT,
+    bodyVerticalAnchor: 'fill',
+    bodyOffsetY: WALL_DEFAULT_BODY_OFFSET_Y,
     postTextureAssetId: null,
     postSpacingMeters: WALL_DEFAULT_POST_SPACING,
+    postWidthMeters: WALL_DEFAULT_POST_WIDTH,
+    postHeightMeters: WALL_DEFAULT_POST_HEIGHT,
+    postOffsetLocal: { x: 0, y: 0, z: 0 },
+    bodyTextureMapping: createDefaultWallTextureMapping(),
+    postTextureMapping: createDefaultWallTextureMapping(),
+    postFacing: 'wall',
     headAssetId: null,
     headTextureAssetId: null,
+    headTextureMapping: createDefaultWallTextureMapping(),
     headAssetHeight: 0,
     footAssetId: null,
     footTextureAssetId: null,
+    footTextureMapping: createDefaultWallTextureMapping(),
     footAssetHeight: 0,
     bodyUvAxis: 'auto',
     headUvAxis: 'auto',
@@ -556,10 +707,32 @@ export function cloneWallComponentProps(props: WallComponentProps): WallComponen
       : WALL_DEFAULT_REPEAT_INSTANCE_STEP,
     bodyAssetId: props.bodyAssetId ?? null,
     bodyTextureAssetId: props.bodyTextureAssetId ?? null,
+    bodyTextureLayout: normalizeWallBodyTextureLayout(props.bodyTextureLayout, 'stretch'),
+    bodyHeightMeters: Number.isFinite(props.bodyHeightMeters)
+      ? Math.max(0, Number(props.bodyHeightMeters))
+      : WALL_DEFAULT_BODY_HEIGHT,
+    bodyVerticalAnchor: normalizeWallBodyVerticalAnchor(props.bodyVerticalAnchor, 'fill'),
+    bodyOffsetY: Number.isFinite(props.bodyOffsetY)
+      ? Number(props.bodyOffsetY)
+      : WALL_DEFAULT_BODY_OFFSET_Y,
     postTextureAssetId: props.postTextureAssetId ?? null,
     postSpacingMeters: Number.isFinite(props.postSpacingMeters)
       ? Math.max(WALL_MIN_POST_SPACING, Number(props.postSpacingMeters))
       : WALL_DEFAULT_POST_SPACING,
+    postWidthMeters: Number.isFinite(props.postWidthMeters)
+      ? Math.max(WALL_MIN_POST_DIMENSION, Number(props.postWidthMeters))
+      : WALL_DEFAULT_POST_WIDTH,
+    postHeightMeters: Number.isFinite(props.postHeightMeters)
+      ? Math.max(WALL_MIN_POST_DIMENSION, Number(props.postHeightMeters))
+      : WALL_DEFAULT_POST_HEIGHT,
+    postOffsetLocal: {
+      x: Number((props as any)?.postOffsetLocal?.x) || 0,
+      y: Number((props as any)?.postOffsetLocal?.y) || 0,
+      z: Number((props as any)?.postOffsetLocal?.z) || 0,
+    },
+    bodyTextureMapping: cloneWallTextureMapping(props.bodyTextureMapping),
+    postTextureMapping: cloneWallTextureMapping(props.postTextureMapping),
+    postFacing: normalizeWallPostFacing(props.postFacing, 'wall'),
     bodyOrientation: {
       forwardAxis: props.bodyOrientation.forwardAxis,
       yawDeg: props.bodyOrientation.yawDeg,
@@ -567,6 +740,7 @@ export function cloneWallComponentProps(props: WallComponentProps): WallComponen
     bodyUvAxis: props.bodyUvAxis === 'v' ? 'v' : props.bodyUvAxis === 'u' ? 'u' : 'auto',
     headAssetId: props.headAssetId ?? null,
     headTextureAssetId: props.headTextureAssetId ?? null,
+    headTextureMapping: cloneWallTextureMapping(props.headTextureMapping),
     headAssetHeight: Math.max(0, Number(props.headAssetHeight) || 0),
     headOrientation: {
       forwardAxis: props.headOrientation.forwardAxis,
@@ -575,6 +749,7 @@ export function cloneWallComponentProps(props: WallComponentProps): WallComponen
     headUvAxis: props.headUvAxis === 'v' ? 'v' : props.headUvAxis === 'u' ? 'u' : 'auto',
     footAssetId: props.footAssetId ?? null,
     footTextureAssetId: props.footTextureAssetId ?? null,
+    footTextureMapping: cloneWallTextureMapping(props.footTextureMapping),
     footAssetHeight: Math.max(0, Number(props.footAssetHeight) || 0),
     footOrientation: {
       forwardAxis: props.footOrientation.forwardAxis,
@@ -680,6 +855,42 @@ const wallComponentDefinition: ComponentDefinition<WallComponentProps> = {
         { kind: 'number', key: 'thickness', label: 'Thickness (m)', min: WALL_MIN_THICKNESS, step: 0.05 },
       ],
     },
+    {
+      id: 'post-geometry',
+      label: 'Post Geometry',
+      fields: [
+        { kind: 'number', key: 'postWidthMeters', label: 'Post Width (m)', min: WALL_MIN_POST_DIMENSION, step: 0.01 },
+        { kind: 'number', key: 'postHeightMeters', label: 'Post Height (m)', min: WALL_MIN_POST_DIMENSION, step: 0.01 },
+      ],
+    },
+    {
+      id: 'body-texture-layout',
+      label: 'Body Texture Layout',
+      fields: [
+        {
+          kind: 'select',
+          key: 'bodyTextureLayout',
+          label: 'Body Layout',
+          options: [
+            { label: 'Stretch', value: 'stretch' },
+            { label: 'Repeat', value: 'repeat' },
+          ],
+        },
+        { kind: 'number', key: 'bodyHeightMeters', label: 'Body Height (m)', min: 0, step: 0.01 },
+        {
+          kind: 'select',
+          key: 'bodyVerticalAnchor',
+          label: 'Body Anchor',
+          options: [
+            { label: 'Fill', value: 'fill' },
+            { label: 'Top', value: 'top' },
+            { label: 'Center', value: 'center' },
+            { label: 'Bottom', value: 'bottom' },
+          ],
+        },
+        { kind: 'number', key: 'bodyOffsetY', label: 'Body Y Offset (m)', step: 0.01 },
+      ],
+    },
   ],
   canAttach(node: SceneNode) {
     return node.dynamicMesh?.type === 'Wall'
@@ -712,17 +923,29 @@ export function createWallComponentState(
     repeatInstanceStep: overrides?.repeatInstanceStep ?? defaults.repeatInstanceStep,
     bodyAssetId: overrides?.bodyAssetId ?? defaults.bodyAssetId,
     bodyTextureAssetId: overrides?.bodyTextureAssetId ?? defaults.bodyTextureAssetId,
+    bodyTextureLayout: overrides?.bodyTextureLayout ?? defaults.bodyTextureLayout,
+    bodyHeightMeters: overrides?.bodyHeightMeters ?? defaults.bodyHeightMeters,
+    bodyVerticalAnchor: overrides?.bodyVerticalAnchor ?? defaults.bodyVerticalAnchor,
+    bodyOffsetY: overrides?.bodyOffsetY ?? defaults.bodyOffsetY,
     postTextureAssetId: overrides?.postTextureAssetId ?? defaults.postTextureAssetId,
     postSpacingMeters: overrides?.postSpacingMeters ?? defaults.postSpacingMeters,
+    postWidthMeters: overrides?.postWidthMeters ?? defaults.postWidthMeters,
+    postHeightMeters: overrides?.postHeightMeters ?? defaults.postHeightMeters,
+    postOffsetLocal: (overrides as any)?.postOffsetLocal ?? defaults.postOffsetLocal,
+    bodyTextureMapping: overrides?.bodyTextureMapping ?? defaults.bodyTextureMapping,
+    postTextureMapping: overrides?.postTextureMapping ?? defaults.postTextureMapping,
+    postFacing: overrides?.postFacing ?? defaults.postFacing,
     bodyOrientation: (overrides as any)?.bodyOrientation ?? defaults.bodyOrientation,
     bodyUvAxis: (overrides as any)?.bodyUvAxis ?? defaults.bodyUvAxis,
     headAssetId: overrides?.headAssetId ?? defaults.headAssetId,
     headTextureAssetId: overrides?.headTextureAssetId ?? defaults.headTextureAssetId,
+    headTextureMapping: overrides?.headTextureMapping ?? defaults.headTextureMapping,
     headAssetHeight: overrides?.headAssetHeight ?? defaults.headAssetHeight,
     headOrientation: (overrides as any)?.headOrientation ?? defaults.headOrientation,
     headUvAxis: (overrides as any)?.headUvAxis ?? defaults.headUvAxis,
     footAssetId: overrides?.footAssetId ?? defaults.footAssetId,
     footTextureAssetId: overrides?.footTextureAssetId ?? defaults.footTextureAssetId,
+    footTextureMapping: overrides?.footTextureMapping ?? defaults.footTextureMapping,
     footAssetHeight: overrides?.footAssetHeight ?? defaults.footAssetHeight,
     footOrientation: (overrides as any)?.footOrientation ?? defaults.footOrientation,
     footUvAxis: (overrides as any)?.footUvAxis ?? defaults.footUvAxis,

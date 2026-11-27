@@ -80,6 +80,53 @@ function collectRuntimeNodeNames(root: THREE.Object3D): Set<string> {
   return names
 }
 
+/**
+ * Returns every animation track that cannot resolve to a node in the supplied
+ * runtime hierarchy. A bounded animation model can use this before its clips
+ * are bound so incompatible retargeting is reported without mutating scene
+ * state.
+ */
+export function findUnresolvedAnimationTrackTargets(
+  root: THREE.Object3D,
+  clip: THREE.AnimationClip,
+): string[] {
+  if (!root || !root.isObject3D || !clip) {
+    return ['<invalid animation target>']
+  }
+  const tracks = Array.isArray(clip.tracks) ? clip.tracks : []
+  if (!tracks.length) {
+    return ['<clip has no tracks>']
+  }
+  const nodeNames = collectRuntimeNodeNames(root)
+  const unresolved = new Set<string>()
+  tracks.forEach((track) => {
+    const rawName = typeof track?.name === 'string' ? track.name : ''
+    if (!rawName) {
+      unresolved.add('<empty track name>')
+      return
+    }
+    const parsed = THREE.PropertyBinding.parseTrackName(rawName)
+    // 空 nodeName 表示目标即 mixer root 本身。GLTF/FBX 骨骼动画通常都会写出节点名；
+    // 只有 root 是可动画对象（SkinnedMesh 等）且存在对应 property 时才可能真正绑定，
+    // 此处不额外放行，避免"以为能播"的假阳性。
+    if (!parsed.nodeName) {
+      unresolved.add(`<${rawName}: missing node name>`)
+      return
+    }
+    if (!nodeNames.has(parsed.nodeName)) {
+      unresolved.add(parsed.nodeName)
+    }
+  })
+  return Array.from(unresolved)
+}
+
+export function isAnimationClipPlayableForRoot(
+  root: THREE.Object3D,
+  clip: THREE.AnimationClip,
+): boolean {
+  return findUnresolvedAnimationTrackTargets(root, clip).length === 0
+}
+
 function isAnimationClipPlayable(mixer: THREE.AnimationMixer, clip: THREE.AnimationClip): boolean {
   if (!mixer || !clip) {
     return false
@@ -88,25 +135,7 @@ function isAnimationClipPlayable(mixer: THREE.AnimationMixer, clip: THREE.Animat
   if (!root || !(root as THREE.Object3D).isObject3D) {
     return false
   }
-  const tracks = Array.isArray(clip.tracks) ? clip.tracks : []
-  if (!tracks.length) {
-    return false
-  }
-  const nodeNames = collectRuntimeNodeNames(root as THREE.Object3D)
-  return tracks.every((track) => {
-    const rawName = typeof track?.name === 'string' ? track.name : ''
-    if (!rawName) {
-      return false
-    }
-    const parsed = THREE.PropertyBinding.parseTrackName(rawName)
-    // 空 nodeName 表示目标即 mixer root 本身。GLTF/FBX 骨骼动画通常都会写出节点名；
-    // 只有 root 是可动画对象（SkinnedMesh 等）且存在对应 property 时才可能真正绑定，
-    // 此处不额外放行，避免"以为能播"的假阳性。
-    if (!parsed.nodeName) {
-      return false
-    }
-    return nodeNames.has(parsed.nodeName)
-  })
+  return isAnimationClipPlayableForRoot(root as THREE.Object3D, clip)
 }
 
 function formatAnimationSkipMessage(nodeId: string, clipName: string | null): string {

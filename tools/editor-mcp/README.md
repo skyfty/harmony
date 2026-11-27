@@ -86,6 +86,8 @@ Component schemas report whether a component uses generic or domain editing. Gen
 
 `harmony_camera_control` can read the live Three.js camera or set position, target, FOV, distance, orbit angles, projection, navigation mode, and named presets. `harmony_tool_control` reads and activates the same transform and viewport build tools exposed by the Editor UI.
 
+`harmony_builder_edit` supports `fit_flat_footprint` for an atomic, revision-checked batch resize of Wall chains and Floor polygons to a reference node's visible X/Z bounds while preserving each target node transform, height, cross-section, materials, openings, and center. `align_flat_footprint` rebuilds Wall and Floor footprints on the reference node's exact four world corners, including rotated Region outlines.
+
 `harmony_house_rig_edit` exposes the House Rig component without arbitrary code execution:
 
 - `inspect` returns imported mesh parts, inferred semantic roles, dimensions, handles, compatibility, materials, and script versions.

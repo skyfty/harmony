@@ -114,8 +114,20 @@ export function computeWallDynamicMeshSignature(
     headAssetHeight?: number
     footAssetHeight?: number
     bodyTextureAssetId?: string | null
+    bodyTextureLayout?: WallRenderOptions['bodyTextureLayout']
+    bodyHeightMeters?: number
+    bodyVerticalAnchor?: WallRenderOptions['bodyVerticalAnchor']
+    bodyOffsetY?: number
     postTextureAssetId?: string | null
     postSpacingMeters?: number
+    postWidthMeters?: number
+    postHeightMeters?: number
+    postOffsetLocal?: WallRenderOptions['postOffsetLocal']
+    bodyTextureMapping?: WallRenderOptions['bodyTextureMapping']
+    postTextureMapping?: WallRenderOptions['postTextureMapping']
+    headTextureMapping?: WallRenderOptions['headTextureMapping']
+    footTextureMapping?: WallRenderOptions['footTextureMapping']
+    postFacing?: WallRenderOptions['postFacing']
     headTextureAssetId?: string | null
     footTextureAssetId?: string | null
     textureState?: string | null
@@ -130,8 +142,20 @@ export function computeWallDynamicMeshSignature(
     headAssetHeight: Number.isFinite(options.headAssetHeight) ? Number(options.headAssetHeight) : 0,
     footAssetHeight: Number.isFinite(options.footAssetHeight) ? Number(options.footAssetHeight) : 0,
     bodyTextureAssetId: options.bodyTextureAssetId ?? null,
+    bodyTextureLayout: options.bodyTextureLayout ?? 'stretch',
+    bodyHeightMeters: Number.isFinite(options.bodyHeightMeters) ? Number(options.bodyHeightMeters) : 0,
+    bodyVerticalAnchor: options.bodyVerticalAnchor ?? 'fill',
+    bodyOffsetY: Number.isFinite(options.bodyOffsetY) ? Number(options.bodyOffsetY) : 0,
     postTextureAssetId: options.postTextureAssetId ?? null,
     postSpacingMeters: Number.isFinite(options.postSpacingMeters) ? Number(options.postSpacingMeters) : 4,
+    postWidthMeters: Number.isFinite(options.postWidthMeters) ? Number(options.postWidthMeters) : 0,
+    postHeightMeters: Number.isFinite(options.postHeightMeters) ? Number(options.postHeightMeters) : 0,
+    postOffsetLocal: options.postOffsetLocal ?? { x: 0, y: 0, z: 0 },
+    bodyTextureMapping: options.bodyTextureMapping ?? null,
+    postTextureMapping: options.postTextureMapping ?? null,
+    headTextureMapping: options.headTextureMapping ?? null,
+    footTextureMapping: options.footTextureMapping ?? null,
+    postFacing: options.postFacing ?? 'wall',
     headTextureAssetId: options.headTextureAssetId ?? null,
     footTextureAssetId: options.footTextureAssetId ?? null,
     textureState: options.textureState ?? null,
@@ -182,15 +206,20 @@ function collectWallTextureAssetIds(
 
 function disposeWallGroupResources(group: THREE.Group): void {
   group.traverse((child) => {
-    const mesh = child as THREE.Mesh
-    if (!(mesh as unknown as { isMesh?: boolean }).isMesh) {
+    const renderable = child as THREE.Object3D & {
+      isMesh?: boolean
+      isSprite?: boolean
+      geometry?: THREE.BufferGeometry | null
+      material?: THREE.Material | THREE.Material[] | null
+    }
+    if (!renderable.isMesh && !renderable.isSprite) {
       return
     }
-    const geometry = (mesh as unknown as { geometry?: THREE.BufferGeometry | null }).geometry
+    const geometry = renderable.geometry
     if (geometry) {
       geometry.dispose()
     }
-    const material = (mesh as unknown as { material?: THREE.Material | THREE.Material[] | null }).material
+    const material = renderable.material
     if (Array.isArray(material)) {
       material.forEach((entry) => entry?.dispose())
     } else if (material) {
@@ -633,8 +662,20 @@ export function createWallRenderer(options: WallRendererOptions) {
         headAssetHeight: normalizedProps.headAssetHeight,
         footAssetHeight: normalizedProps.footAssetHeight,
         bodyTextureAssetId: normalizedProps.bodyTextureAssetId,
+        bodyTextureLayout: normalizedProps.bodyTextureLayout,
+        bodyHeightMeters: normalizedProps.bodyHeightMeters,
+        bodyVerticalAnchor: normalizedProps.bodyVerticalAnchor,
+        bodyOffsetY: normalizedProps.bodyOffsetY,
         postTextureAssetId: normalizedProps.postTextureAssetId,
         postSpacingMeters: normalizedProps.postSpacingMeters,
+        postWidthMeters: normalizedProps.postWidthMeters,
+        postHeightMeters: normalizedProps.postHeightMeters,
+        postOffsetLocal: normalizedProps.postOffsetLocal,
+        bodyTextureMapping: normalizedProps.bodyTextureMapping,
+        postTextureMapping: normalizedProps.postTextureMapping,
+        headTextureMapping: normalizedProps.headTextureMapping,
+        footTextureMapping: normalizedProps.footTextureMapping,
+        postFacing: normalizedProps.postFacing,
         headTextureAssetId: normalizedProps.headTextureAssetId,
         footTextureAssetId: normalizedProps.footTextureAssetId,
       }
@@ -698,8 +739,20 @@ export function createWallRenderer(options: WallRendererOptions) {
         headAssetHeight: normalizedProps.headAssetHeight,
         footAssetHeight: normalizedProps.footAssetHeight,
         bodyTextureAssetId: normalizedProps.bodyTextureAssetId,
+        bodyTextureLayout: normalizedProps.bodyTextureLayout,
+        bodyHeightMeters: normalizedProps.bodyHeightMeters,
+        bodyVerticalAnchor: normalizedProps.bodyVerticalAnchor,
+        bodyOffsetY: normalizedProps.bodyOffsetY,
         postTextureAssetId: normalizedProps.postTextureAssetId,
         postSpacingMeters: normalizedProps.postSpacingMeters,
+        postWidthMeters: normalizedProps.postWidthMeters,
+        postHeightMeters: normalizedProps.postHeightMeters,
+        postOffsetLocal: normalizedProps.postOffsetLocal,
+        bodyTextureMapping: normalizedProps.bodyTextureMapping,
+        postTextureMapping: normalizedProps.postTextureMapping,
+        headTextureMapping: normalizedProps.headTextureMapping,
+        footTextureMapping: normalizedProps.footTextureMapping,
+        postFacing: normalizedProps.postFacing,
         headTextureAssetId: normalizedProps.headTextureAssetId,
         footTextureAssetId: normalizedProps.footTextureAssetId,
         bodyUvAxis: normalizedProps.bodyUvAxis,
@@ -837,13 +890,25 @@ export function createWallRenderer(options: WallRendererOptions) {
       repeatInstanceStep: source.repeatInstanceStep ?? baseProps.repeatInstanceStep,
       bodyAssetId: source.bodyAssetId ?? baseProps.bodyAssetId,
       bodyTextureAssetId: source.bodyTextureAssetId ?? baseProps.bodyTextureAssetId,
+      bodyTextureLayout: source.bodyTextureLayout ?? baseProps.bodyTextureLayout,
+      bodyHeightMeters: source.bodyHeightMeters ?? baseProps.bodyHeightMeters,
+      bodyVerticalAnchor: source.bodyVerticalAnchor ?? baseProps.bodyVerticalAnchor,
+      bodyOffsetY: source.bodyOffsetY ?? baseProps.bodyOffsetY,
       postTextureAssetId: source.postTextureAssetId ?? baseProps.postTextureAssetId,
       postSpacingMeters: source.postSpacingMeters ?? baseProps.postSpacingMeters,
+      postWidthMeters: source.postWidthMeters ?? baseProps.postWidthMeters,
+      postHeightMeters: source.postHeightMeters ?? baseProps.postHeightMeters,
+      postOffsetLocal: source.postOffsetLocal ?? baseProps.postOffsetLocal,
+      bodyTextureMapping: source.bodyTextureMapping ?? baseProps.bodyTextureMapping,
+      postTextureMapping: source.postTextureMapping ?? baseProps.postTextureMapping,
+      postFacing: source.postFacing ?? baseProps.postFacing,
       headAssetId: source.headAssetId ?? baseProps.headAssetId,
       headTextureAssetId: source.headTextureAssetId ?? baseProps.headTextureAssetId,
+      headTextureMapping: source.headTextureMapping ?? baseProps.headTextureMapping,
       headAssetHeight: source.headAssetHeight ?? baseProps.headAssetHeight,
       footAssetId: source.footAssetId ?? baseProps.footAssetId,
       footTextureAssetId: source.footTextureAssetId ?? baseProps.footTextureAssetId,
+      footTextureMapping: source.footTextureMapping ?? baseProps.footTextureMapping,
       footAssetHeight: source.footAssetHeight ?? baseProps.footAssetHeight,
       bodyUvAxis: source.bodyUvAxis ?? baseProps.bodyUvAxis,
       headUvAxis: source.headUvAxis ?? baseProps.headUvAxis,
@@ -970,8 +1035,20 @@ export function createWallRenderer(options: WallRendererOptions) {
       headAssetHeight: renderOptions.headAssetHeight,
       footAssetHeight: renderOptions.footAssetHeight,
       bodyTextureAssetId: renderOptions.bodyTextureAssetId,
+      bodyTextureLayout: renderOptions.bodyTextureLayout,
+      bodyHeightMeters: renderOptions.bodyHeightMeters,
+      bodyVerticalAnchor: renderOptions.bodyVerticalAnchor,
+      bodyOffsetY: renderOptions.bodyOffsetY,
       postTextureAssetId: renderOptions.postTextureAssetId,
       postSpacingMeters: renderOptions.postSpacingMeters,
+      postWidthMeters: renderOptions.postWidthMeters,
+      postHeightMeters: renderOptions.postHeightMeters,
+      postOffsetLocal: renderOptions.postOffsetLocal,
+      bodyTextureMapping: renderOptions.bodyTextureMapping,
+      postTextureMapping: renderOptions.postTextureMapping,
+      headTextureMapping: renderOptions.headTextureMapping,
+      footTextureMapping: renderOptions.footTextureMapping,
+      postFacing: renderOptions.postFacing,
       headTextureAssetId: renderOptions.headTextureAssetId,
       footTextureAssetId: renderOptions.footTextureAssetId,
       textureState: renderOptions.textureState,
@@ -1004,8 +1081,20 @@ export function createWallRenderer(options: WallRendererOptions) {
       headAssetHeight: options.headAssetHeight,
       footAssetHeight: options.footAssetHeight,
       bodyTextureAssetId: options.bodyTextureAssetId,
+      bodyTextureLayout: options.bodyTextureLayout,
+      bodyHeightMeters: options.bodyHeightMeters,
+      bodyVerticalAnchor: options.bodyVerticalAnchor,
+      bodyOffsetY: options.bodyOffsetY,
       postTextureAssetId: options.postTextureAssetId,
       postSpacingMeters: options.postSpacingMeters,
+      postWidthMeters: options.postWidthMeters,
+      postHeightMeters: options.postHeightMeters,
+      postOffsetLocal: options.postOffsetLocal,
+      bodyTextureMapping: options.bodyTextureMapping,
+      postTextureMapping: options.postTextureMapping,
+      headTextureMapping: options.headTextureMapping,
+      footTextureMapping: options.footTextureMapping,
+      postFacing: options.postFacing,
       headTextureAssetId: options.headTextureAssetId,
       footTextureAssetId: options.footTextureAssetId,
       textureState: options.textureState,
@@ -1172,8 +1261,20 @@ export function createWallRenderer(options: WallRendererOptions) {
       headAssetHeight: wallProps?.headAssetHeight,
       footAssetHeight: wallProps?.footAssetHeight,
       bodyTextureAssetId: wallProps?.bodyTextureAssetId,
+      bodyTextureLayout: wallProps?.bodyTextureLayout,
+      bodyHeightMeters: wallProps?.bodyHeightMeters,
+      bodyVerticalAnchor: wallProps?.bodyVerticalAnchor,
+      bodyOffsetY: wallProps?.bodyOffsetY,
       postTextureAssetId: wallProps?.postTextureAssetId,
       postSpacingMeters: wallProps?.postSpacingMeters,
+      postWidthMeters: wallProps?.postWidthMeters,
+      postHeightMeters: wallProps?.postHeightMeters,
+      postOffsetLocal: wallProps?.postOffsetLocal,
+      bodyTextureMapping: wallProps?.bodyTextureMapping,
+      postTextureMapping: wallProps?.postTextureMapping,
+      headTextureMapping: wallProps?.headTextureMapping,
+      footTextureMapping: wallProps?.footTextureMapping,
+      postFacing: wallProps?.postFacing,
       headTextureAssetId: wallProps?.headTextureAssetId,
       footTextureAssetId: wallProps?.footTextureAssetId,
     })

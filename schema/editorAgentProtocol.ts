@@ -211,6 +211,16 @@ export interface HarmonyGeometrySnapshot {
   worldBounds: HarmonyBounds | null
   floorVertices?: FloorVertex2D[]
   worldFloorVertices?: Vector3Like[]
+  wallChains?: Array<{
+    points: Vector3Like[]
+    closed: boolean
+  }>
+  worldWallChains?: Array<{
+    points: Vector3Like[]
+    closed: boolean
+  }>
+  regionVertices?: FloorVertex2D[]
+  worldRegionVertices?: Vector3Like[]
 }
 
 export interface HarmonyMaterialSummary {
@@ -419,6 +429,13 @@ export type HarmonyOperation =
       componentId?: string
       componentType?: string
       patch: Record<string, unknown>
+    }
+  | {
+      op: 'animation.bind_assets'
+      nodeId: string
+      componentId?: string
+      animationAssetIds: string[]
+      defaultClipName?: string | null
     }
   | { op: 'component.remove'; nodeId: string; componentId: string }
   | { op: 'component.set_enabled'; nodeId: string; componentId: string; enabled: boolean }
@@ -635,6 +652,7 @@ export const HARMONY_AGENT_OPERATION_NAMES = [
   'tool.set_active',
   'component.add',
   'component.patch_simple',
+  'animation.bind_assets',
   'component.remove',
   'component.set_enabled',
   'asset.place',

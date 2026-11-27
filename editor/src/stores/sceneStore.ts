@@ -408,6 +408,7 @@ import {
   clampWallProps,
   cloneWallComponentProps,
   normalizeWallRenderMode,
+  normalizeWallTextureMapping,
   type WallRenderMode,
   ROAD_DEFAULT_WIDTH,
   ROAD_MIN_WIDTH,
@@ -21351,8 +21352,20 @@ export const useSceneStore = defineStore('scene', {
         const hasBodyMaterialConfigId = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyMaterialConfigId')
         const hasBodyAssetId = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyAssetId')
         const hasBodyTextureAssetId = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyTextureAssetId')
+        const hasBodyTextureLayout = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyTextureLayout')
+        const hasBodyHeightMeters = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyHeightMeters')
+        const hasBodyVerticalAnchor = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyVerticalAnchor')
+        const hasBodyOffsetY = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyOffsetY')
         const hasPostTextureAssetId = Object.prototype.hasOwnProperty.call(typedPatch, 'postTextureAssetId')
         const hasPostSpacingMeters = Object.prototype.hasOwnProperty.call(typedPatch, 'postSpacingMeters')
+        const hasPostWidthMeters = Object.prototype.hasOwnProperty.call(typedPatch, 'postWidthMeters')
+        const hasPostHeightMeters = Object.prototype.hasOwnProperty.call(typedPatch, 'postHeightMeters')
+        const hasPostOffsetLocal = Object.prototype.hasOwnProperty.call(typedPatch, 'postOffsetLocal')
+        const hasBodyTextureMapping = Object.prototype.hasOwnProperty.call(typedPatch, 'bodyTextureMapping')
+        const hasPostTextureMapping = Object.prototype.hasOwnProperty.call(typedPatch, 'postTextureMapping')
+        const hasHeadTextureMapping = Object.prototype.hasOwnProperty.call(typedPatch, 'headTextureMapping')
+        const hasFootTextureMapping = Object.prototype.hasOwnProperty.call(typedPatch, 'footTextureMapping')
+        const hasPostFacing = Object.prototype.hasOwnProperty.call(typedPatch, 'postFacing')
         const hasHeadAssetId = Object.prototype.hasOwnProperty.call(typedPatch, 'headAssetId')
         const hasHeadTextureAssetId = Object.prototype.hasOwnProperty.call(typedPatch, 'headTextureAssetId')
         const hasHeadAssetHeight = Object.prototype.hasOwnProperty.call(typedPatch, 'headAssetHeight')
@@ -21534,6 +21547,10 @@ export const useSceneStore = defineStore('scene', {
             && Math.abs(read(a, 'z') - read(b, 'z')) <= 1e-6
           )
         }
+        const textureMappingEqual = (a: unknown, b: unknown): boolean => (
+          JSON.stringify(normalizeWallTextureMapping(a))
+          === JSON.stringify(normalizeWallTextureMapping(b))
+        )
 
         const merged = clampWallProps({
           height: (typedPatch.height as number | undefined) ?? currentProps.height,
@@ -21563,18 +21580,51 @@ export const useSceneStore = defineStore('scene', {
           bodyTextureAssetId: hasBodyTextureAssetId
             ? (typedPatch.bodyTextureAssetId as string | null | undefined)
             : currentProps.bodyTextureAssetId,
+          bodyTextureLayout: hasBodyTextureLayout
+            ? (typedPatch.bodyTextureLayout as any)
+            : currentProps.bodyTextureLayout,
+          bodyHeightMeters: hasBodyHeightMeters
+            ? (typedPatch.bodyHeightMeters as number | undefined)
+            : currentProps.bodyHeightMeters,
+          bodyVerticalAnchor: hasBodyVerticalAnchor
+            ? (typedPatch.bodyVerticalAnchor as any)
+            : currentProps.bodyVerticalAnchor,
+          bodyOffsetY: hasBodyOffsetY
+            ? (typedPatch.bodyOffsetY as number | undefined)
+            : currentProps.bodyOffsetY,
           postTextureAssetId: hasPostTextureAssetId
             ? (typedPatch.postTextureAssetId as string | null | undefined)
             : currentProps.postTextureAssetId,
           postSpacingMeters: hasPostSpacingMeters
             ? (typedPatch.postSpacingMeters as number | undefined)
             : currentProps.postSpacingMeters,
+          postWidthMeters: hasPostWidthMeters
+            ? (typedPatch.postWidthMeters as number | undefined)
+            : currentProps.postWidthMeters,
+          postHeightMeters: hasPostHeightMeters
+            ? (typedPatch.postHeightMeters as number | undefined)
+            : currentProps.postHeightMeters,
+          postOffsetLocal: hasPostOffsetLocal
+            ? (typedPatch.postOffsetLocal as any)
+            : currentProps.postOffsetLocal,
+          bodyTextureMapping: hasBodyTextureMapping
+            ? typedPatch.bodyTextureMapping
+            : currentProps.bodyTextureMapping,
+          postTextureMapping: hasPostTextureMapping
+            ? typedPatch.postTextureMapping
+            : currentProps.postTextureMapping,
+          postFacing: hasPostFacing
+            ? typedPatch.postFacing
+            : currentProps.postFacing,
           headAssetId: hasHeadAssetId
             ? (typedPatch.headAssetId as string | null | undefined)
             : currentProps.headAssetId,
           headTextureAssetId: hasHeadTextureAssetId
             ? (typedPatch.headTextureAssetId as string | null | undefined)
             : currentProps.headTextureAssetId,
+          headTextureMapping: hasHeadTextureMapping
+            ? typedPatch.headTextureMapping
+            : currentProps.headTextureMapping,
           headAssetHeight: hasHeadAssetHeight
             ? (typedPatch.headAssetHeight as number | undefined)
             : currentProps.headAssetHeight,
@@ -21584,6 +21634,9 @@ export const useSceneStore = defineStore('scene', {
           footTextureAssetId: hasFootTextureAssetId
             ? (typedPatch.footTextureAssetId as string | null | undefined)
             : currentProps.footTextureAssetId,
+          footTextureMapping: hasFootTextureMapping
+            ? typedPatch.footTextureMapping
+            : currentProps.footTextureMapping,
           footAssetHeight: hasFootAssetHeight
             ? (typedPatch.footAssetHeight as number | undefined)
             : currentProps.footAssetHeight,
@@ -21649,13 +21702,25 @@ export const useSceneStore = defineStore('scene', {
           Math.abs(currentProps.repeatInstanceStep - merged.repeatInstanceStep) <= 1e-6 &&
           (currentProps.bodyAssetId ?? null) === (merged.bodyAssetId ?? null) &&
           (currentProps.bodyTextureAssetId ?? null) === (merged.bodyTextureAssetId ?? null) &&
+          (currentProps.bodyTextureLayout ?? 'stretch') === (merged.bodyTextureLayout ?? 'stretch') &&
+          Math.abs(currentProps.bodyHeightMeters - merged.bodyHeightMeters) <= 1e-6 &&
+          (currentProps.bodyVerticalAnchor ?? 'fill') === (merged.bodyVerticalAnchor ?? 'fill') &&
+          Math.abs(currentProps.bodyOffsetY - merged.bodyOffsetY) <= 1e-6 &&
           (currentProps.postTextureAssetId ?? null) === (merged.postTextureAssetId ?? null) &&
           Math.abs(currentProps.postSpacingMeters - merged.postSpacingMeters) <= 1e-6 &&
+          Math.abs(currentProps.postWidthMeters - merged.postWidthMeters) <= 1e-6 &&
+          Math.abs(currentProps.postHeightMeters - merged.postHeightMeters) <= 1e-6 &&
+          offsetLocalEqual(currentProps.postOffsetLocal, merged.postOffsetLocal) &&
+          textureMappingEqual(currentProps.bodyTextureMapping, merged.bodyTextureMapping) &&
+          textureMappingEqual(currentProps.postTextureMapping, merged.postTextureMapping) &&
+          (currentProps.postFacing ?? 'wall') === (merged.postFacing ?? 'wall') &&
           (currentProps.headAssetId ?? null) === (merged.headAssetId ?? null) &&
           (currentProps.headTextureAssetId ?? null) === (merged.headTextureAssetId ?? null) &&
+          textureMappingEqual(currentProps.headTextureMapping, merged.headTextureMapping) &&
           Math.abs(currentProps.headAssetHeight - merged.headAssetHeight) <= 1e-6 &&
           (currentProps.footAssetId ?? null) === (merged.footAssetId ?? null) &&
           (currentProps.footTextureAssetId ?? null) === (merged.footTextureAssetId ?? null) &&
+          textureMappingEqual(currentProps.footTextureMapping, merged.footTextureMapping) &&
           Math.abs(currentProps.footAssetHeight - merged.footAssetHeight) <= 1e-6 &&
           (currentProps.bodyEndCapAssetId ?? null) === (merged.bodyEndCapAssetId ?? null) &&
           offsetLocalEqual(currentProps.bodyEndCapOffsetLocal, merged.bodyEndCapOffsetLocal) &&

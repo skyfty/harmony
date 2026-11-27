@@ -3,7 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { SceneNodeComponentState } from '@schema/core'
 import AssetPickerDialog from '@/components/common/AssetPickerDialog.vue'
+import { ASSET_DRAG_MIME } from '@/components/editor/constants'
 import type { ProjectAsset } from '@/types/project-asset'
+import {
+  appendAnimationAssetId,
+  isAnimationAssetDropAsset,
+  parseAnimationAssetDragId,
+} from '@/utils/animationAssetDrop'
 import { collectAnimationClipOptionsWithExternalAsset } from '@/utils/externalAnimationClipOptions'
 import {
   ANIMATION_COMPONENT_TYPE,
@@ -29,6 +35,7 @@ const clipLoadError = ref<string | null>(null)
 const externalAnimationAssetDialogVisible = ref(false)
 const externalAnimationAssetDialogSelectedIds = ref<string[]>([])
 const externalAnimationAssetAnchor = ref<{ x: number; y: number } | null>(null)
+const isAnimationAssetDragActive = ref(false)
 let clipLoadRequestId = 0
 
 const selectedAnimationAssets = computed(() => {
@@ -65,6 +72,68 @@ function removeExternalAnimationAsset(assetId: string): void {
 function clearExternalAnimationAssets(): void {
   updateComponent({
     animationAssetIds: [],
+  })
+}
+
+function resolveDraggedAnimationAsset(event: DragEvent): ProjectAsset | null {
+  if (!event.dataTransfer) {
+    return null
+  }
+  const assetId = parseAnimationAssetDragId(
+    event.dataTransfer.getData(ASSET_DRAG_MIME),
+    sceneStore.draggingAssetId,
+  )
+  return assetId ? sceneStore.getAsset(assetId) : null
+}
+
+function handleAnimationAssetDragEnter(event: DragEvent): void {
+  if (!componentEnabled.value || !isAnimationAssetDropAsset(resolveDraggedAnimationAsset(event))) {
+    return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = 'copy'
+  }
+  isAnimationAssetDragActive.value = true
+}
+
+function handleAnimationAssetDragOver(event: DragEvent): void {
+  if (!componentEnabled.value || !isAnimationAssetDropAsset(resolveDraggedAnimationAsset(event))) {
+    isAnimationAssetDragActive.value = false
+    return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = 'copy'
+  }
+  isAnimationAssetDragActive.value = true
+}
+
+function handleAnimationAssetDragLeave(event: DragEvent): void {
+  if (!isAnimationAssetDragActive.value) {
+    return
+  }
+  const target = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (target && related && target.contains(related)) {
+    return
+  }
+  isAnimationAssetDragActive.value = false
+}
+
+function handleAnimationAssetDrop(event: DragEvent): void {
+  const asset = resolveDraggedAnimationAsset(event)
+  isAnimationAssetDragActive.value = false
+  if (!componentEnabled.value || !isAnimationAssetDropAsset(asset)) {
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  updateComponent({
+    animationAssetIds: appendAnimationAssetId(
+      normalizedProps.value.animationAssetIds,
+      asset.id,
+    ),
   })
 }
 
@@ -180,7 +249,7 @@ watch(
   clipOptions,
   (options) => {
     const selectedClip = normalizedProps.value.defaultClipName
-    if (!selectedClip) {
+    if (!selectedClip || isLoadingClips.value || options.length === 0) {
       return
     }
     if (!options.some((option) => option.value === selectedClip)) {
@@ -238,7 +307,17 @@ watch(
     <v-expansion-panel-text>
       <div class="animation-component-panel">
 
-        <div class="animation-component-panel__field">
+        <div
+          class="animation-component-panel__field"
+          :class="{
+            'is-drag-active': isAnimationAssetDragActive,
+            'is-disabled': !componentEnabled,
+          }"
+          @dragenter="handleAnimationAssetDragEnter"
+          @dragover="handleAnimationAssetDragOver"
+          @dragleave="handleAnimationAssetDragLeave"
+          @drop="handleAnimationAssetDrop"
+        >
           <div class="animation-component-panel__field-label">Animation Assets</div>
           <div
             v-if="selectedAnimationAssets.length"
@@ -265,7 +344,7 @@ watch(
             </div>
           </div>
           <div v-else class="animation-component-panel__empty">
-            No animation assets selected
+            Drag model assets here or use +
           </div>
           <v-btn
             v-if="selectedAnimationAssets.length"
@@ -364,6 +443,20 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  margin: -0.45rem;
+  padding: 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.animation-component-panel__field.is-drag-active {
+  border-color: rgb(var(--v-theme-primary));
+  background-color: rgba(var(--v-theme-primary), 0.08);
+}
+
+.animation-component-panel__field.is-disabled {
+  opacity: 0.55;
 }
 
 .animation-component-panel__field-label {

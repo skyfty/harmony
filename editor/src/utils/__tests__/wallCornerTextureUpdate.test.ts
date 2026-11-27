@@ -81,5 +81,24 @@ describe('wall corner texture updates', () => {
     const updated = store.getNodeById(node.id)
       ?.components?.wall as typeof component | undefined
     expect(updated?.props.cornerModels[0]?.bodyTextureAssetId).toBe('a.png')
+
+    expect(store.updateNodeComponentProps(node.id, component.id, {
+      bodyTextureLayout: 'repeat',
+      bodyHeightMeters: 0.4,
+      bodyVerticalAnchor: 'top',
+      bodyOffsetY: -0.15,
+      postWidthMeters: 0.45,
+      postHeightMeters: 2.2,
+      postOffsetLocal: { x: 0.1, y: 0.2, z: -0.03 },
+    })).toBe(true)
+    const geometryUpdated = store.getNodeById(node.id)
+      ?.components?.wall as typeof component | undefined
+    expect(geometryUpdated?.props.bodyTextureLayout).toBe('repeat')
+    expect(geometryUpdated?.props.bodyHeightMeters).toBe(0.4)
+    expect(geometryUpdated?.props.bodyVerticalAnchor).toBe('top')
+    expect(geometryUpdated?.props.bodyOffsetY).toBe(-0.15)
+    expect(geometryUpdated?.props.postWidthMeters).toBe(0.45)
+    expect(geometryUpdated?.props.postHeightMeters).toBe(2.2)
+    expect(geometryUpdated?.props.postOffsetLocal).toEqual({ x: 0.1, y: 0.2, z: -0.03 })
   })
 })

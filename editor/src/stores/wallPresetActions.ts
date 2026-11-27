@@ -3,11 +3,20 @@ import Loader from '@schema/loader'
 import type { SceneMaterialTextureRef, SceneNode, SceneNodeComponentState, SceneNodeMaterial } from '@schema/core'
 import {
   WALL_COMPONENT_TYPE,
+  WALL_DEFAULT_BODY_HEIGHT,
+  WALL_DEFAULT_BODY_OFFSET_Y,
   WALL_DEFAULT_HEIGHT,
+  WALL_DEFAULT_POST_HEIGHT,
   WALL_DEFAULT_REPEAT_INSTANCE_STEP,
   WALL_DEFAULT_POST_SPACING,
+  WALL_DEFAULT_POST_WIDTH,
   WALL_DEFAULT_THICKNESS,
   WALL_DEFAULT_WIDTH,
+  createDefaultWallTextureMapping,
+  normalizeWallBodyTextureLayout,
+  normalizeWallBodyVerticalAnchor,
+  normalizeWallPostFacing,
+  normalizeWallTextureMapping,
   type WallComponentProps,
 } from '@schema/components'
 import { normalizeWallRenderMode } from '@schema/wallRenderMode'
@@ -93,17 +102,29 @@ export const BUILTIN_AIR_WALL_PRESET: WallPresetData = {
     isAirWall: true,
     bodyAssetId: null,
     bodyTextureAssetId: null,
+    bodyTextureLayout: 'stretch',
+    bodyHeightMeters: WALL_DEFAULT_BODY_HEIGHT,
+    bodyVerticalAnchor: 'fill',
+    bodyOffsetY: WALL_DEFAULT_BODY_OFFSET_Y,
     postTextureAssetId: null,
     postSpacingMeters: WALL_DEFAULT_POST_SPACING,
+    postWidthMeters: WALL_DEFAULT_POST_WIDTH,
+    postHeightMeters: WALL_DEFAULT_POST_HEIGHT,
+    postOffsetLocal: { x: 0, y: 0, z: 0 },
+    bodyTextureMapping: createDefaultWallTextureMapping(),
+    postTextureMapping: createDefaultWallTextureMapping(),
+    postFacing: 'wall',
     bodyOrientation: { forwardAxis: '+z', yawDeg: 0 },
     bodyUvAxis: 'auto',
     headAssetId: null,
     headTextureAssetId: null,
+    headTextureMapping: createDefaultWallTextureMapping(),
     headAssetHeight: 0,
     headOrientation: { forwardAxis: '+z', yawDeg: 0 },
     headUvAxis: 'auto',
     footAssetId: null,
     footTextureAssetId: null,
+    footTextureMapping: createDefaultWallTextureMapping(),
     footAssetHeight: 0,
     footOrientation: { forwardAxis: '+z', yawDeg: 0 },
     footUvAxis: 'auto',
@@ -313,17 +334,29 @@ function buildWallComponentPropsPatchFromPreset(wallProps: StrictWallPresetWallP
     isAirWall: wallProps.isAirWall,
     bodyAssetId: wallProps.bodyAssetId ?? null,
     bodyTextureAssetId: wallProps.bodyTextureAssetId ?? null,
+    bodyTextureLayout: wallProps.bodyTextureLayout,
+    bodyHeightMeters: wallProps.bodyHeightMeters,
+    bodyVerticalAnchor: wallProps.bodyVerticalAnchor,
+    bodyOffsetY: wallProps.bodyOffsetY,
     postTextureAssetId: wallProps.postTextureAssetId ?? null,
     postSpacingMeters: wallProps.postSpacingMeters,
+    postWidthMeters: wallProps.postWidthMeters,
+    postHeightMeters: wallProps.postHeightMeters,
+    postOffsetLocal: wallProps.postOffsetLocal,
+    bodyTextureMapping: wallProps.bodyTextureMapping,
+    postTextureMapping: wallProps.postTextureMapping,
+    postFacing: wallProps.postFacing,
     bodyOrientation: wallProps.bodyOrientation,
     bodyUvAxis: wallProps.bodyUvAxis,
     headAssetId: wallProps.headAssetId ?? null,
     headTextureAssetId: wallProps.headTextureAssetId ?? null,
+    headTextureMapping: wallProps.headTextureMapping,
     headAssetHeight: wallProps.headAssetHeight,
     headOrientation: wallProps.headOrientation,
     headUvAxis: wallProps.headUvAxis,
     footAssetId: wallProps.footAssetId ?? null,
     footTextureAssetId: wallProps.footTextureAssetId ?? null,
+    footTextureMapping: wallProps.footTextureMapping,
     footAssetHeight: wallProps.footAssetHeight,
     footOrientation: wallProps.footOrientation,
     footUvAxis: wallProps.footUvAxis,
@@ -416,6 +449,26 @@ function assertStrictWallPresetWallProps(value: unknown): StrictWallPresetWallPr
     const raw = record.postSpacingMeters
     const num = typeof raw === 'number' ? raw : Number(raw)
     return Number.isFinite(num) && num > 0 ? num : WALL_DEFAULT_POST_SPACING
+  }
+  const optionalPostDimension = (
+    key: 'postWidthMeters' | 'postHeightMeters',
+    fallback: number,
+  ): number => {
+    const raw = record[key]
+    const num = typeof raw === 'number' ? raw : Number(raw)
+    return Number.isFinite(num) && num >= 0 ? num : fallback
+  }
+  const optionalBodyNumber = (
+    key: 'bodyHeightMeters' | 'bodyOffsetY',
+    fallback: number,
+    min?: number,
+  ): number => {
+    const raw = record[key]
+    const num = typeof raw === 'number' ? raw : Number(raw)
+    if (!Number.isFinite(num)) {
+      return fallback
+    }
+    return min === undefined ? num : Math.max(min, num)
   }
 
   const requiredJointTrim = (raw: unknown, label: string): { start: number; end: number } => {
@@ -595,17 +648,31 @@ function assertStrictWallPresetWallProps(value: unknown): StrictWallPresetWallPr
     isAirWall: requiredBoolean('isAirWall'),
     bodyAssetId: requiredAssetIdOrNull('bodyAssetId'),
     bodyTextureAssetId: optionalAssetIdOrNull('bodyTextureAssetId'),
+    bodyTextureLayout: normalizeWallBodyTextureLayout(record.bodyTextureLayout, 'stretch'),
+    bodyHeightMeters: optionalBodyNumber('bodyHeightMeters', WALL_DEFAULT_BODY_HEIGHT, 0),
+    bodyVerticalAnchor: normalizeWallBodyVerticalAnchor(record.bodyVerticalAnchor, 'fill'),
+    bodyOffsetY: optionalBodyNumber('bodyOffsetY', WALL_DEFAULT_BODY_OFFSET_Y),
     postTextureAssetId: optionalAssetIdOrNull('postTextureAssetId'),
     postSpacingMeters: optionalPostSpacingMeters(),
+    postWidthMeters: optionalPostDimension('postWidthMeters', WALL_DEFAULT_POST_WIDTH),
+    postHeightMeters: optionalPostDimension('postHeightMeters', WALL_DEFAULT_POST_HEIGHT),
+    postOffsetLocal: record.postOffsetLocal
+      ? requiredOffsetLocal(record.postOffsetLocal, 'postOffsetLocal')
+      : { x: 0, y: 0, z: 0 },
+    bodyTextureMapping: normalizeWallTextureMapping(record.bodyTextureMapping),
+    postTextureMapping: normalizeWallTextureMapping(record.postTextureMapping),
+    postFacing: normalizeWallPostFacing(record.postFacing, 'wall'),
     bodyOrientation: requiredOrientation(record.bodyOrientation, 'bodyOrientation') as any,
     bodyUvAxis: optionalUvAxis(record.bodyUvAxis, 'auto'),
     headAssetId: requiredAssetIdOrNull('headAssetId'),
     headTextureAssetId: optionalAssetIdOrNull('headTextureAssetId'),
+    headTextureMapping: normalizeWallTextureMapping(record.headTextureMapping),
     headAssetHeight: Math.max(0, requiredNumber('headAssetHeight')),
     headOrientation: requiredOrientation(record.headOrientation, 'headOrientation') as any,
     headUvAxis: optionalUvAxis(record.headUvAxis, optionalUvAxis(record.bodyUvAxis, 'auto')),
     footAssetId: requiredAssetIdOrNull('footAssetId'),
     footTextureAssetId: optionalAssetIdOrNull('footTextureAssetId'),
+    footTextureMapping: normalizeWallTextureMapping(record.footTextureMapping),
     footAssetHeight: Math.max(0, requiredNumber('footAssetHeight')),
     footOrientation: requiredOrientation(record.footOrientation, 'footOrientation') as any,
     footUvAxis: optionalUvAxis(record.footUvAxis, optionalUvAxis(record.bodyUvAxis, 'auto')),
@@ -645,8 +712,15 @@ export function parseWallPresetData(text: string): WallPresetData {
     throw new Error('墙体预设格式不受支持')
   }
   const sourceFormatVersion = Number(record.formatVersion)
-  if (sourceFormatVersion !== 9 && sourceFormatVersion !== 10 && sourceFormatVersion !== WALL_PRESET_FORMAT_VERSION) {
-    throw new Error(`墙体预设版本不匹配 (expected 9, 10 or ${WALL_PRESET_FORMAT_VERSION})`)
+  if (
+    sourceFormatVersion !== 9
+    && sourceFormatVersion !== 10
+    && sourceFormatVersion !== 11
+    && sourceFormatVersion !== 12
+    && sourceFormatVersion !== 13
+    && sourceFormatVersion !== WALL_PRESET_FORMAT_VERSION
+  ) {
+    throw new Error(`墙体预设版本不匹配 (expected 9, 10, 11, 12, 13 or ${WALL_PRESET_FORMAT_VERSION})`)
   }
 
   const name = typeof record.name === 'string' && record.name.trim().length ? record.name.trim() : ''

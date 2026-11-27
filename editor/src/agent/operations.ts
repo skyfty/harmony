@@ -13,14 +13,18 @@ import {
   type SceneNodeMaterial,
   type SceneBehaviorScriptBinding,
   type Vector3Like,
+  type WallDynamicMesh,
 } from '@schema/core'
 import {
+  ANIMATION_COMPONENT_TYPE,
+  clampAnimationComponentProps,
   PARTICLE_SYSTEM_COMPONENT_TYPE,
   PARTICLE_SYSTEM_RUNTIME_REGISTRY_KEY,
   componentManager,
   createParticlePresetProps,
   getParticlePresetDefinition,
   resolveParticleRuntimeEntry,
+  type AnimationComponentProps,
   type ParticleRuntimeRegistryEntry,
 } from '@schema/components'
 import {
@@ -50,11 +54,21 @@ import {
 import { createTextureSettings } from '@schema/material'
 import { PARTICLE_COMPONENT_MAX_BURST } from '@schema/particles/particleSchema'
 import { ensureBehaviorParams } from '@schema/behaviors/definitions'
+import { getOrLoadExternalAnimationObject } from '@schema/externalAnimationAssetCache'
+import {
+  collectAnimationClips,
+  findAnimationClipByName,
+  mergeAnimationClipsWithExternalPrecedence,
+  sanitizeAnimationClipName,
+} from '@schema/runtimeAnimationCatalog'
+import { findUnresolvedAnimationTrackTargets } from '@schema/sceneAnimationRuntime'
 import { getRuntimeObject, resolveSceneNodeWorldMatrix, useSceneStore } from '@/stores/sceneStore'
 import { useAssetCacheStore } from '@/stores/assetCacheStore'
 import { createWarpGateNode } from '@/stores/warpGateNodeUtils'
 import { AgentBridgeError } from '@/agent/errors'
 import { setAgentCameraState, setAgentTool } from '@/agent/viewportControl'
+import { computeVisibleMeshBounds } from '@/agent/query'
+import { loadExternalAnimationObject } from '@/utils/externalAnimationClipOptions'
 import {
   getProceduralLandscapeStats,
   sampleProceduralLandscapeTerrainHeight,
@@ -549,6 +563,167 @@ export function validateSimpleComponentPatch(
   }
 }
 
+function normalizeAnimationAssetIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      'animation.bind_assets.animationAssetIds must contain at least one asset id',
+    )
+  }
+  const result: string[] = []
+  const seen = new Set<string>()
+  value.forEach((entry, index) => {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `animation.bind_assets.animationAssetIds[${index}] must be a non-empty string`,
+      )
+    }
+    const assetId = entry.trim()
+    if (!seen.has(assetId)) {
+      seen.add(assetId)
+      result.push(assetId)
+    }
+  })
+  return result
+}
+
+async function executeAnimationBindAssets(
+  store: SceneStore,
+  operation: Extract<HarmonyOperation, { op: 'animation.bind_assets' }>,
+): Promise<unknown> {
+  const nodeId = operation.nodeId?.trim()
+  if (!nodeId) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      'animation.bind_assets.nodeId must be a non-empty string',
+    )
+  }
+  const node = findNodeOrThrow(store, nodeId)
+  const component = resolveComponent(
+    node,
+    typeof operation.componentId === 'string' ? operation.componentId : undefined,
+    ANIMATION_COMPONENT_TYPE,
+  )
+  if (component.type !== ANIMATION_COMPONENT_TYPE) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `Component ${component.id} is not an Animation component`,
+    )
+  }
+
+  const animationAssetIds = normalizeAnimationAssetIds(operation.animationAssetIds)
+  for (const assetId of animationAssetIds) {
+    const asset = store.getCatalogAsset(assetId)
+    if (!asset) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Animation asset ${assetId} does not exist in the scene catalog`,
+      )
+    }
+    if (asset.type !== 'model' && asset.type !== 'mesh') {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Animation asset ${assetId} must be a model or mesh asset`,
+        { assetType: asset.type },
+      )
+    }
+  }
+
+  const runtimeObject = getRuntimeObject(node.id)
+  if (!runtimeObject) {
+    throw new AgentBridgeError(
+      'SCENE_NOT_READY',
+      `Runtime object for node ${node.id} is not ready`,
+    )
+  }
+
+  const externalClips: THREE.AnimationClip[] = []
+  for (const assetId of animationAssetIds) {
+    const externalObject = await getOrLoadExternalAnimationObject(
+      assetId,
+      () => loadExternalAnimationObject(assetId),
+    )
+    if (!externalObject) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Animation asset ${assetId} could not be loaded`,
+      )
+    }
+    const clips = collectAnimationClips(externalObject)
+    if (!clips.length) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Animation asset ${assetId} does not contain any animation clips`,
+      )
+    }
+    externalClips.push(...clips)
+  }
+
+  const builtInClips = collectAnimationClips(runtimeObject)
+  const mergedClips = mergeAnimationClipsWithExternalPrecedence(builtInClips, externalClips)
+  const clipNames = Array.from(new Set(
+    mergedClips
+      .map((clip) => sanitizeAnimationClipName(clip.name))
+      .filter((name): name is string => Boolean(name)),
+  ))
+  const currentProps = clampAnimationComponentProps(
+    component.props as Partial<AnimationComponentProps>,
+  )
+  const hasDefaultClipOverride = Object.prototype.hasOwnProperty.call(
+    operation,
+    'defaultClipName',
+  )
+  const nextDefaultClipName = hasDefaultClipOverride
+    ? sanitizeAnimationClipName(operation.defaultClipName)
+    : currentProps.defaultClipName
+  const selectedClip = nextDefaultClipName
+    ? findAnimationClipByName(mergedClips, nextDefaultClipName)
+    : mergedClips[0] ?? null
+  if (nextDefaultClipName && !selectedClip) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `Default animation clip ${nextDefaultClipName} is not available`,
+      { availableClipNames: clipNames },
+    )
+  }
+  if (selectedClip) {
+    const unresolvedTargets = findUnresolvedAnimationTrackTargets(runtimeObject, selectedClip)
+    if (unresolvedTargets.length) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Animation clip ${selectedClip.name} contains tracks that do not exist on node ${node.id}`,
+        {
+          clipName: selectedClip.name,
+          unresolvedTargets,
+          nodeId: node.id,
+        },
+      )
+    }
+  }
+
+  const nextProps = clampAnimationComponentProps({
+    ...currentProps,
+    animationAssetIds,
+    defaultClipName: nextDefaultClipName,
+  })
+  const changed = store.updateNodeComponentProps(
+    node.id,
+    component.id,
+    nextProps as unknown as Partial<Record<string, unknown>>,
+  )
+  return {
+    nodeId: node.id,
+    componentId: component.id,
+    changed,
+    animationAssetIds: nextProps.animationAssetIds,
+    clipNames,
+    defaultClipName: nextProps.defaultClipName,
+    verifiedClipName: sanitizeAnimationClipName(selectedClip?.name),
+    unresolvedTargets: [] as string[],
+  }
+}
+
 function readString(args: Record<string, unknown>, key: string): string {
   const value = args[key]
   if (typeof value !== 'string' || !value.trim()) {
@@ -575,6 +750,49 @@ function readOptionalNumber(
       'VALIDATION_FAILED',
       `${key} must be between ${min} and ${max}`,
     )
+  }
+  return value
+}
+
+function readStringArray(
+  args: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+): string[] {
+  const value = args[key]
+  if (!Array.isArray(value) || value.length < min || value.length > max) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `${key} must contain between ${min} and ${max} string ids`,
+    )
+  }
+  const result: string[] = []
+  const seen = new Set<string>()
+  value.forEach((entry, index) => {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `${key}[${index}] must be a non-empty string`,
+      )
+    }
+    const id = entry.trim()
+    if (seen.has(id)) {
+      throw new AgentBridgeError('VALIDATION_FAILED', `${key}[${index}] duplicates node ${id}`)
+    }
+    seen.add(id)
+    result.push(id)
+  })
+  return result
+}
+
+function readBoolean(args: Record<string, unknown>, key: string, fallback: boolean): boolean {
+  const value = args[key]
+  if (value === undefined) {
+    return fallback
+  }
+  if (typeof value !== 'boolean') {
+    throw new AgentBridgeError('VALIDATION_FAILED', `${key} must be a boolean`)
   }
   return value
 }
@@ -686,6 +904,563 @@ function readOptionalSideUvScale(
     throw new AgentBridgeError('VALIDATION_FAILED', 'sideUvScale x and y must be finite and non-negative')
   }
   return { x, y }
+}
+
+function resolveVisibleWorldBounds(
+  store: SceneStore,
+  node: SceneNode,
+): THREE.Box3 {
+  const runtimeObject = getRuntimeObject(node.id)
+  if (!runtimeObject) {
+    throw new AgentBridgeError(
+      'SCENE_NOT_READY',
+      `Runtime object for node ${node.id} is not ready`,
+    )
+  }
+  const worldMatrix = resolveSceneNodeWorldMatrix(store.nodes, node.id)
+  if (!worldMatrix) {
+    throw new AgentBridgeError(
+      'NODE_NOT_FOUND',
+      `Cannot resolve world transform for node ${node.id}`,
+    )
+  }
+  const bounds = computeVisibleMeshBounds(runtimeObject, worldMatrix)?.world
+  if (!bounds || bounds.isEmpty()) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `Node ${node.id} has no visible mesh bounds`,
+    )
+  }
+  return bounds
+}
+
+function computeFlatMeshWorldBounds(
+  node: SceneNode,
+  worldMatrix: THREE.Matrix4,
+): THREE.Box3 {
+  const bounds = new THREE.Box3()
+  const expand = (x: number, z: number): void => {
+    bounds.expandByPoint(new THREE.Vector3(x, 0, z).applyMatrix4(worldMatrix))
+  }
+  if (node.dynamicMesh?.type === 'Floor') {
+    for (const [x, z] of node.dynamicMesh.vertices) {
+      expand(x, z)
+    }
+  } else if (node.dynamicMesh?.type === 'Wall') {
+    for (const chain of node.dynamicMesh.chains) {
+      for (const point of chain.points) {
+        expand(point.x, point.z)
+      }
+    }
+  }
+  if (bounds.isEmpty()) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `Node ${node.id} has no flat footprint geometry`,
+    )
+  }
+  return bounds
+}
+
+function computeClosedPolylineLength(
+  points: Array<{ x: number; z: number }>,
+  closed: boolean,
+): number {
+  if (points.length < 2) {
+    return 0
+  }
+  let length = 0
+  for (let index = 1; index < points.length; index += 1) {
+    const previous = points[index - 1]!
+    const current = points[index]!
+    length += Math.hypot(current.x - previous.x, current.z - previous.z)
+  }
+  if (closed && points.length > 2) {
+    const first = points[0]!
+    const last = points[points.length - 1]!
+    length += Math.hypot(first.x - last.x, first.z - last.z)
+  }
+  return length
+}
+
+function fitFlatFootprint(
+  store: SceneStore,
+  args: Record<string, unknown>,
+) {
+  const nodeIds = readStringArray(args, 'nodeIds', 1, HARMONY_AGENT_MAX_OPERATIONS)
+  const referenceNodeId = readString(args, 'referenceNodeId')
+  const preserveCenter = readBoolean(args, 'preserveCenter', true)
+  const allowLockedNodes = readBoolean(args, 'allowLockedNodes', false)
+  if (!preserveCenter) {
+    throw new AgentBridgeError(
+      'OPERATION_NOT_SUPPORTED',
+      'fit_flat_footprint currently requires preserveCenter=true',
+    )
+  }
+  if (nodeIds.includes(referenceNodeId)) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      'referenceNodeId cannot also be a target nodeId',
+    )
+  }
+
+  const referenceNode = findNodeOrThrow(store, referenceNodeId)
+  const referenceWorldBounds = resolveVisibleWorldBounds(store, referenceNode)
+  const referenceSize = referenceWorldBounds.getSize(new THREE.Vector3())
+  if (referenceSize.x <= 1e-6 || referenceSize.z <= 1e-6) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `Reference node ${referenceNodeId} has a degenerate X/Z footprint`,
+    )
+  }
+  const targetWorldSize = { x: referenceSize.x, z: referenceSize.z }
+
+  return nodeIds.map((nodeId) => {
+    const node = findNodeOrThrow(store, nodeId)
+    if (node.locked && !allowLockedNodes) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Node ${node.id} is locked; pass allowLockedNodes=true to edit it explicitly`,
+      )
+    }
+    if (node.dynamicMesh?.type !== 'Floor' && node.dynamicMesh?.type !== 'Wall') {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Node ${node.id} must be a Floor or Wall`,
+      )
+    }
+
+    const worldMatrix = resolveSceneNodeWorldMatrix(store.nodes, node.id)
+    if (!worldMatrix) {
+      throw new AgentBridgeError(
+        'NODE_NOT_FOUND',
+        `Cannot resolve world transform for node ${node.id}`,
+      )
+    }
+    const inverseWorldMatrix = worldMatrix.clone().invert()
+    const currentOuterBounds = resolveVisibleWorldBounds(store, node)
+    const currentSourceBounds = computeFlatMeshWorldBounds(node, worldMatrix)
+    const currentOuterCenter = currentOuterBounds.getCenter(new THREE.Vector3())
+    const currentOuterSize = currentOuterBounds.getSize(new THREE.Vector3())
+    const currentSourceCenter = currentSourceBounds.getCenter(new THREE.Vector3())
+    const currentSourceSize = currentSourceBounds.getSize(new THREE.Vector3())
+    if (currentSourceSize.x <= 1e-6 || currentSourceSize.z <= 1e-6) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Node ${node.id} has a degenerate X/Z footprint`,
+      )
+    }
+
+    const fixedMarginX = Math.max(0, currentOuterSize.x - currentSourceSize.x)
+    const fixedMarginZ = Math.max(0, currentOuterSize.z - currentSourceSize.z)
+    const desiredSourceSizeX = targetWorldSize.x - fixedMarginX
+    const desiredSourceSizeZ = targetWorldSize.z - fixedMarginZ
+    if (desiredSourceSizeX <= 1e-6 || desiredSourceSizeZ <= 1e-6) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Reference footprint is too small for node ${node.id}`,
+      )
+    }
+    const scaleX = desiredSourceSizeX / currentSourceSize.x
+    const scaleZ = desiredSourceSizeZ / currentSourceSize.z
+    const transformPoint = (point: Vector3Like): THREE.Vector3 => {
+      const worldPoint = new THREE.Vector3(point.x, point.y, point.z).applyMatrix4(worldMatrix)
+      worldPoint.x = currentSourceCenter.x + (worldPoint.x - currentSourceCenter.x) * scaleX
+      worldPoint.z = currentSourceCenter.z + (worldPoint.z - currentSourceCenter.z) * scaleZ
+      return worldPoint.applyMatrix4(inverseWorldMatrix)
+    }
+    const before = {
+      center: {
+        x: currentOuterCenter.x,
+        y: currentOuterCenter.y,
+        z: currentOuterCenter.z,
+      },
+      size: {
+        x: currentOuterSize.x,
+        y: currentOuterSize.y,
+        z: currentOuterSize.z,
+      },
+    }
+
+    if (node.dynamicMesh.type === 'Floor') {
+      const vertices = node.dynamicMesh.vertices.map(([x, z]) => {
+        const next = transformPoint({ x, y: 0, z })
+        return [next.x, next.z] as FloorVertex2D
+      })
+      store.updateNodeDynamicMesh(node.id, {
+        ...node.dynamicMesh,
+        vertices,
+      })
+      return {
+        nodeId: node.id,
+        geometryType: 'Floor',
+        referenceNodeId,
+        targetSize: targetWorldSize,
+        scale: { x: scaleX, z: scaleZ },
+        before,
+        preservedCenter: {
+          x: currentSourceCenter.x,
+          y: currentSourceCenter.y,
+          z: currentSourceCenter.z,
+        },
+      }
+    }
+
+    const wallMesh = node.dynamicMesh as WallDynamicMesh
+    const originalLengths = wallMesh.chains.map((chain) => (
+      computeClosedPolylineLength(chain.points, chain.closed)
+    ))
+    const nextChains = wallMesh.chains.map((chain) => ({
+      ...chain,
+      points: chain.points.map((point) => {
+        const next = transformPoint(point)
+        return { x: next.x, y: point.y, z: next.z }
+      }),
+    }))
+    const nextLengths = nextChains.map((chain) => (
+      computeClosedPolylineLength(chain.points, chain.closed)
+    ))
+    const openings = wallMesh.openings.map((opening) => {
+      const originalLength = originalLengths[opening.chainIndex] ?? 0
+      const nextLength = nextLengths[opening.chainIndex] ?? 0
+      const ratio = originalLength > 1e-9 ? nextLength / originalLength : 1
+      return {
+        ...opening,
+        start: THREE.MathUtils.clamp(opening.start * ratio, 0, nextLength),
+        end: THREE.MathUtils.clamp(opening.end * ratio, 0, nextLength),
+      }
+    })
+    store.updateNodeDynamicMesh(node.id, {
+      ...wallMesh,
+      chains: nextChains,
+      openings,
+    })
+    return {
+      nodeId: node.id,
+      geometryType: 'Wall',
+      referenceNodeId,
+      targetSize: targetWorldSize,
+      scale: { x: scaleX, z: scaleZ },
+      before,
+      preservedCenter: {
+        x: currentSourceCenter.x,
+        y: currentSourceCenter.y,
+        z: currentSourceCenter.z,
+      },
+    }
+  })
+}
+
+function computeWorldFootprintArea(
+  points: Array<{ x: number; z: number }>,
+): number {
+  let doubledArea = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]!
+    const next = points[(index + 1) % points.length]!
+    doubledArea += current.x * next.z - next.x * current.z
+  }
+  return doubledArea * 0.5
+}
+
+function createWorldRectangleCorners(
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  y: number,
+  reverse = false,
+): THREE.Vector3[] {
+  const corners = [
+    new THREE.Vector3(minX, y, minZ),
+    new THREE.Vector3(maxX, y, minZ),
+    new THREE.Vector3(maxX, y, maxZ),
+    new THREE.Vector3(minX, y, maxZ),
+  ]
+  return reverse ? corners.reverse() : corners
+}
+
+function resolveReferenceWorldFootprint(
+  store: SceneStore,
+  referenceNode: SceneNode,
+): THREE.Vector3[] {
+  const worldMatrix = resolveSceneNodeWorldMatrix(store.nodes, referenceNode.id)
+  if (!worldMatrix) {
+    throw new AgentBridgeError(
+      'NODE_NOT_FOUND',
+      `Cannot resolve world transform for node ${referenceNode.id}`,
+    )
+  }
+  if (referenceNode.dynamicMesh?.type === 'Region') {
+    const vertices = referenceNode.dynamicMesh.vertices
+    if (Array.isArray(vertices) && vertices.length >= 3) {
+      return vertices.map(([x, z]) => (
+        new THREE.Vector3(x, 0, z).applyMatrix4(worldMatrix)
+      ))
+    }
+  }
+  const bounds = resolveVisibleWorldBounds(store, referenceNode)
+  const center = bounds.getCenter(new THREE.Vector3())
+  return createWorldRectangleCorners(
+    bounds.min.x,
+    bounds.max.x,
+    bounds.min.z,
+    bounds.max.z,
+    center.y,
+  )
+}
+
+function offsetConvexPolygonInward(
+  points: THREE.Vector3[],
+  distance: number,
+): THREE.Vector3[] {
+  const sign = computeWorldFootprintArea(points) >= 0 ? 1 : -1
+  const edges = points.map((start, index) => {
+    const end = points[(index + 1) % points.length]!
+    const dx = end.x - start.x
+    const dz = end.z - start.z
+    const length = Math.hypot(dx, dz)
+    if (length <= 1e-9) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        'Reference footprint contains a zero-length edge',
+      )
+    }
+    return {
+      start,
+      direction: { x: dx / length, z: dz / length },
+      normal: { x: (-dz / length) * sign, z: (dx / length) * sign },
+    }
+  })
+
+  return points.map((point, index) => {
+    const previous = edges[(index + points.length - 1) % points.length]!
+    const current = edges[index]!
+    const previousStart = {
+      x: previous.start.x + previous.normal.x * distance,
+      z: previous.start.z + previous.normal.z * distance,
+    }
+    const currentStart = {
+      x: current.start.x + current.normal.x * distance,
+      z: current.start.z + current.normal.z * distance,
+    }
+    const cross = previous.direction.x * current.direction.z
+      - previous.direction.z * current.direction.x
+    if (Math.abs(cross) <= 1e-9) {
+      return new THREE.Vector3(
+        point.x + (previous.normal.x + current.normal.x) * distance * 0.5,
+        point.y,
+        point.z + (previous.normal.z + current.normal.z) * distance * 0.5,
+      )
+    }
+    const deltaX = currentStart.x - previousStart.x
+    const deltaZ = currentStart.z - previousStart.z
+    const t = (deltaX * current.direction.z - deltaZ * current.direction.x) / cross
+    return new THREE.Vector3(
+      previousStart.x + previous.direction.x * t,
+      point.y,
+      previousStart.z + previous.direction.z * t,
+    )
+  })
+}
+
+function isConvexPolygon(points: THREE.Vector3[]): boolean {
+  let sign = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const a = points[index]!
+    const b = points[(index + 1) % points.length]!
+    const c = points[(index + 2) % points.length]!
+    const cross = (b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x)
+    if (Math.abs(cross) <= 1e-7) {
+      return false
+    }
+    const nextSign = Math.sign(cross)
+    if (sign !== 0 && nextSign !== sign) {
+      return false
+    }
+    sign = nextSign
+  }
+  return true
+}
+
+function alignFlatFootprint(
+  store: SceneStore,
+  args: Record<string, unknown>,
+) {
+  const nodeIds = readStringArray(args, 'nodeIds', 1, HARMONY_AGENT_MAX_OPERATIONS)
+  const referenceNodeId = readString(args, 'referenceNodeId')
+  const allowLockedNodes = readBoolean(args, 'allowLockedNodes', false)
+  if (nodeIds.includes(referenceNodeId)) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      'referenceNodeId cannot also be a target nodeId',
+    )
+  }
+
+  const referenceNode = findNodeOrThrow(store, referenceNodeId)
+  const referenceCorners = resolveReferenceWorldFootprint(store, referenceNode)
+  if (
+    referenceCorners.length !== 4
+    || Math.abs(computeWorldFootprintArea(referenceCorners)) <= 1e-6
+    || !isConvexPolygon(referenceCorners)
+  ) {
+    throw new AgentBridgeError(
+      'VALIDATION_FAILED',
+      `Reference node ${referenceNodeId} must have a non-degenerate convex four-corner footprint`,
+    )
+  }
+  const referenceBounds = new THREE.Box3().setFromPoints(referenceCorners)
+  const referenceSize = referenceBounds.getSize(new THREE.Vector3())
+  const referenceCenter = referenceBounds.getCenter(new THREE.Vector3())
+  const targetBounds = {
+    min: { x: referenceBounds.min.x, z: referenceBounds.min.z },
+    max: { x: referenceBounds.max.x, z: referenceBounds.max.z },
+    center: { x: referenceCenter.x, z: referenceCenter.z },
+    size: { x: referenceSize.x, z: referenceSize.z },
+  }
+  const targetCorners = referenceCorners.map((point) => ({
+    x: point.x,
+    y: point.y,
+    z: point.z,
+  }))
+
+  return nodeIds.map((nodeId) => {
+    const node = findNodeOrThrow(store, nodeId)
+    if (node.locked && !allowLockedNodes) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Node ${node.id} is locked; pass allowLockedNodes=true to edit it explicitly`,
+      )
+    }
+    if (node.dynamicMesh?.type !== 'Floor' && node.dynamicMesh?.type !== 'Wall') {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Node ${node.id} must be a Floor or Wall`,
+      )
+    }
+    const worldMatrix = resolveSceneNodeWorldMatrix(store.nodes, node.id)
+    if (!worldMatrix) {
+      throw new AgentBridgeError(
+        'NODE_NOT_FOUND',
+        `Cannot resolve world transform for node ${node.id}`,
+      )
+    }
+    const inverseWorldMatrix = worldMatrix.clone().invert()
+    const currentOuterBounds = resolveVisibleWorldBounds(store, node)
+    const currentOuterCenter = currentOuterBounds.getCenter(new THREE.Vector3())
+    const currentOuterSize = currentOuterBounds.getSize(new THREE.Vector3())
+    const before = {
+      center: {
+        x: currentOuterCenter.x,
+        y: currentOuterCenter.y,
+        z: currentOuterCenter.z,
+      },
+      size: {
+        x: currentOuterSize.x,
+        y: currentOuterSize.y,
+        z: currentOuterSize.z,
+      },
+    }
+
+    if (node.dynamicMesh.type === 'Floor') {
+      const currentWorldPoints = node.dynamicMesh.vertices.map(([x, z]) => (
+        new THREE.Vector3(x, 0, z).applyMatrix4(worldMatrix)
+      ))
+      if (currentWorldPoints.length < 3) {
+        throw new AgentBridgeError(
+          'VALIDATION_FAILED',
+          `Floor ${node.id} has fewer than three footprint vertices`,
+        )
+      }
+      const planeY = currentWorldPoints[0]!.y
+      const corners = referenceCorners.map((point) => (
+        new THREE.Vector3(point.x, planeY, point.z)
+      ))
+      const vertices = corners.map((worldPoint) => {
+        const localPoint = worldPoint.clone().applyMatrix4(inverseWorldMatrix)
+        return [localPoint.x, localPoint.z] as FloorVertex2D
+      })
+      store.updateNodeDynamicMesh(node.id, {
+        ...node.dynamicMesh,
+        vertices,
+      })
+      return {
+        nodeId: node.id,
+        geometryType: 'Floor',
+        referenceNodeId,
+        targetBounds,
+        targetCorners,
+        before,
+        worldCorners: corners.map((point) => ({ x: point.x, y: point.y, z: point.z })),
+      }
+    }
+
+    const wallMesh = node.dynamicMesh as WallDynamicMesh
+    const closedChains = wallMesh.chains.filter(
+      (chain) => chain.closed && chain.points.length >= 3,
+    )
+    if (closedChains.length !== 1) {
+      throw new AgentBridgeError(
+        'VALIDATION_FAILED',
+        `Wall ${node.id} must contain exactly one closed chain for corner alignment`,
+      )
+    }
+    const sourceBounds = computeFlatMeshWorldBounds(node, worldMatrix)
+    const sourceCenter = sourceBounds.getCenter(new THREE.Vector3())
+    const sourceChain = closedChains[0]!
+    const wallThickness = Math.max(
+      0,
+      Number(wallMesh.dimensions?.width) || 0,
+      Number(wallMesh.dimensions?.thickness) || 0,
+    )
+    const corners = offsetConvexPolygonInward(
+      referenceCorners.map((point) => new THREE.Vector3(point.x, sourceCenter.y, point.z)),
+      wallThickness * 0.5,
+    )
+    const localPoints = corners.map((worldPoint) => {
+      const localPoint = worldPoint.clone().applyMatrix4(inverseWorldMatrix)
+      return { x: localPoint.x, y: localPoint.y, z: localPoint.z }
+    })
+    const previousPerimeter = computeClosedPolylineLength(sourceChain.points, true)
+    const nextPerimeter = computeClosedPolylineLength(localPoints, true)
+    const perimeterRatio = previousPerimeter > 1e-9
+      ? nextPerimeter / previousPerimeter
+      : 1
+    const openings = wallMesh.openings.map((opening) => {
+      if (opening.chainIndex !== 0) {
+        throw new AgentBridgeError(
+          'VALIDATION_FAILED',
+          `Wall ${node.id} has openings on a chain that cannot be preserved during rectangle alignment`,
+        )
+      }
+      return {
+        ...opening,
+        start: THREE.MathUtils.clamp(opening.start * perimeterRatio, 0, nextPerimeter),
+        end: THREE.MathUtils.clamp(opening.end * perimeterRatio, 0, nextPerimeter),
+      }
+    })
+    store.updateNodeDynamicMesh(node.id, {
+      ...wallMesh,
+      chains: [{
+        points: localPoints,
+        closed: true,
+      }],
+      openings,
+    })
+    return {
+      nodeId: node.id,
+      geometryType: 'Wall',
+      referenceNodeId,
+      targetBounds,
+      targetCorners,
+      before,
+      worldCenterlineCorners: corners.map((point) => ({
+        x: point.x,
+        y: point.y,
+        z: point.z,
+      })),
+    }
+  })
 }
 
 function analyzeTerrainTransition(
@@ -903,6 +1678,12 @@ async function executeDomainOperation(
           diagnostics: runtime.getParticleDiagnostics?.() ?? null,
           previewed: true,
         }
+      }
+      if (operation.action === 'fit_flat_footprint') {
+        return fitFlatFootprint(store, args)
+      }
+      if (operation.action === 'align_flat_footprint') {
+        return alignFlatFootprint(store, args)
       }
       if (operation.action === 'update_floor_geometry') {
         const nodeId = readString(args, 'nodeId')
@@ -1609,6 +2390,8 @@ async function executeOperation(
         changed: store.updateNodeComponentProps(node.id, component.id, operation.patch),
       }
     }
+    case 'animation.bind_assets':
+      return await executeAnimationBindAssets(store, operation)
     case 'component.remove':
       return { changed: store.removeNodeComponent(operation.nodeId, operation.componentId) }
     case 'component.set_enabled':

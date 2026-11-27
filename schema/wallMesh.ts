@@ -14,8 +14,19 @@ import {
   type WallVerticalLayoutOptions,
 } from './wallVerticalLayout'
 import { normalizeWallRenderMode, type WallRenderMode } from './wallRenderMode'
+import {
+  createDefaultWallTextureMapping,
+  normalizeWallBodyTextureLayout,
+  normalizeWallPostFacing,
+  normalizeWallTextureMapping,
+  type WallBodyTextureLayout,
+  type WallBodyVerticalAnchor,
+  type WallPostFacing,
+  type WallTextureMapping,
+} from './wallTextureMapping'
 
 export type { WallRenderMode } from './wallRenderMode'
+export type { WallPostFacing, WallTextureMapping } from './wallTextureMapping'
 
 export type WallTextureResource = {
   texture: THREE.Texture
@@ -108,10 +119,22 @@ export type WallRenderOptions = {
   wallRenderMode?: WallRenderMode
   repeatInstanceStep?: number
   bodyTextureAssetId?: string | null
+  bodyTextureLayout?: WallBodyTextureLayout
+  bodyHeightMeters?: number
+  bodyVerticalAnchor?: WallBodyVerticalAnchor
+  bodyOffsetY?: number
   headTextureAssetId?: string | null
   footTextureAssetId?: string | null
   postTextureAssetId?: string | null
   postSpacingMeters?: number
+  postWidthMeters?: number
+  postHeightMeters?: number
+  postOffsetLocal?: WallOffsetLocal
+  bodyTextureMapping?: WallTextureMapping
+  postTextureMapping?: WallTextureMapping
+  headTextureMapping?: WallTextureMapping
+  footTextureMapping?: WallTextureMapping
+  postFacing?: WallPostFacing
   /** Editor/runtime load state used only to invalidate rebuilt texture geometry. */
   textureState?: string | null
 
@@ -158,6 +181,7 @@ const WALL_REPEAT_INSTANCE_STEP_M_DEFAULT = 0.5
 const WALL_POST_SPACING_M_DEFAULT = 4
 const WALL_POST_SPACING_M_MIN = 0.1
 const WALL_POST_PANEL_GAP_M = 0.05
+const WALL_POST_BODY_GAP_M = 0.002
 const WALL_INSTANCING_DIR_EPSILON = 1e-6
 const WALL_INSTANCING_JOINT_ANGLE_EPSILON = 1e-3
 const WALL_SKIP_GEOMETRY_DISPOSE_USERDATA_KEY = '__harmonySkipGeometryDispose'
@@ -1939,6 +1963,7 @@ type WallTexturePostLayout = {
   active: boolean
   gaps: WallArcInterval[]
   pieces: WallTexturePostPiece[]
+  centers: number[]
 }
 
 function resolveWallTextureAssetId(options: WallRenderOptions, part: WallTexturePart): string | null {
@@ -1951,6 +1976,61 @@ function resolveWallTextureAssetId(options: WallRenderOptions, part: WallTexture
         : options.postTextureAssetId
   const normalized = typeof raw === 'string' ? raw.trim() : ''
   return normalized.length ? normalized : null
+}
+
+function resolveWallTextureMapping(
+  options: WallRenderOptions,
+  part: WallTexturePart,
+): WallTextureMapping {
+  const value = part === 'body'
+    ? options.bodyTextureMapping
+    : part === 'head'
+      ? options.headTextureMapping
+      : part === 'foot'
+        ? options.footTextureMapping
+        : options.postTextureMapping
+  return normalizeWallTextureMapping(value, createDefaultWallTextureMapping())
+}
+
+type ResolvedWallPostGeometry = {
+  width: number
+  height: number
+  offset: WallOffsetLocal
+}
+
+function normalizeWallPostOffset(value: WallOffsetLocal | null | undefined): WallOffsetLocal {
+  const read = (axis: 'x' | 'y' | 'z'): number => {
+    const raw = value?.[axis]
+    const numeric = typeof raw === 'number' ? raw : Number(raw)
+    return Number.isFinite(numeric) ? numeric : 0
+  }
+  return { x: read('x'), y: read('y'), z: read('z') }
+}
+
+function resolveWallPostGeometry(
+  segmentHeight: number,
+  resource: WallTextureResource,
+  options: WallRenderOptions,
+): ResolvedWallPostGeometry {
+  const requestedHeight = Number(options.postHeightMeters)
+  const height = Math.max(
+    WALL_INSTANCING_MIN_TILE_LENGTH,
+    Number.isFinite(requestedHeight) && requestedHeight > 0
+      ? requestedHeight
+      : segmentHeight,
+  )
+  const requestedWidth = Number(options.postWidthMeters)
+  const width = Math.max(
+    WALL_INSTANCING_MIN_TILE_LENGTH,
+    Number.isFinite(requestedWidth) && requestedWidth > 0
+      ? requestedWidth
+      : height * (resource.width / resource.height),
+  )
+  return {
+    width,
+    height,
+    offset: normalizeWallPostOffset(options.postOffsetLocal),
+  }
 }
 
 function resolveWallTextureResource(
@@ -1997,7 +2077,44 @@ function resolveWallTextureBand(
   if (part === 'head') {
     return { baseY: footHeight + bodyHeight, height: headHeight }
   }
-  return { baseY: footHeight, height: bodyHeight }
+  if (bodyHeight <= WALL_EPSILON) {
+    return { baseY: footHeight, height: 0 }
+  }
+
+  const requestedBodyHeight = Math.max(0, Number(options.bodyHeightMeters) || 0)
+  const resolvedBodyHeight = requestedBodyHeight > 0
+    ? Math.min(bodyHeight, requestedBodyHeight)
+    : bodyHeight
+  if (resolvedBodyHeight <= WALL_EPSILON) {
+    return { baseY: footHeight, height: 0 }
+  }
+
+  let bodyBaseY = footHeight
+  if (resolvedBodyHeight < bodyHeight - WALL_EPSILON) {
+    switch (options.bodyVerticalAnchor) {
+      case 'top':
+        bodyBaseY = footHeight + bodyHeight - resolvedBodyHeight
+        break
+      case 'center':
+        bodyBaseY = footHeight + (bodyHeight - resolvedBodyHeight) * 0.5
+        break
+      case 'bottom':
+      case 'fill':
+      default:
+        break
+    }
+  }
+
+  if (requestedBodyHeight > 0) {
+    const offsetY = Number(options.bodyOffsetY)
+    if (Number.isFinite(offsetY)) {
+      const minBaseY = footHeight
+      const maxBaseY = footHeight + Math.max(0, bodyHeight - resolvedBodyHeight)
+      bodyBaseY = THREE.MathUtils.clamp(bodyBaseY + offsetY, minBaseY, maxBaseY)
+    }
+  }
+
+  return { baseY: bodyBaseY, height: resolvedBodyHeight }
 }
 
 function getWallTextureBucket(
@@ -2028,13 +2145,14 @@ function pushWallTextureQuad(
   topB: THREE.Vector3,
   u0: number,
   u1: number,
+  planarOffset: Pick<WallOffsetLocal, 'x' | 'z'> = { x: 0, z: 0 },
 ): void {
   const base = bucket.positions.length / 3
   bucket.positions.push(
-    bottomA.x, bottomA.y, bottomA.z,
-    bottomB.x, bottomB.y, bottomB.z,
-    topA.x, topA.y, topA.z,
-    topB.x, topB.y, topB.z,
+    bottomA.x + planarOffset.x, bottomA.y, bottomA.z + planarOffset.z,
+    bottomB.x + planarOffset.x, bottomB.y, bottomB.z + planarOffset.z,
+    topA.x + planarOffset.x, topA.y, topA.z + planarOffset.z,
+    topB.x + planarOffset.x, topB.y, topB.z + planarOffset.z,
   )
   bucket.uvs.push(
     u0, 0,
@@ -2054,6 +2172,7 @@ function appendWallTextureSegmentWithBand(
   band: WallTextureBand,
   u0: number,
   u1: number,
+  planarOffset: Pick<WallOffsetLocal, 'x' | 'z'> = { x: 0, z: 0 },
 ): void {
   if (band.height <= WALL_EPSILON) {
     return
@@ -2075,7 +2194,7 @@ function appendWallTextureSegmentWithBand(
   topA.y += band.height
   topB.y += band.height
 
-  pushWallTextureQuad(bucket, bottomA, bottomB, topA, topB, u0, u1)
+  pushWallTextureQuad(bucket, bottomA, bottomB, topA, topB, u0, u1, planarOffset)
 }
 
 function appendWallTextureSegment(
@@ -2100,6 +2219,7 @@ function appendWallTextureArcRange(
   resolveBand: (segment: WallRenderSeg) => WallTextureBand,
   uStart: number,
   uEnd: number,
+  planarOffset: Pick<WallOffsetLocal, 'x' | 'z'> = { x: 0, z: 0 },
 ): void {
   const rangeLength = endArc - startArc
   if (rangeLength <= WALL_EPSILON) {
@@ -2122,7 +2242,7 @@ function appendWallTextureArcRange(
     const localEnd = (clippedEnd - startArc) / rangeLength
     const u0 = uStart + (uEnd - uStart) * localStart
     const u1 = uStart + (uEnd - uStart) * localEnd
-    appendWallTextureSegmentWithBand(bucket, clipped, resolveBand(clipped), u0, u1)
+    appendWallTextureSegmentWithBand(bucket, clipped, resolveBand(clipped), u0, u1, planarOffset)
   })
 }
 
@@ -2346,7 +2466,7 @@ function collectWallTexturePostLayout(
   const assetId = resolveWallTextureAssetId(options, 'post')
   const resource = resolveWallTextureResource(assets, assetId)
   if (!assetId || !resource || !chain.segs.length) {
-    return { active: false, gaps: [], pieces: [] }
+    return { active: false, gaps: [], pieces: [], centers: [] }
   }
 
   const chainIndex = Math.max(0, Math.trunc(Number(chain.segs[0]?.chainIndex ?? 0)))
@@ -2355,9 +2475,14 @@ function collectWallTexturePostLayout(
   const rangeEndArc = Number(lastSegment.chainArcStart ?? rangeStartArc) + wallSegmentLengthXZ(lastSegment)
   const rangeLength = Math.max(0, rangeEndArc - rangeStartArc)
   const referenceHeight = resolveWallSegmentTotalHeight(chain.segs[0])
+  const postGeometry = resolveWallPostGeometry(referenceHeight, resource, options)
   const postWidth = Math.min(
     rangeLength,
-    Math.max(WALL_INSTANCING_MIN_TILE_LENGTH, referenceHeight * (resource.width / resource.height)),
+    postGeometry.width,
+  )
+  const bodyGapWidth = Math.min(
+    postWidth,
+    Math.max(WALL_INSTANCING_MIN_TILE_LENGTH, WALL_POST_BODY_GAP_M),
   )
   const requestedSpacing = Math.max(
     WALL_POST_SPACING_M_MIN,
@@ -2425,14 +2550,24 @@ function collectWallTexturePostLayout(
 
   const pieces: WallTexturePostPiece[] = []
   const gaps: WallArcInterval[] = []
-  const pushPiece = (startArc: number, endArc: number, uStart: number, uEnd: number) => {
+  const pushPiece = (
+    startArc: number,
+    endArc: number,
+    uStart: number,
+    uEnd: number,
+    centerArc: number,
+  ) => {
     const start = Math.max(rangeStartArc, Math.min(rangeEndArc, startArc))
     const end = Math.max(rangeStartArc, Math.min(rangeEndArc, endArc))
     if (end - start <= WALL_EPSILON) {
       return
     }
     pieces.push({ assetId, startArc: start, endArc: end, uStart, uEnd })
-    gaps.push({ chainIndex, start, end })
+    const bodyGapStart = Math.max(rangeStartArc, centerArc - bodyGapWidth * 0.5)
+    const bodyGapEnd = Math.min(rangeEndArc, centerArc + bodyGapWidth * 0.5)
+    if (bodyGapEnd - bodyGapStart > WALL_EPSILON) {
+      gaps.push({ chainIndex, start: bodyGapStart, end: bodyGapEnd })
+    }
   }
 
   Array.from(postCenterKeys)
@@ -2442,21 +2577,22 @@ function collectWallTexturePostLayout(
       const desiredStart = centerArc - postWidth * 0.5
       const desiredEnd = centerArc + postWidth * 0.5
       if (chain.closed && (centerArc <= rangeStartArc + WALL_EPSILON || centerArc >= rangeEndArc - WALL_EPSILON)) {
-        pushPiece(rangeStartArc, Math.min(rangeEndArc, rangeStartArc + postWidth * 0.5), 0.5, 1)
-        pushPiece(Math.max(rangeStartArc, rangeEndArc - postWidth * 0.5), rangeEndArc, 0, 0.5)
+        pushPiece(rangeStartArc, Math.min(rangeEndArc, rangeStartArc + postWidth * 0.5), 0.5, 1, centerArc)
+        pushPiece(Math.max(rangeStartArc, rangeEndArc - postWidth * 0.5), rangeEndArc, 0, 0.5, centerArc)
         return
       }
       const clippedStart = Math.max(rangeStartArc, desiredStart)
       const clippedEnd = Math.min(rangeEndArc, desiredEnd)
       const uStart = (clippedStart - desiredStart) / postWidth
       const uEnd = (clippedEnd - desiredStart) / postWidth
-      pushPiece(clippedStart, clippedEnd, uStart, uEnd)
+      pushPiece(clippedStart, clippedEnd, uStart, uEnd, centerArc)
     })
 
   return {
     active: true,
     gaps: mergeWallArcIntervals(gaps),
     pieces,
+    centers: Array.from(postCenterKeys, Number).sort((a, b) => a - b),
   }
 }
 
@@ -2520,6 +2656,7 @@ function createWallTextureGeometry(bucket: WallTextureBucket): THREE.BufferGeome
 function createWallTextureMesh(
   bucket: WallTextureBucket,
   resource: WallTextureResource,
+  mapping: WallTextureMapping,
 ): THREE.Mesh | null {
   const geometry = createWallTextureGeometry(bucket)
   if (!geometry) {
@@ -2529,8 +2666,10 @@ function createWallTextureMesh(
   const texture = resource.texture.clone()
   texture.name = `${resource.texture.name || bucket.assetId}:wall`
   texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = THREE.RepeatWrapping
-  texture.wrapT = THREE.ClampToEdgeWrapping
+  texture.wrapS = mapping.wrap.u === 'repeat' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping
+  texture.wrapT = mapping.wrap.v === 'repeat' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping
+  texture.repeat.set(mapping.repeat.u, mapping.repeat.v)
+  texture.offset.set(mapping.offset.u, mapping.offset.v)
   texture.needsUpdate = true
 
   const material = new THREE.MeshLambertMaterial({
@@ -2540,6 +2679,9 @@ function createWallTextureMesh(
     side: THREE.DoubleSide,
     transparent: false,
     depthWrite: true,
+    polygonOffset: bucket.part === 'post',
+    polygonOffsetFactor: bucket.part === 'post' ? -1 : 0,
+    polygonOffsetUnits: bucket.part === 'post' ? -1 : 0,
   })
   material.name = `WallTextureMaterial:${bucket.part}`
   material.shadowSide = THREE.DoubleSide
@@ -2554,6 +2696,114 @@ function createWallTextureMesh(
   return mesh
 }
 
+function resolveWallArcSample(
+  segments: WallRenderSeg[],
+  arc: number,
+): { point: THREE.Vector3; height: number } | null {
+  for (const segment of segments) {
+    const startArc = Number(segment.chainArcStart ?? 0)
+    const endArc = startArc + wallSegmentLengthXZ(segment)
+    if (arc < startArc - WALL_EPSILON || arc > endArc + WALL_EPSILON) {
+      continue
+    }
+    const length = Math.max(WALL_EPSILON, endArc - startArc)
+    const t = THREE.MathUtils.clamp((arc - startArc) / length, 0, 1)
+    const point = new THREE.Vector3(
+      THREE.MathUtils.lerp(segment.start.x, segment.end.x, t),
+      THREE.MathUtils.lerp(segment.start.y, segment.end.y, t),
+      THREE.MathUtils.lerp(segment.start.z, segment.end.z, t),
+    )
+    return {
+      point,
+      height: resolveWallSegmentTotalHeight(segment),
+    }
+  }
+  return null
+}
+
+function createCameraFacingWallPost(
+  assetId: string,
+  resource: WallTextureResource,
+  mapping: WallTextureMapping,
+  sample: { point: THREE.Vector3; height: number },
+  geometry: ResolvedWallPostGeometry,
+): { mesh: THREE.Mesh; bounds: THREE.Box3 } | null {
+  const { width, height, offset } = geometry
+  if (height <= WALL_EPSILON) {
+    return null
+  }
+  const texture = resource.texture.clone()
+  texture.name = `${resource.texture.name || assetId}:wall:camera-post`
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.wrapS = mapping.wrap.u === 'repeat' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping
+  texture.wrapT = mapping.wrap.v === 'repeat' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping
+  texture.repeat.set(mapping.repeat.u, mapping.repeat.v)
+  texture.offset.set(mapping.offset.u, mapping.offset.v)
+  texture.needsUpdate = true
+
+  const material = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    map: texture,
+    alphaTest: 0.5,
+    side: THREE.DoubleSide,
+    transparent: false,
+    depthWrite: true,
+  })
+  material.name = 'WallTextureMaterial:post:camera'
+  material.shadowSide = THREE.DoubleSide
+
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material)
+  mesh.name = `WallTextureUprightPost:${assetId}`
+  mesh.position.set(
+    sample.point.x + offset.x,
+    sample.point.y + offset.y + height * 0.5,
+    sample.point.z + offset.z,
+  )
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  mesh.userData.dynamicMeshType = 'Wall'
+  mesh.userData.wallTexturePart = 'post'
+  mesh.userData.wallPostFacing = 'camera'
+  mesh.userData[WALL_OWNED_TEXTURES_USERDATA_KEY] = [texture]
+
+  const worldPosition = new THREE.Vector3()
+  const parentWorldQuaternion = new THREE.Quaternion()
+  const targetWorldQuaternion = new THREE.Quaternion()
+  const worldUp = new THREE.Vector3(0, 1, 0)
+  mesh.onBeforeRender = (_renderer, _scene, camera) => {
+    mesh.getWorldPosition(worldPosition)
+    const yaw = Math.atan2(
+      camera.position.x - worldPosition.x,
+      camera.position.z - worldPosition.z,
+    )
+    targetWorldQuaternion.setFromAxisAngle(worldUp, yaw)
+    if (mesh.parent) {
+      mesh.parent.getWorldQuaternion(parentWorldQuaternion)
+      mesh.quaternion.copy(parentWorldQuaternion.invert().multiply(targetWorldQuaternion))
+    } else {
+      mesh.quaternion.copy(targetWorldQuaternion)
+    }
+    mesh.updateMatrixWorld(true)
+  }
+
+  const halfWidth = width * 0.5
+  return {
+    mesh,
+    bounds: new THREE.Box3(
+      new THREE.Vector3(
+        sample.point.x + offset.x - halfWidth,
+        sample.point.y + offset.y,
+        sample.point.z + offset.z - halfWidth,
+      ),
+      new THREE.Vector3(
+        sample.point.x + offset.x + halfWidth,
+        sample.point.y + offset.y + height,
+        sample.point.z + offset.z + halfWidth,
+      ),
+    ),
+  }
+}
+
 function rebuildWallTextureGroup(
   group: THREE.Group,
   chainDefinitions: WallVisualChain[],
@@ -2563,6 +2813,8 @@ function rebuildWallTextureGroup(
   const buckets = new Map<string, WallTextureBucket>()
   const rules = Array.isArray(options.cornerModels) ? options.cornerModels : []
   const parts: Array<Exclude<WallTexturePart, 'post'>> = ['body', 'head', 'foot']
+  const postFacing = normalizeWallPostFacing(options.postFacing, 'wall')
+  const cameraPostMeshes: Array<{ mesh: THREE.Mesh; bounds: THREE.Box3 }> = []
 
   for (const chain of chainDefinitions) {
     const postLayout = collectWallTexturePostLayout(chain, rules, assets, options)
@@ -2584,23 +2836,39 @@ function rebuildWallTextureGroup(
 
       for (const straightChain of straightChains) {
         const bucket = getWallTextureBucket(buckets, part, assetId)
-        if (part === 'body' && postLayout.active) {
-          const firstSegment = straightChain.segs[0]
-          const lastSegment = straightChain.segs[straightChain.segs.length - 1]
-          if (!firstSegment || !lastSegment) {
+        if (part === 'body') {
+          const bodyLayout = normalizeWallBodyTextureLayout(options.bodyTextureLayout, 'stretch')
+          if (bodyLayout === 'stretch') {
+            const firstSegment = straightChain.segs[0]
+            const lastSegment = straightChain.segs[straightChain.segs.length - 1]
+            if (!firstSegment || !lastSegment) {
+              continue
+            }
+            const startArc = Number(firstSegment.chainArcStart ?? 0)
+            const endArc = Number(lastSegment.chainArcStart ?? 0) + wallSegmentLengthXZ(lastSegment)
+            appendWallTextureArcRange(
+              bucket,
+              straightChain.segs,
+              startArc,
+              endArc,
+              (segment) => resolveWallTextureBand(segment, 'body', options),
+              0,
+              1,
+            )
             continue
           }
-          const startArc = Number(firstSegment.chainArcStart ?? 0)
-          const endArc = Number(lastSegment.chainArcStart ?? 0) + wallSegmentLengthXZ(lastSegment)
-          appendWallTextureArcRange(
-            bucket,
-            straightChain.segs,
-            startArc,
-            endArc,
-            (segment) => resolveWallTextureBand(segment, 'body', options),
-            0,
-            1,
-          )
+
+          for (const segment of straightChain.segs) {
+            const band = resolveWallTextureBand(segment, 'body', options)
+            if (band.height <= WALL_EPSILON) {
+              continue
+            }
+            const tileWidth = Math.max(
+              WALL_INSTANCING_MIN_TILE_LENGTH,
+              band.height * (resource.width / resource.height),
+            )
+            appendWallTextureSegment(bucket, segment, 'body', options, tileWidth)
+          }
           continue
         }
 
@@ -2622,22 +2890,57 @@ function rebuildWallTextureGroup(
       }
     }
 
-    if (postLayout.active) {
+    if (postLayout.active && postFacing === 'camera') {
       const postAssetId = resolveWallTextureAssetId(options, 'post')
-      if (postAssetId) {
+      const postResource = resolveWallTextureResource(assets, postAssetId)
+      const postMapping = resolveWallTextureMapping(options, 'post')
+      if (postAssetId && postResource) {
+        for (const centerArc of postLayout.centers) {
+          const sample = resolveWallArcSample(chain.segs, centerArc)
+          const cameraPost = sample
+            ? createCameraFacingWallPost(
+                postAssetId,
+                postResource,
+                postMapping,
+                sample,
+                resolveWallPostGeometry(sample.height, postResource, options),
+              )
+            : null
+          if (cameraPost) {
+            cameraPostMeshes.push(cameraPost)
+          }
+        }
+      }
+    } else if (postLayout.active) {
+      const postAssetId = resolveWallTextureAssetId(options, 'post')
+      const postResource = resolveWallTextureResource(assets, postAssetId)
+      if (postAssetId && postResource) {
         const postBucket = getWallTextureBucket(buckets, 'post', postAssetId)
+        const referenceGeometry = resolveWallPostGeometry(
+          resolveWallSegmentTotalHeight(chain.segs[0]!),
+          postResource,
+          options,
+        )
         for (const piece of postLayout.pieces) {
           appendWallTextureArcRange(
             postBucket,
             chain.segs,
             piece.startArc,
             piece.endArc,
-            (segment) => ({
-              baseY: 0,
-              height: resolveWallSegmentTotalHeight(segment),
-            }),
+            (segment) => {
+              const resolved = resolveWallPostGeometry(
+                resolveWallSegmentTotalHeight(segment),
+                postResource,
+                options,
+              )
+              return {
+                baseY: resolved.offset.y,
+                height: resolved.height,
+              }
+            },
             piece.uStart,
             piece.uEnd,
+            { x: referenceGeometry.offset.x, z: referenceGeometry.offset.z },
           )
         }
       }
@@ -2646,12 +2949,20 @@ function rebuildWallTextureGroup(
 
   const bounds = new THREE.Box3()
   bounds.makeEmpty()
+  for (const cameraPost of cameraPostMeshes) {
+    group.add(cameraPost.mesh)
+    bounds.union(cameraPost.bounds)
+  }
   for (const bucket of buckets.values()) {
     const resource = resolveWallTextureResource(assets, bucket.assetId)
     if (!resource) {
       continue
     }
-    const mesh = createWallTextureMesh(bucket, resource)
+    const mesh = createWallTextureMesh(
+      bucket,
+      resource,
+      resolveWallTextureMapping(options, bucket.part),
+    )
     if (!mesh) {
       continue
     }

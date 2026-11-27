@@ -1,4 +1,10 @@
 import type { WallRenderMode as SchemaWallRenderMode } from '@schema/wallRenderMode'
+import type {
+  WallBodyTextureLayout,
+  WallBodyVerticalAnchor,
+  WallPostFacing,
+  WallTextureMapping,
+} from '@schema/wallTextureMapping'
 
 function normalizeName(value: string | null | undefined): string {
   if (typeof value !== 'string') {
@@ -7,7 +13,7 @@ function normalizeName(value: string | null | undefined): string {
   return value.trim()
 }
 
-export const WALL_PRESET_FORMAT_VERSION = 11
+export const WALL_PRESET_FORMAT_VERSION = 14
 
 export type WallForwardAxis = '+x' | '-x' | '+z' | '-z'
 export type WallUvAxis = 'auto' | 'u' | 'v'
@@ -60,17 +66,29 @@ export type StrictWallPresetWallProps = {
   isAirWall: boolean
   bodyAssetId: string | null
   bodyTextureAssetId: string | null
+  bodyTextureLayout: WallBodyTextureLayout
+  bodyHeightMeters: number
+  bodyVerticalAnchor: WallBodyVerticalAnchor
+  bodyOffsetY: number
   postTextureAssetId: string | null
   postSpacingMeters: number
+  postWidthMeters: number
+  postHeightMeters: number
+  postOffsetLocal: WallOffsetLocal
+  bodyTextureMapping: WallTextureMapping
+  postTextureMapping: WallTextureMapping
+  postFacing: WallPostFacing
   bodyOrientation: WallModelOrientation
   bodyUvAxis: WallUvAxis
   headAssetId: string | null
   headTextureAssetId: string | null
+  headTextureMapping: WallTextureMapping
   headAssetHeight: number
   headOrientation: WallModelOrientation
   headUvAxis: WallUvAxis
   footAssetId: string | null
   footTextureAssetId: string | null
+  footTextureMapping: WallTextureMapping
   footAssetHeight: number
   footOrientation: WallModelOrientation
   footUvAxis: WallUvAxis
