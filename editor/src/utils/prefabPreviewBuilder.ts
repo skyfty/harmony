@@ -25,6 +25,7 @@ import {
   buildWallPreviewObjectFromNode,
   createPreviewMaterialOverrideOptions,
 } from '@/utils/wallFloorPreviewBuilder'
+import { configureThumbnailRenderer } from '@/utils/objectThumbnailRenderer'
 import type { AssetCacheStoreLike } from '@/stores/assetCacheStore'
 
 type PrefabPreviewOptions = {
@@ -568,8 +569,7 @@ export async function renderPrefabThumbnailDataUrl(options: {
   })
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
-  renderer.outputColorSpace = THREE.SRGBColorSpace
-  renderer.shadowMap.enabled = true
+  configureThumbnailRenderer(renderer)
   renderer.setClearColor(0x000000, 0)
   renderer.setSize(Math.max(width * 2, 384), Math.max(height * 2, 192), false)
 

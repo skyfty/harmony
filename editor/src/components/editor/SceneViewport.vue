@@ -200,12 +200,15 @@ import type { TransformUpdatePayload } from '@/types/transform-update-payload'
 import { createRoadNodeMaterials } from '@/utils/roadNodeMaterials'
 import { buildFloorNodeMaterialsFromPreset } from '@/utils/floorPresetNodeMaterials'
 import { buildLandformNodeMaterialsFromPreset } from '@/utils/landformPresetNodeMaterials'
-import { buildWallNodeMaterialsFromPreset } from '@/utils/wallPresetNodeMaterials'
+import { applyWallPresetPreviewMaterialOverrides } from '@/utils/wallPresetNodeMaterials'
 import { detectBuildPresetAssetKind, isBuildPresetAsset } from '@/utils/buildPresetAsset'
 import { collectFloorPresetDependencyAssetIds } from '@/stores/floorPresetActions'
 import { collectLandformPresetDependencyAssetIds } from '@/stores/landformPresetActions'
 import { collectRoadPresetDependencyAssetIds } from '@/stores/roadPresetActions'
-import { collectWallPresetDependencyAssetIds } from '@/stores/wallPresetActions'
+import {
+  collectWallPresetDependencyAssetIds,
+  normalizeWallPresetDataAssetIds,
+} from '@/stores/wallPresetActions'
 import { isSceneAssetRegistry } from '@/utils/assetDependencySubset'
 import type { PanelPlacementState } from '@/types/panel-placement-state'
 import ViewportToolbar from './ViewportToolbar.vue'
@@ -1722,12 +1725,7 @@ function applyLandformPreviewMaterials(
 }
 
 function applyWallPreviewMaterials(targetObject: THREE.Object3D, presetData: import('@/utils/wallPreset').WallPresetData | null): void {
-  const materials = buildWallNodeMaterialsFromPreset(presetData)
-  if (materials.length) {
-    applyMaterialOverrides(targetObject, materials, materialOverrideOptions)
-  } else {
-    resetMaterialOverrides(targetObject)
-  }
+  applyWallPresetPreviewMaterialOverrides(targetObject, presetData, materialOverrideOptions)
 }
 
 function applyRendererShadowSetting() {
@@ -10771,7 +10769,7 @@ const wallBuildTool = createWallBuildTool({
   normalizeWallDimensionsForViewport,
   getWallBrush: () => ({
     presetAssetId: wallBrushPresetAssetId.value,
-    presetData: wallBrushPresetData.value,
+    presetData: normalizedWallBrushPresetData.value,
   }),
   applyWallPreviewMaterials: (group, presetData) => applyWallPreviewMaterials(group, presetData),
   resolveWallPreviewRenderData: (params) => wallRenderer.resolveWallPreviewRenderData(params),
@@ -10787,6 +10785,9 @@ type RoadPresetData = import('@/utils/roadPreset').RoadPresetData
 const wallPresetDialogOpen = ref(false)
 const wallPresetDialogAnchor = ref<{ x: number; y: number } | null>(null)
 const wallBrushPresetData = ref<WallPresetData | null>(null)
+const normalizedWallBrushPresetData = computed(() => (
+  wallBrushPresetData.value ? normalizeWallPresetDataAssetIds(wallBrushPresetData.value) : null
+))
 let wallBrushPresetLoadToken = 0
 
 const floorBrushPresetData = ref<FloorPresetData | null>(null)
@@ -10897,7 +10898,7 @@ watch(wallBrushPresetAssetId, (assetId) => {
       if (token !== wallBrushPresetLoadToken) {
         return
       }
-      wallBrushPresetData.value = presetData
+      wallBrushPresetData.value = normalizeWallPresetDataAssetIds(presetData)
       wallBuildTool.syncBrushPreset()
     })
     .catch((error) => {
@@ -12075,7 +12076,7 @@ function resolveAutoOverlayWallBrush() {
   const presetAssetId = typeof wallBrushPresetAssetId.value === 'string' && wallBrushPresetAssetId.value.trim().length
     ? wallBrushPresetAssetId.value.trim()
     : null
-  const presetData = wallBrushPresetData.value
+  const presetData = normalizedWallBrushPresetData.value
   const rawWallProps = (presetData?.wallProps ?? null) as Partial<WallComponentProps> | null
   const toFiniteOrUndefined = (value: unknown): number | undefined => {
     const numeric = typeof value === 'number' ? value : Number(value)

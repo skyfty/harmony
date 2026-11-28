@@ -6,7 +6,12 @@ import {
 } from '@schema/runtimeModelInstancing'
 
 const PREFAB_SOURCE_METADATA_KEY = '__prefabAssetId'
-const ASSET_REFERENCE_SKIP_KEYS = new Set<string>([PREFAB_SOURCE_METADATA_KEY])
+const ASSET_REFERENCE_SKIP_KEYS = new Set<string>([
+  PREFAB_SOURCE_METADATA_KEY,
+  '__surfaceImage',
+  'instancedAssetId',
+  'sourceMaterialAssetId',
+])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

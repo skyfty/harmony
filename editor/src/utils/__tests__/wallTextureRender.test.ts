@@ -17,6 +17,7 @@ import { shouldPreserveTextureWallNodeMaterials } from '@schema/wallRenderMode'
 import {
   BUILTIN_AIR_WALL_PRESET,
   collectWallPresetDependencyAssetIds,
+  normalizeWallPresetDataAssetIds,
   parseWallPresetData,
 } from '@/stores/wallPresetActions'
 import { WALL_PRESET_FORMAT_VERSION } from '@/utils/wallPreset'
@@ -851,6 +852,32 @@ describe('wall texture rendering', () => {
     } as any])
 
     expect(dependencies.has('a.png')).toBe(true)
+  })
+
+  it('normalizes wall preset aliases before using them in the build preview', () => {
+    const preset = normalizeWallPresetDataAssetIds({
+      ...BUILTIN_AIR_WALL_PRESET,
+      name: 'Aliased Texture Wall',
+      wallProps: {
+        ...BUILTIN_AIR_WALL_PRESET.wallProps,
+        wallRenderMode: 'texture',
+        bodyTextureAssetId: 'body-server-id',
+        postTextureAssetId: 'post-content-hash',
+      },
+      assetRegistry: {
+        'canonical-body-texture': {
+          sourceType: 'server',
+          serverAssetId: 'body-server-id',
+        },
+        'canonical-post-texture': {
+          sourceType: 'server',
+          contentHash: 'post-content-hash',
+        },
+      },
+    })
+
+    expect(preset.wallProps.bodyTextureAssetId).toBe('canonical-body-texture')
+    expect(preset.wallProps.postTextureAssetId).toBe('canonical-post-texture')
   })
 
   it('does not load model assets when building a texture-mode wall', async () => {

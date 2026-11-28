@@ -17,6 +17,7 @@ import {
   type WallRenderAssetObjects,
   type WallRenderOptions,
 } from '@schema/wallMesh'
+import { shouldPreserveTextureWallNodeMaterials } from '@schema/wallRenderMode'
 import { applyAirWallVisualToWallGroup } from '@/components/editor/WallRenderer'
 import { filterWallPreviewMaterialOverrides } from '@/utils/wallPresetNodeMaterials'
 import { prepareWallPreviewImportedObject } from '@/utils/wallPresetSceneGraphPreview'
@@ -297,7 +298,11 @@ export async function buildWallPreviewObjectFromNode(options: {
       ? options.node.materials.filter((entry): entry is SceneNodeMaterial => Boolean(entry))
       : [],
   })
-  if (nodeMaterials.length > 0 && options.materialOverrideOptions) {
+  if (
+    nodeMaterials.length > 0
+    && options.materialOverrideOptions
+    && !shouldPreserveTextureWallNodeMaterials(options.node)
+  ) {
     applyMaterialOverrides(wallObject, nodeMaterials, options.materialOverrideOptions)
   }
   applyAirWallVisualToWallGroup(wallObject, Boolean(wallProps.isAirWall))

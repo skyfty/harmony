@@ -401,6 +401,16 @@ function normalizeWallPresetWallPropsAssetIds(
   }
 }
 
+export function normalizeWallPresetDataAssetIds(preset: WallPresetData): WallPresetData {
+  const presetAssetRegistry = isSceneAssetRegistry(preset.assetRegistry)
+    ? preset.assetRegistry
+    : null
+  return {
+    ...preset,
+    wallProps: normalizeWallPresetWallPropsAssetIds(preset.wallProps, presetAssetRegistry),
+  }
+}
+
 export { buildWallComponentPropsPatchFromPreset }
 
 function assertStrictWallPresetWallProps(value: unknown): StrictWallPresetWallProps {

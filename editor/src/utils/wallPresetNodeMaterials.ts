@@ -1,9 +1,16 @@
+import type * as THREE from 'three'
 import type {
   SceneMaterialProps,
   SceneMaterialTextureRef,
   SceneMaterialType,
   SceneNodeMaterial,
 } from '@schema/core'
+import {
+  applyMaterialOverrides,
+  resetMaterialOverrides,
+  type MaterialTextureAssignmentOptions,
+} from '@schema/material'
+import { normalizeWallRenderMode } from '@schema/wallRenderMode'
 import { DEFAULT_SCENE_MATERIAL_TYPE } from '@/types/material'
 import type { WallPresetData, WallPresetMaterialPatch } from '@/utils/wallPreset'
 import { normalizeMaterialLikeTextureAssetIds } from '@/utils/assetRegistryIdNormalization'
@@ -223,4 +230,28 @@ export function buildWallNodeMaterialsFromPreset(
     .filter((entry): entry is SceneNodeMaterial => Boolean(entry))
 
   return filterWallPreviewMaterialOverrides({ materials })
+}
+
+export function shouldPreserveTextureWallPresetMaterials(
+  preset: WallPresetData | null | undefined,
+): boolean {
+  return normalizeWallRenderMode(preset?.wallProps?.wallRenderMode) === 'texture'
+}
+
+export function applyWallPresetPreviewMaterialOverrides(
+  targetObject: THREE.Object3D,
+  preset: WallPresetData | null | undefined,
+  options: MaterialTextureAssignmentOptions = {},
+): void {
+  if (shouldPreserveTextureWallPresetMaterials(preset)) {
+    resetMaterialOverrides(targetObject)
+    return
+  }
+
+  const materials = buildWallNodeMaterialsFromPreset(preset)
+  if (materials.length > 0) {
+    applyMaterialOverrides(targetObject, materials, options)
+  } else {
+    resetMaterialOverrides(targetObject)
+  }
 }

@@ -8,7 +8,10 @@ import {
 } from '@schema/wallMesh'
 import { buildWallDynamicMeshFromWorldSegments } from '@/stores/wallUtils'
 import { disposeThumbnailObject, renderObjectThumbnailDataUrl } from '@/utils/objectThumbnailRenderer'
-import { buildWallNodeMaterialsFromPreset } from '@/utils/wallPresetNodeMaterials'
+import {
+  buildWallNodeMaterialsFromPreset,
+  shouldPreserveTextureWallPresetMaterials,
+} from '@/utils/wallPresetNodeMaterials'
 import type { WallPresetData } from '@/utils/wallPreset'
 
 export const WALL_PRESET_PREVIEW_SHARED_ASSET_USERDATA_KEY = '__harmonyWallPresetPreviewSharedAsset'
@@ -237,12 +240,13 @@ export async function buildWallPresetPreviewObject(options: {
   preset: WallPresetData
   loadAssetMesh: (assetId: string) => Promise<THREE.Object3D | null>
   loadWallTexture: (assetId: string) => Promise<THREE.Texture | null>
+  materialOverrideOptions?: MaterialTextureAssignmentOptions
 }): Promise<THREE.Object3D | null> {
   const definition = buildWallPresetPreviewDynamicMesh(options.preset, { rectSizeMeters: 10 })
   const loadedAssetObjects = new Map<string, THREE.Object3D>()
   const loadedTextures = new Map<string, THREE.Texture>()
-  const isTextureMode = options.preset.wallProps.wallRenderMode === 'texture'
-  const assetIds = isTextureMode ? [] : collectWallPresetAssetIds(options.preset)
+  const preserveTextureMaterials = shouldPreserveTextureWallPresetMaterials(options.preset)
+  const assetIds = preserveTextureMaterials ? [] : collectWallPresetAssetIds(options.preset)
 
 
   for (const assetId of assetIds) {
@@ -268,10 +272,34 @@ export async function buildWallPresetPreviewObject(options: {
 
 
   const wallObject = createWallRenderGroup(definition, renderAssets, renderOptions)
-  loadedTextures.forEach((texture) => texture.dispose())
   wallObject.name = options.preset.name || 'Wall Preset Preview'
 
-
+  if (!preserveTextureMaterials && options.materialOverrideOptions) {
+    const nodeMaterials = buildWallNodeMaterialsFromPreset(options.preset)
+    if (nodeMaterials.length > 0) {
+      const textureRefs = nodeMaterials.flatMap((material) =>
+        Object.values(material.textures ?? {}).filter((ref): ref is SceneMaterialTextureRef => Boolean(ref)))
+      const resolveTexture = options.materialOverrideOptions.resolveTexture
+      const resolvedTextures = resolveTexture
+        ? await preloadWallPresetTextures(textureRefs, async (ref) => await resolveTexture(ref))
+        : new Map<string, THREE.Texture | null>()
+      applyMaterialOverrides(
+        wallObject,
+        nodeMaterials,
+        {
+          ...options.materialOverrideOptions,
+          resolveTexture: async (ref) => {
+            if (!resolveTexture) {
+              return null
+            }
+            return resolvedTextures.get(buildTextureRefKey(ref)) ?? null
+          },
+        },
+      )
+      await Promise.resolve()
+    }
+  }
+  loadedTextures.forEach((texture) => texture.dispose())
 
   return wallObject
 }
@@ -283,6 +311,9 @@ export async function renderWallPresetThumbnailDataUrl(options: {
   width: number
   height: number
 }): Promise<string | null> {
+  const materialOverrideOptions: MaterialTextureAssignmentOptions | undefined = options.resolveTexture
+    ? { resolveTexture: options.resolveTexture }
+    : undefined
 
   const wallObject = await buildWallPresetPreviewObject({
     preset: options.preset,
@@ -293,29 +324,10 @@ export async function renderWallPresetThumbnailDataUrl(options: {
       }
       return await options.resolveTexture({ assetId })
     },
+    materialOverrideOptions,
   })
   if (!wallObject) {
     return null
-  }
-
-  if (options.resolveTexture) {
-    const nodeMaterials = buildWallNodeMaterialsFromPreset(options.preset)
-    const materialOverrideOptions: MaterialTextureAssignmentOptions = {
-      resolveTexture: options.resolveTexture,
-    }
-    if (nodeMaterials.length > 0) {
-      const textureRefs = nodeMaterials.flatMap((material) => Object.values(material.textures ?? {}).filter((ref): ref is SceneMaterialTextureRef => Boolean(ref)))
-      const resolvedTextures = await preloadWallPresetTextures(textureRefs, options.resolveTexture)
-      materialOverrideOptions.resolveTexture = async (ref) => {
-        return resolvedTextures.get(buildTextureRefKey(ref)) ?? null
-      }
-      applyMaterialOverrides(
-        wallObject,
-        nodeMaterials,
-        materialOverrideOptions,
-      )
-      await Promise.resolve()
-    }
   }
 
   const dataUrl = renderObjectThumbnailDataUrl({

@@ -1,6 +1,13 @@
 import * as THREE from 'three'
 import { disposeMaterialTextures } from '@schema/material'
 
+export function configureThumbnailRenderer(renderer: THREE.WebGLRenderer): void {
+  renderer.outputColorSpace = THREE.SRGBColorSpace
+  renderer.toneMapping = THREE.CineonToneMapping
+  renderer.toneMappingExposure = 1
+  renderer.shadowMap.enabled = true
+}
+
 export function fitThumbnailCamera(
   camera: THREE.PerspectiveCamera,
   object: THREE.Object3D,
@@ -101,8 +108,7 @@ export function renderObjectThumbnailDataUrl(options: {
   const height = Math.max(1, Math.round(options.height))
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
-  renderer.outputColorSpace = THREE.SRGBColorSpace
-  renderer.shadowMap.enabled = true
+  configureThumbnailRenderer(renderer)
   renderer.setPixelRatio(1)
   renderer.setSize(width, height, false)
   renderer.setClearColor(0x000000, 0)
