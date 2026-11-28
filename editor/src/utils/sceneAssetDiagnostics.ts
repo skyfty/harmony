@@ -43,7 +43,10 @@ import {
 import type { TerrainScatterStoreSnapshot } from '@schema/terrain-scatter'
 import { readServerDownloadBaseUrl } from '@/api/serverApiConfig'
 import { shouldExcludeAssetFromRuntimeExport } from '@/utils/assetDependencySubset'
-import { normalizeAssetIdWithRegistry } from '@/utils/assetRegistryIdNormalization'
+import {
+  normalizeAssetIdWithRegistry,
+  withCatalogContentHashes,
+} from '@/utils/assetRegistryIdNormalization'
 
 export type SceneAssetDiagnosticSeverity = 'error' | 'warning'
 
@@ -814,17 +817,18 @@ export function buildSceneAssetReferenceSummaryMap(
   scene: AssetLookupScene,
   assetRegistry: Record<string, SceneAssetRegistryEntry> = scene.assetRegistry ?? {},
 ): Map<string, SceneAssetReferenceSummary> {
+  const effectiveAssetRegistry = withCatalogContentHashes(assetRegistry, scene.assetCatalog)
   const references = collectSceneAssetReferenceRecords(scene)
-  const referenceMap = collectCanonicalReferenceMap(references, assetRegistry)
+  const referenceMap = collectCanonicalReferenceMap(references, effectiveAssetRegistry)
   const summaryMap = new Map<string, SceneAssetReferenceSummary>()
 
   referenceMap.forEach((assetReferences, assetId) => {
-    const { canonicalAssetId, asset: catalogAsset } = getCanonicalAssetFromCatalog(scene, assetRegistry, assetId)
+    const { canonicalAssetId, asset: catalogAsset } = getCanonicalAssetFromCatalog(scene, effectiveAssetRegistry, assetId)
     if (shouldExcludeAssetFromRuntimeExport(catalogAsset)) {
       return
     }
-    const registryEntry = resolveEffectiveRegistryEntry(scene, assetRegistry, assetId)
-    const summaryEntry = getResourceSummaryEntry(scene, assetRegistry, assetId)
+    const registryEntry = resolveEffectiveRegistryEntry(scene, effectiveAssetRegistry, assetId)
+    const summaryEntry = getResourceSummaryEntry(scene, effectiveAssetRegistry, assetId)
     const { sourceType, sourceLabel, resolvedUrl } = resolveReferenceSummarySourceLabel(catalogAsset, registryEntry)
     summaryMap.set(canonicalAssetId ?? assetId, {
       assetId: canonicalAssetId ?? assetId,
@@ -949,17 +953,18 @@ export function validateSceneAssetReferences(
   scene: AssetLookupScene,
   assetRegistry: Record<string, SceneAssetRegistryEntry>,
 ): SceneAssetValidationReport {
+  const effectiveAssetRegistry = withCatalogContentHashes(assetRegistry, scene.assetCatalog)
   const references = collectSceneAssetReferenceRecords(scene)
-  const referenceMap = collectCanonicalReferenceMap(references, assetRegistry)
+  const referenceMap = collectCanonicalReferenceMap(references, effectiveAssetRegistry)
   const issues: SceneAssetDiagnosticIssue[] = [...buildStructuralIssues(scene)]
 
   referenceMap.forEach((assetReferences, assetId) => {
-    const { canonicalAssetId, asset: catalogAsset } = getCanonicalAssetFromCatalog(scene, assetRegistry, assetId)
+    const { canonicalAssetId, asset: catalogAsset } = getCanonicalAssetFromCatalog(scene, effectiveAssetRegistry, assetId)
     if (shouldExcludeAssetFromRuntimeExport(catalogAsset)) {
       return
     }
 
-    const entry = resolveEffectiveRegistryEntry(scene, assetRegistry, assetId)
+    const entry = resolveEffectiveRegistryEntry(scene, effectiveAssetRegistry, assetId)
     if (!entry) {
       const issueAssetId = canonicalAssetId ?? assetId
       issues.push(

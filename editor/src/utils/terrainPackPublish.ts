@@ -48,6 +48,8 @@ export function buildTerrainPackExternalRegistryEntry(
     sourceType: 'url',
     url,
     ...(entry?.bytes !== undefined ? { bytes: entry.bytes } : {}),
+    ...(entry?.contentHash ? { contentHash: entry.contentHash } : {}),
+    ...(entry?.contentHashAlgorithm ? { contentHashAlgorithm: entry.contentHashAlgorithm } : {}),
     ...(assetType ? { assetType } : {}),
     ...(name ? { name } : {}),
   }

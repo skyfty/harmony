@@ -7,10 +7,15 @@ import {
 
 function createPath() {
   return Array.from({ length: 8 }, (_value, index) => ({
+    index,
     x: index * 10,
     y: index * 0.2,
     z: index * 2,
     heading: 0,
+    lateral: 0,
+    longitudinal: 0,
+    turn: 0,
+    headingDelta: 0,
   }))
 }
 

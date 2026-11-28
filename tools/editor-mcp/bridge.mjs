@@ -18,6 +18,7 @@ const WRITE_METHODS = new Set([
   'camera.set',
   'tool.set_active',
   'asset.import_local',
+  'asset.delete',
   'asset.registry_edit',
 ])
 const REQUEST_TIMEOUT_MS = 120_000

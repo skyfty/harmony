@@ -5,7 +5,10 @@ import type { SceneAssetRegistryEntry, SceneNode } from '@schema/core'
 import { cloneImportedObject } from '@schema/assetImport'
 import { isExpandedImportedModelRoot, isLightweightImportNode } from '@schema/core'
 import { canNodeUseRuntimeModelInstancing } from '@schema/runtimeModelInstancing'
-import { normalizeAssetIdWithRegistry } from '@/utils/assetRegistryIdNormalization'
+import {
+  buildAssetRegistryAliasMap,
+  withCatalogContentHashes,
+} from '@/utils/assetRegistryIdNormalization'
 import { readServerDownloadBaseUrl } from '@/api/serverApiConfig'
 import type {
   EnsureSceneAssetsOptions,
@@ -54,6 +57,7 @@ type AssetCacheEntryLike = {
   progress?: number
   filename?: string | null
   downloadUrl?: string | null
+  contentHash?: string | null
   error?: string | null
 }
 
@@ -144,23 +148,61 @@ export async function updateSceneAssets(args: {
   }
 
   const assetCatalog = sceneContext.assetCatalog ?? {}
-  const assetRegistry = sceneContext.assetRegistry ?? {}
-  const projectOverrideAssets = sceneContext.projectOverrideAssets ?? null
-  const sceneOverrideAssets = sceneContext.sceneOverrideAssets ?? null
+  const addCachedContentHashes = (
+    registry: Record<string, SceneAssetRegistryEntry> | null,
+  ): Record<string, SceneAssetRegistryEntry> | null => {
+    if (!registry) {
+      return null
+    }
+    const enriched = { ...registry }
+    Object.values(assetCatalog).forEach((assets) => {
+      if (!Array.isArray(assets)) {
+        return
+      }
+      assets.forEach((asset) => {
+        const entry = enriched[asset.id]
+        const contentHash = typeof asset.contentHash === 'string' && asset.contentHash.trim()
+          ? asset.contentHash.trim()
+          : assetCache.getEntry(asset.id).contentHash?.trim()
+        if (!entry || entry.contentHash || !contentHash) {
+          return
+        }
+        enriched[asset.id] = {
+          ...entry,
+          contentHash,
+        }
+      })
+    })
+    return enriched
+  }
+
+  const assetRegistry = addCachedContentHashes(
+    withCatalogContentHashes(sceneContext.assetRegistry, assetCatalog),
+  ) ?? {}
+  const projectOverrideAssets = addCachedContentHashes(
+    sceneContext.projectOverrideAssets
+      ? withCatalogContentHashes(sceneContext.projectOverrideAssets, assetCatalog)
+      : null,
+  )
+  const sceneOverrideAssets = addCachedContentHashes(
+    sceneContext.sceneOverrideAssets
+      ? withCatalogContentHashes(sceneContext.sceneOverrideAssets, assetCatalog)
+      : null,
+  )
+  const assetAliases = buildAssetRegistryAliasMap({
+    ...sceneOverrideAssets,
+    ...projectOverrideAssets,
+    ...assetRegistry,
+  })
+
+  const normalizeSceneAssetId = (assetId: string): string => assetAliases.get(assetId) ?? assetId
 
   const getSceneRegistryEntry = (assetId: string): SceneAssetRegistryEntry | null => {
     const normalizedAssetId = typeof assetId === 'string' ? assetId.trim() : ''
     if (!normalizedAssetId) {
       return null
     }
-    const canonicalAssetId = normalizeAssetIdWithRegistry(
-      normalizedAssetId,
-      {
-        ...sceneOverrideAssets,
-        ...projectOverrideAssets,
-        ...assetRegistry,
-      },
-    ) ?? normalizedAssetId
+    const canonicalAssetId = normalizeSceneAssetId(normalizedAssetId)
     return sceneOverrideAssets?.[canonicalAssetId]
       ?? sceneOverrideAssets?.[normalizedAssetId]
       ?? projectOverrideAssets?.[canonicalAssetId]
@@ -171,7 +213,7 @@ export async function updateSceneAssets(args: {
   }
 
   const getSceneAsset = (assetId: string): ProjectAsset | null => {
-    const normalizedAssetId = typeof assetId === 'string' ? assetId.trim() : ''
+    const normalizedAssetId = normalizeSceneAssetId(typeof assetId === 'string' ? assetId.trim() : '')
     if (!normalizedAssetId) {
       return null
     }
@@ -208,8 +250,19 @@ export async function updateSceneAssets(args: {
     return { queuedRuntimeRefreshPatches: false }
   }
 
-  const runtimeAssetNodeMap = collectRuntimeModelNodesByAssetId(targetNodes)
-  const dependencyAssetIds = collectSceneNodeDependencyAssetIds(targetNodes)
+  const rawRuntimeAssetNodeMap = collectRuntimeModelNodesByAssetId(targetNodes)
+  const runtimeAssetNodeMap = new Map<string, typeof targetNodes>()
+  rawRuntimeAssetNodeMap.forEach((nodesForAsset, assetId) => {
+    const canonicalAssetId = normalizeSceneAssetId(assetId)
+    const existing = runtimeAssetNodeMap.get(canonicalAssetId)
+    if (existing) {
+      existing.push(...nodesForAsset)
+    } else {
+      runtimeAssetNodeMap.set(canonicalAssetId, [...nodesForAsset])
+    }
+  })
+  const dependencyAssetIds = Array.from(collectSceneNodeDependencyAssetIds(targetNodes))
+    .map(normalizeSceneAssetId)
   const allAssetIds = Array.from(new Set<string>([
     ...runtimeAssetNodeMap.keys(),
     ...dependencyAssetIds,
@@ -657,6 +710,9 @@ export async function updateSceneAssets(args: {
       } catch (error) {
         const message = (error as Error).message ?? 'Unknown error'
         errors.push({ assetId, message })
+        console.warn(
+          `[SceneAssets] Failed to load asset ${assetId} (${assetLabel}): ${message}`,
+        )
         emitProgress({
           step: 'Scene asset failed',
           detail: `${assetLabel}: ${message}`,

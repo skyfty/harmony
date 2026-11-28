@@ -1,5 +1,15 @@
 import type { SceneAssetRegistryEntry } from '@schema/core'
 
+export type AssetCatalogContentHashEntry = {
+  id: string
+  contentHash?: string | null
+}
+
+export type AssetCatalogWithContentHashes = Record<
+  string,
+  readonly AssetCatalogContentHashEntry[] | null | undefined
+>
+
 function normalizeOptionalAssetId(value: unknown): string | null {
   const raw = typeof value === 'string' ? value.trim() : ''
   return raw.length ? raw : null
@@ -25,26 +35,67 @@ export function buildAssetRegistryAliasMap(
     return aliases
   }
 
+  const entries: Array<[string, Record<string, unknown>]> = []
   Object.entries(assetRegistry).forEach(([registryKey, rawEntry]) => {
     const normalizedRegistryKey = normalizeOptionalAssetId(registryKey)
     if (!normalizedRegistryKey || !rawEntry || typeof rawEntry !== 'object') {
       return
     }
+    // Canonical registry keys always win over derived aliases, regardless of
+    // object insertion order.
     aliases.set(normalizedRegistryKey, normalizedRegistryKey)
+    entries.push([normalizedRegistryKey, rawEntry as Record<string, unknown>])
+  })
 
-    const entry = rawEntry as Partial<SceneAssetRegistryEntry> & Record<string, unknown>
+  const addAlias = (alias: string | null, canonicalAssetId: string): void => {
+    if (alias && !aliases.has(alias)) {
+      aliases.set(alias, canonicalAssetId)
+    }
+  }
+
+  entries.forEach(([normalizedRegistryKey, entry]) => {
     const serverAssetId = normalizeOptionalAssetId(entry.sourceType === 'server' ? entry.serverAssetId : null)
-    if (serverAssetId) {
-      aliases.set(serverAssetId, normalizedRegistryKey)
-    }
+    addAlias(serverAssetId, normalizedRegistryKey)
 
-    const originalPackageAssetId = parsePackageOriginalAssetId(entry.sourceType === 'package' ? entry.zipPath : null)
-    if (originalPackageAssetId) {
-      aliases.set(originalPackageAssetId, normalizedRegistryKey)
-    }
+    const originalPackageAssetId = parsePackageOriginalAssetId(
+      entry.sourceType === 'package' ? normalizeOptionalAssetId(entry.zipPath) : null,
+    )
+    addAlias(originalPackageAssetId, normalizedRegistryKey)
+
+    // Imported and generated references may use the content hash while the
+    // catalog and server API use a separate logical asset id.
+    addAlias(normalizeOptionalAssetId(entry.contentHash), normalizedRegistryKey)
   })
 
   return aliases
+}
+
+export function withCatalogContentHashes(
+  assetRegistry: Record<string, SceneAssetRegistryEntry> | null | undefined,
+  assetCatalog: AssetCatalogWithContentHashes | null | undefined,
+): Record<string, SceneAssetRegistryEntry> {
+  const registry: Record<string, SceneAssetRegistryEntry> = { ...(assetRegistry ?? {}) }
+  if (!assetCatalog || typeof assetCatalog !== 'object') {
+    return registry
+  }
+  Object.values(assetCatalog).forEach((assets) => {
+    if (!Array.isArray(assets)) {
+      return
+    }
+    assets.forEach((asset) => {
+      const assetId = normalizeOptionalAssetId(asset?.id)
+      const contentHash = normalizeOptionalAssetId(asset?.contentHash)
+      const entry = assetId ? registry[assetId] : undefined
+      if (!assetId || !contentHash || !entry || entry.contentHash) {
+        return
+      }
+      registry[assetId] = {
+        ...entry,
+        contentHash,
+      }
+    })
+  })
+  return registry
 }
 
 export function normalizeAssetIdWithRegistry(

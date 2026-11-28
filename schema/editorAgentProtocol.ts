@@ -44,6 +44,7 @@ export type HarmonyAgentErrorCode =
   | 'NODE_NOT_FOUND'
   | 'COMPONENT_NOT_FOUND'
   | 'COMPONENT_NOT_ALLOWED'
+  | 'ASSET_IN_USE'
   | 'VALIDATION_FAILED'
   | 'TRANSACTION_FAILED'
   | 'TIMEOUT'
@@ -364,6 +365,19 @@ export interface HarmonyAssetImportLocalResult {
   items: HarmonyAssetImportLocalItemResult[]
 }
 
+export interface HarmonyAssetDeleteRequest {
+  assetIds: string[]
+  expectedRevision?: number
+}
+
+export interface HarmonyAssetDeleteResult {
+  beforeRevision: number
+  afterRevision: number
+  deletedAssetIds: string[]
+  retainedCacheAssetIds: string[]
+  saved: false
+}
+
 export interface HarmonyApplyRequest {
   expectedRevision?: number
   operations: HarmonyOperation[]
@@ -614,6 +628,7 @@ export const HARMONY_AGENT_METHODS = {
   toolGet: 'tool.get',
   toolSet: 'tool.set_active',
   assetImportLocal: 'asset.import_local',
+  assetDelete: 'asset.delete',
 } as const
 
 export const HARMONY_AGENT_TOOLS = {
@@ -637,6 +652,7 @@ export const HARMONY_AGENT_TOOLS = {
   actor: 'harmony_actor_edit',
   houseRig: 'harmony_house_rig_edit',
   assetImportLocal: 'harmony_asset_import_local',
+  assetDelete: 'harmony_asset_delete',
 } as const
 
 export const HARMONY_AGENT_OPERATION_NAMES = [

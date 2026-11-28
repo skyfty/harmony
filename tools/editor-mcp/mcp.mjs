@@ -308,6 +308,25 @@ async function main() {
   )
 
   server.registerTool(
+    HARMONY_AGENT_TOOLS.assetDelete,
+    {
+      title: 'Delete unreferenced local assets from Harmony',
+      description: 'Atomically delete local assets from the current scene catalog after verifying that no node, component, material, or registry reference still uses them. Asset cache data is retained for undo, and the caller must save explicitly.',
+      inputSchema: z.object({
+        expectedRevision: z.number().int().nonnegative(),
+        assetIds: z.array(z.string().min(1)).min(1).max(HARMONY_AGENT_MAX_ASSET_IMPORT_FILES),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+      },
+    },
+    async ({ expectedRevision, assetIds }) =>
+      executeTool(() => call('asset.delete', { expectedRevision, assetIds })),
+  )
+
+  server.registerTool(
     HARMONY_AGENT_TOOLS.componentSchema,
     {
       title: 'Inspect Harmony component schemas',

@@ -45,6 +45,7 @@ try {
     'harmony_actor_edit',
     'harmony_house_rig_edit',
     'harmony_asset_import_local',
+    'harmony_asset_delete',
   ]
   for (const name of expected) {
     if (!names.has(name)) {

@@ -42,7 +42,7 @@ describe('model object cache instancing eligibility', () => {
       new BoxGeometry(1, 1, 1),
       new MeshBasicMaterial(),
     )
-    ;(skinnedMesh as Mesh & { isSkinnedMesh: boolean }).isSkinnedMesh = true
+    ;(skinnedMesh as unknown as Mesh & { isSkinnedMesh: boolean }).isSkinnedMesh = true
     root.add(skinnedMesh)
 
     const group = await loadGroup('skinned-model', root)

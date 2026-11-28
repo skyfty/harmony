@@ -4,6 +4,7 @@ import type {
   HarmonyAgentCapabilities,
   HarmonyAgentDomain,
   HarmonyAgentError,
+  HarmonyAssetDeleteRequest,
   HarmonyAssetImportLocalRequest,
   HarmonyCameraSetRequest,
   HarmonyEditorSessionHello,
@@ -25,6 +26,7 @@ import {
 } from '@schema/editorAgentProtocol'
 import { useSceneStore } from '@/stores/sceneStore'
 import { applySceneOperations } from '@/agent/operations'
+import { deleteAssetsFromAgent } from '@/agent/assetDeleteOperations'
 import { importLocalAssetsFromAgent } from '@/agent/assetImportOperations'
 import { AgentBridgeError, asAgentError } from '@/agent/errors'
 import { queryScene, searchCatalog } from '@/agent/query'
@@ -312,6 +314,15 @@ async function executeRequest(
       return importLocalAssetsFromAgent(
         store,
         params as unknown as HarmonyAssetImportLocalRequest,
+      )
+    }
+    case 'asset.delete': {
+      if (state.paused) {
+        throw new AgentBridgeError('WRITE_LEASE_DENIED', 'Agent writes are paused in the editor')
+      }
+      return deleteAssetsFromAgent(
+        store,
+        params as unknown as HarmonyAssetDeleteRequest,
       )
     }
     case 'history.apply': {

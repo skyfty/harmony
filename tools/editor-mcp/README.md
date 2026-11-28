@@ -68,6 +68,7 @@ Generic writes:
 
 - `harmony_apply_operations`
 - `harmony_asset_import_local`
+- `harmony_asset_delete`
 - `harmony_history`
 - `harmony_save_scene`
 
@@ -83,6 +84,8 @@ Domain writes:
 Component schemas report whether a component uses generic or domain editing. Generic writes reject protected complex fields with `FIELD_REQUIRES_DOMAIN_TOOL`.
 
 `harmony_asset_import_local` imports absolute local file paths into the current scene AssetsPanel catalog. It supports images, textures, models, and generic files, reuses the Editor's local cache and thumbnail pipeline, de-duplicates by content hash, and records a successful batch as one undoable asset-catalog revision. The limits are 20 files, 16 MB per file, and 32 MB decoded per batch. This imports scene-local assets only; it does not upload them to the resource server.
+
+`harmony_asset_delete` atomically removes up to 20 unreferenced local assets from the current scene catalog. It rejects stale revisions, internal assets, and assets still referenced by nodes, components, materials, or registry paths. Cache data is retained so scene-history undo can restore the catalog entry, and callers must invoke `harmony_save_scene` explicitly after verification.
 
 `harmony_camera_control` can read the live Three.js camera or set position, target, FOV, distance, orbit angles, projection, navigation mode, and named presets. `harmony_tool_control` reads and activates the same transform and viewport build tools exposed by the Editor UI.
 

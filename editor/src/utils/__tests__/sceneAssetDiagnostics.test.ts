@@ -36,6 +36,61 @@ function createNode(overrides: Record<string, unknown> = {}) {
 }
 
 describe('scene asset diagnostics', () => {
+  it('resolves content-hash userData references through the canonical registry entry', () => {
+    const contentHash = 'sha256-5aa325c27d40c497'
+    const assetId = '6b0987e792661fe2364dbc38'
+    const registry = {
+      [assetId]: {
+        sourceType: 'server' as const,
+        serverAssetId: assetId,
+        resolvedUrl: `https://assets.example.test/${assetId}.png`,
+        contentHash,
+        assetType: 'image' as const,
+      },
+    }
+    const scene = {
+      ...createScene([createNode({
+        userData: {
+          __surfaceImage: {
+            version: 1,
+            assetId: contentHash,
+            targetNodeId: 'target',
+            attachmentMode: 'world',
+            widthMeters: 1,
+            heightMeters: 1,
+          },
+        },
+        materials: [{
+          id: 'material',
+          type: 'MeshBasicMaterial',
+          textures: {
+            albedo: { assetId },
+          },
+        }],
+      })]),
+      assetCatalog: {
+        root: [{
+          id: assetId,
+          name: 'download.png',
+          type: 'image',
+          downloadUrl: `https://assets.example.test/${assetId}.png`,
+          previewColor: '#ffffff',
+          gleaned: true,
+          contentHash,
+        }],
+      },
+      assetRegistry: registry,
+    } as unknown as Parameters<typeof validateSceneAssetReferences>[0]
+
+    const report = validateSceneAssetReferences(scene, registry)
+    const summary = buildSceneAssetReferenceSummaryMap(scene, registry)
+
+    expect(report.hasBlockingIssues).toBe(false)
+    expect(report.issues).toEqual([])
+    expect(summary.get(assetId)?.referenceCount).toBe(2)
+    expect(summary.has(contentHash)).toBe(false)
+  })
+
   it('blocks export when a DEM road centerline has no compiled height profile', () => {
     const props = createDefaultProceduralLandscapeProps({ id: 'ground-1' })
     props.dem.assetId = 'dem-asset'

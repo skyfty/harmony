@@ -170,6 +170,7 @@ import {
 import {
   normalizeAssetIdWithRegistry,
   normalizeAssetIdsWithRegistry,
+  withCatalogContentHashes,
 } from '@/utils/assetRegistryIdNormalization'
 import { collectAssetRegistryLookupIds } from '@schema/assetRegistryLookup'
 import { createServerAssetSource, isServerBackedProviderId, SERVER_ASSET_PROVIDER_ID } from '@/utils/serverAssetSource'
@@ -840,7 +841,24 @@ function buildServerRegistryEntry(
     assetType: options.assetType,
     name: options.name,
   }
-  return entry
+  return withAssetContentHash(entry, asset)
+}
+
+function withAssetContentHash(
+  entry: SceneAssetRegistryEntry,
+  asset: ProjectAsset | null | undefined,
+): SceneAssetRegistryEntry {
+  const contentHash =
+    (typeof asset?.contentHash === 'string' ? asset.contentHash.trim() : '')
+    || (asset ? useAssetCacheStore().getEntry(asset.id).contentHash?.trim() ?? '' : '')
+  if (!contentHash) {
+    return entry
+  }
+  return {
+    ...entry,
+    contentHash,
+    ...(asset?.contentHashAlgorithm ? { contentHashAlgorithm: asset.contentHashAlgorithm } : {}),
+  }
 }
 
 function buildRegistryEntryFromSource(
@@ -860,12 +878,12 @@ function buildRegistryEntryFromSource(
     ?? normalizeRemoteCandidate(asset.thumbnail)
 
   if (source?.type === 'local') {
-    return {
+    return withAssetContentHash({
       sourceType: 'package',
       zipPath: `${LOCAL_EMBEDDED_ASSET_PREFIX}${assetId}`,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   if (source?.type === 'server' || (source?.type === 'package' && isServerBackedProviderId(source.providerId))) {
@@ -873,30 +891,30 @@ function buildRegistryEntryFromSource(
   }
 
   if (source?.type === 'package' && source.providerId) {
-    return {
+    return withAssetContentHash({
       sourceType: 'package',
       zipPath: `${source.providerId}::${source.originalAssetId ?? assetId}`,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   if (source?.type === 'url' && remoteCandidate) {
-    return {
+    return withAssetContentHash({
       sourceType: 'url',
       url: remoteCandidate,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   if (remoteCandidate) {
-    return {
+    return withAssetContentHash({
       sourceType: 'url',
       url: remoteCandidate,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   if (source?.type === 'url') {
@@ -7013,13 +7031,13 @@ function buildSceneAssetRegistryEntry(
   }
 
   if (!resolvedSourceMeta && summaryEntry?.source === 'remote' && summaryDownloadUrl) {
-    return {
+    return withAssetContentHash({
       sourceType: 'url',
       url: summaryDownloadUrl,
       bytes: summaryBytes,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   if (reusableExistingEntry) {
@@ -7045,17 +7063,17 @@ function buildSceneAssetRegistryEntry(
       }
       nextEntry.resolvedUrl = resolvedUrl ?? null
     }
-    return nextEntry
+    return withAssetContentHash(nextEntry, asset)
   }
 
   if (resolvedSourceMeta?.type === 'local') {
-    return {
+    return withAssetContentHash({
       sourceType: 'package',
       zipPath: `local::${assetId}`,
       bytes: summaryBytes,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   if (resolvedSourceMeta?.type === 'package') {
@@ -7065,13 +7083,13 @@ function buildSceneAssetRegistryEntry(
         ? resolvedSourceMeta.originalAssetId.trim()
         : assetId
     if (providerId) {
-      return {
+      return withAssetContentHash({
         sourceType: 'package',
         zipPath: `${providerId}::${originalAssetId}`,
         bytes: summaryBytes,
         assetType,
         name,
-      }
+      }, asset)
     }
   }
 
@@ -7081,23 +7099,23 @@ function buildSceneAssetRegistryEntry(
     if (!resolvedUrl) {
       return null
     }
-    return {
+    return withAssetContentHash({
       sourceType: 'url',
       url: resolvedUrl,
       bytes: summaryBytes,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   if (!resolvedSourceMeta && resolvedUrl) {
-    return {
+    return withAssetContentHash({
       sourceType: 'url',
       url: resolvedUrl,
       bytes: summaryBytes,
       assetType,
       name,
-    }
+    }, asset)
   }
 
   return buildServerRegistryEntry(assetId, asset, resolvedSourceMeta, { bytes: summaryBytes, assetType, name })
@@ -7117,7 +7135,16 @@ async function buildExportAssetRegistryBuildContext(
   scene: StoredSceneDocument,
 ): Promise<ExportAssetRegistryBuildContext> {
   const runtimeAwareScene = cloneSceneDocumentWithRuntimeGroundSidecars(scene)
-  const existingRegistry = runtimeAwareScene.assetRegistry ?? {}
+  const assetCatalog = runtimeAwareScene.assetCatalog ?? {}
+  const existingRegistry = withCatalogContentHashes(runtimeAwareScene.assetRegistry, assetCatalog)
+  Object.values(assetCatalog).forEach((assets) => {
+    assets?.forEach((asset) => {
+      const entry = existingRegistry[asset.id]
+      if (entry) {
+        existingRegistry[asset.id] = withAssetContentHash(entry, asset)
+      }
+    })
+  })
   const normalizeExportAssetId = (assetId: string): string | null => normalizeAssetIdForExportLookup(assetId, existingRegistry)
   const usedAssetIds = new Set(
     normalizeAssetIdsWithRegistry(collectSceneAssetReferences(runtimeAwareScene), existingRegistry),
@@ -7153,7 +7180,6 @@ async function buildExportAssetRegistryBuildContext(
       normalizeAssetId: normalizeExportAssetId,
     },
   )
-  const assetCatalog = runtimeAwareScene.assetCatalog ?? {}
   const summaryEntries = new Map<string, SceneResourceSummaryEntry>()
 
   ;(runtimeAwareScene.resourceSummary?.assets ?? []).forEach((entry) => {
@@ -15996,7 +16022,14 @@ export const useSceneStore = defineStore('scene', {
 
       return affectedNodeIds
     },
-    async deleteProjectAssets(assetIds: string[]): Promise<string[]> {
+    async deleteProjectAssets(
+      assetIds: string[],
+      options: {
+        autoSave?: boolean
+        retainCache?: boolean
+        captureAssetCatalogHistory?: boolean
+      } = {},
+    ): Promise<string[]> {
       const uniqueIds = Array.from(
         new Set(
           assetIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
@@ -16018,6 +16051,9 @@ export const useSceneStore = defineStore('scene', {
       if (!deletableIds.length) {
         return []
       }
+      const beforeAssetCatalog = options.captureAssetCatalogHistory === true
+        ? this.snapshotAssetCatalog()
+        : null
 
       const materialAssetIds: string[] = []
       const nonMaterialAssetIds: string[] = []
@@ -16076,14 +16112,24 @@ export const useSceneStore = defineStore('scene', {
         this.selectedAssetId = null
       }
 
-      nonMaterialAssetIds.forEach((assetId) => {
-        assetCache.removeCache(assetId)
-      })
+      if (options.retainCache !== true) {
+        nonMaterialAssetIds.forEach((assetId) => {
+          assetCache.removeCache(assetId)
+        })
+      }
 
       if (deletableIds.length) {
+        if (beforeAssetCatalog) {
+          this.captureHistoryEntry({
+            kind: 'asset-catalog',
+            snapshot: beforeAssetCatalog,
+          })
+        }
         commitSceneSnapshot(this, { updateNodes: false })
-        // Persist scene immediately after deleting assets
-        void this.flushPendingSceneAutoSave({ force: true }).catch(() => {})
+        if (options.autoSave !== false) {
+          // Persist scene immediately after deleting assets from the UI.
+          void this.flushPendingSceneAutoSave({ force: true }).catch(() => {})
+        }
       }
 
       return deletableIds

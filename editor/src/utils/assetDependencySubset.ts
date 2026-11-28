@@ -24,23 +24,26 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function cloneRegistryEntry(entry: SceneAssetRegistryEntry): SceneAssetRegistryEntry {
+  const common = {
+    bytes: entry.bytes,
+    assetType: entry.assetType,
+    name: entry.name,
+    contentHash: entry.contentHash,
+    contentHashAlgorithm: entry.contentHashAlgorithm,
+  }
   if (entry.sourceType === 'package') {
     return {
       sourceType: 'package',
       zipPath: entry.zipPath,
       inline: entry.inline,
-      bytes: entry.bytes,
-      assetType: entry.assetType,
-      name: entry.name,
+      ...common,
     }
   }
   if (entry.sourceType === 'url') {
     return {
       sourceType: 'url',
       url: entry.url,
-      bytes: entry.bytes,
-      assetType: entry.assetType,
-      name: entry.name,
+      ...common,
     }
   }
   return {
@@ -48,9 +51,7 @@ function cloneRegistryEntry(entry: SceneAssetRegistryEntry): SceneAssetRegistryE
     serverAssetId: entry.serverAssetId,
     fileKey: entry.fileKey,
     resolvedUrl: entry.resolvedUrl,
-    bytes: entry.bytes,
-    assetType: entry.assetType,
-    name: entry.name,
+    ...common,
   }
 }
 
@@ -63,6 +64,19 @@ function sanitizeSceneAssetRegistryEntry(value: unknown): SceneAssetRegistryEntr
   const bytes = typeof value.bytes === 'number' && Number.isFinite(value.bytes) ? value.bytes : undefined
   const assetType = typeof value.assetType === 'string' && value.assetType.trim().length ? value.assetType.trim() : undefined
   const name = typeof value.name === 'string' && value.name.trim().length ? value.name.trim() : undefined
+  const contentHash = typeof value.contentHash === 'string' && value.contentHash.trim().length
+    ? value.contentHash.trim()
+    : undefined
+  const contentHashAlgorithm = typeof value.contentHashAlgorithm === 'string' && value.contentHashAlgorithm.trim().length
+    ? value.contentHashAlgorithm.trim() as SceneAssetRegistryEntry['contentHashAlgorithm']
+    : undefined
+  const common = {
+    bytes,
+    assetType: assetType as SceneAssetRegistryEntry['assetType'],
+    name,
+    contentHash,
+    contentHashAlgorithm,
+  }
 
   if (sourceType === 'package') {
     const zipPath = typeof value.zipPath === 'string' ? value.zipPath.trim() : ''
@@ -74,9 +88,7 @@ function sanitizeSceneAssetRegistryEntry(value: unknown): SceneAssetRegistryEntr
       sourceType: 'package',
       zipPath,
       inline,
-      bytes,
-      assetType: assetType as SceneAssetRegistryEntry['assetType'],
-      name,
+      ...common,
     }
   }
 
@@ -88,9 +100,7 @@ function sanitizeSceneAssetRegistryEntry(value: unknown): SceneAssetRegistryEntr
     return {
       sourceType: 'url',
       url,
-      bytes,
-      assetType: assetType as SceneAssetRegistryEntry['assetType'],
-      name,
+      ...common,
     }
   }
 
@@ -113,9 +123,7 @@ function sanitizeSceneAssetRegistryEntry(value: unknown): SceneAssetRegistryEntr
       serverAssetId,
       fileKey,
       resolvedUrl,
-      bytes,
-      assetType: assetType as SceneAssetRegistryEntry['assetType'],
-      name,
+      ...common,
     }
   }
 
