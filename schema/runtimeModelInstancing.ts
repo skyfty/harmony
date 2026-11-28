@@ -123,7 +123,14 @@ export function canNodeUseRuntimeModelInstancing(node: SceneNode | null | undefi
   if (Array.isArray(objectPath) && objectPath.length > 0) {
     return false
   }
-  if (node.importChildrenExpanded === true) {
+  // Expanded roots with surviving child nodes need their per-child overrides
+  // patched onto the real asset clone. A root with no children left after
+  // export pruning has nothing to patch and can use the shared instanced model.
+  if (
+    node.importChildrenExpanded === true
+    && Array.isArray(node.children)
+    && node.children.length > 0
+  ) {
     return false
   }
 
@@ -152,6 +159,44 @@ export function canNodeUseRuntimeModelInstancing(node: SceneNode | null | undefi
     && !hasEnabledGeneralMesh
     && !hasEnabledHouseRigComponent(node)
     && !hasEnabledProceduralLandscapeComponent(node)
+}
+
+/**
+ * Resolves deferred instancing candidates without relying on the viewer's
+ * global node index, which is mounted after lazy placeholders are registered.
+ */
+export function collectDeferredRuntimeModelInstancingNodeIds(
+  nodes: SceneNode[] | null | undefined,
+  candidateNodeIds: ReadonlySet<string> | null | undefined,
+  excludedNodeIds: ReadonlySet<string> | null | undefined = null,
+): Set<string> {
+  const result = new Set<string>()
+  if (!Array.isArray(nodes) || !candidateNodeIds?.size) {
+    return result
+  }
+  const nodesById = new Map<string, SceneNode>()
+  const stack = [...nodes]
+  while (stack.length) {
+    const node = stack.pop()
+    if (!node) {
+      continue
+    }
+    if (typeof node.id === 'string' && node.id) {
+      nodesById.set(node.id, node)
+    }
+    if (Array.isArray(node.children) && node.children.length) {
+      stack.push(...node.children)
+    }
+  }
+  candidateNodeIds.forEach((nodeId) => {
+    if (excludedNodeIds?.has(nodeId)) {
+      return
+    }
+    if (canNodeUseRuntimeModelInstancing(nodesById.get(nodeId))) {
+      result.add(nodeId)
+    }
+  })
+  return result
 }
 
 export function collectRuntimeModelNodesByAssetId(

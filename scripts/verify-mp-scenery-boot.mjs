@@ -50,6 +50,10 @@ const SCHEMA_CHUNK_CANDIDATES = [
 const SCHEMA_RUNTIME_ENTRY = 'pages/scenery/common/schemaRuntimeFacade.js';
 const MESHOPT_WASM_FILE = 'pages/scenery/wasms/meshopt_decoder.wasm.br';
 const MESHOPT_ASSET_KEY = 'wasm:meshopt_decoder.wasm';
+const REQUIRED_PROJECT_SETTINGS = {
+  ignoreDevUnusedFiles: false,
+  ignoreUploadUnusedFiles: false,
+};
 
 const failures = [];
 
@@ -162,6 +166,45 @@ function checkMeshoptRuntime(appRoot, outDir) {
     fail('Built JavaScript does not reference the packaged Meshopt base WASM asset.');
   } else {
     info('[ok] built JavaScript references the Meshopt base WASM asset');
+  }
+}
+
+function checkProjectConfig(outDir) {
+  const projectConfigPath = join(outDir, 'project.config.json');
+  if (!existsSync(projectConfigPath)) {
+    fail('generated project.config.json is missing');
+    return;
+  }
+
+  const projectConfigFiles = [
+    projectConfigPath,
+    join(outDir, 'project.private.config.json'),
+  ].filter(existsSync);
+  for (const projectConfigPath of projectConfigFiles) {
+    const fileName = relative(outDir, projectConfigPath).replaceAll('\\', '/');
+    const projectConfig = readJson(projectConfigPath);
+    for (const [setting, expected] of Object.entries(REQUIRED_PROJECT_SETTINGS)) {
+      if (!Object.hasOwn(projectConfig.setting ?? {}, setting)) {
+        if (fileName === 'project.config.json') {
+          fail(
+            `${fileName} setting "${setting}" must be ${expected}; got undefined. `
+              + 'WeChat DevTools dependency analysis can otherwise omit generated subpackage '
+              + 'entry files from preview uploads and report 800059 "file not found".',
+          );
+        }
+        continue;
+      }
+      const actual = projectConfig.setting[setting];
+      if (actual !== expected) {
+        fail(
+          `${fileName} setting "${setting}" must be ${expected}; got ${String(actual)}. `
+            + 'WeChat DevTools dependency analysis can otherwise omit generated subpackage '
+            + 'entry files from preview uploads and report 800059 "file not found".',
+        );
+      } else {
+        info(`[ok] ${fileName} disables unused-file filtering (${setting}=false)`);
+      }
+    }
   }
 }
 
@@ -456,6 +499,7 @@ async function main() {
 
   const appJson = readJson(join(outDir, 'app.json'));
   const schemaChunk = resolveSchemaChunk(outDir);
+  checkProjectConfig(outDir);
 
   // The boot phase mutates shared globals (the polyfill patches globalThis on import,
   // the three adapter latches its own global patches), so it runs in its own process.

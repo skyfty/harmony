@@ -891,6 +891,7 @@ import {
 } from '@harmony/schema/deviceAdaptation';
 import {
   canNodeUseRuntimeModelInstancing,
+  collectDeferredRuntimeModelInstancingNodeIds,
   collectRuntimeModelNodesByAssetId,
   hasEnabledHouseRigComponent,
 } from '@harmony/schema/runtimeModelInstancing';
@@ -5563,6 +5564,7 @@ type LazyPlaceholderState = {
 
 const lazyPlaceholderStates = new Map<string, LazyPlaceholderState>();
 const deferredInstancingNodeIds = new Set<string>();
+const deferredInstancingPromiseByAssetId = new Map<string, Promise<boolean>>();
 let lazyLoadMeshesEnabled = true;
 let activeLazyLoadCount = 0;
 // Lazy placeholders only trigger asset loads, but the scan walks the placeholder
@@ -14858,6 +14860,7 @@ function findLazyPlaceholderForNode(root: THREE.Object3D | null | undefined, nod
 
 function initializeLazyPlaceholders(document: SceneJsonExportDocument | null | undefined): void {
   lazyPlaceholderStates.clear();
+  deferredInstancingPromiseByAssetId.clear();
   activeLazyLoadCount = 0;
   lazyPlaceholderLastScanAtMs = 0;
   if (!document || !lazyLoadMeshesEnabled) {
@@ -15041,7 +15044,16 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
     return;
   }
   if (deferredInstancingNodeIds.has(nodeId)) {
-    const instanced = await applyDeferredInstancingForNode(nodeId);
+    let deferredPromise = deferredInstancingPromiseByAssetId.get(state.assetId) ?? null;
+    if (!deferredPromise) {
+      deferredPromise = applyDeferredInstancingForNode(nodeId).finally(() => {
+        if (deferredInstancingPromiseByAssetId.get(state.assetId) === deferredPromise) {
+          deferredInstancingPromiseByAssetId.delete(state.assetId);
+        }
+      });
+      deferredInstancingPromiseByAssetId.set(state.assetId, deferredPromise);
+    }
+    const instanced = await deferredPromise;
     if (instanced) {
       state.loaded = true;
       lazyPlaceholderStates.delete(nodeId);
@@ -25664,6 +25676,7 @@ function teardownRenderer() {
   resetPhysicsWorld();
   lazyPlaceholderStates.clear();
   deferredInstancingNodeIds.clear();
+  deferredInstancingPromiseByAssetId.clear();
   activeLazyLoadCount = 0;
   cancelSceneRuntimeRefresh();
   resetLodPrefetchSpeedSample();
@@ -26129,13 +26142,13 @@ async function prepareInstancedNodesIfPossible(
   skipNodeIds: Set<string> | null,
 ): Promise<void> {
   if (skipNodeIds?.size) {
-    skipNodeIds.forEach((nodeId) => {
-      if (deviceAdaptationInstancingExcludedNodeIds.has(nodeId)) {
-        return;
-      }
-      if (canNodeUseRuntimeModelInstancing(resolveNodeById(nodeId))) {
-        deferredInstancingNodeIds.add(nodeId);
-      }
+    const deferredNodeIds = collectDeferredRuntimeModelInstancingNodeIds(
+      payload.document.nodes,
+      skipNodeIds,
+      deviceAdaptationInstancingExcludedNodeIds,
+    );
+    deferredNodeIds.forEach((nodeId) => {
+      deferredInstancingNodeIds.add(nodeId);
     });
   }
 
@@ -26931,6 +26944,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
   resetPhysicsWorld();
   lazyPlaceholderStates.clear();
   deferredInstancingNodeIds.clear();
+  deferredInstancingPromiseByAssetId.clear();
   activeLazyLoadCount = 0;
   cancelSceneRuntimeRefresh();
   resetLodPrefetchSpeedSample();

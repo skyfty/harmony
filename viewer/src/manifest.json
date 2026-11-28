@@ -48,7 +48,9 @@
         },
         "setting" : {
             "urlCheck" : false,
-            "es6": false
+            "es6": false,
+            "ignoreDevUnusedFiles": false,
+            "ignoreUploadUnusedFiles": false
         },
         "workers" : "pages/scenery/workers",
         "usingComponents" : true

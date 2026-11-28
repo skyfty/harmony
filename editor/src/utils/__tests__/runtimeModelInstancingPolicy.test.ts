@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { SceneNode } from '@schema/core'
 import {
   canNodeUseRuntimeModelInstancing,
+  collectDeferredRuntimeModelInstancingNodeIds,
   collectRuntimeModelNodesByAssetId,
   refreshRuntimeModelInstancingPolicy,
 } from '@schema/runtimeModelInstancing'
@@ -95,5 +96,61 @@ describe('runtime model instancing policy', () => {
     expect(sharedAssets.get('wheel.glb')?.map((node) => node.id)).toEqual(['wheel'])
     expect(editorAssets.get('body.glb')?.map((node) => node.id).sort()).toEqual(['body', 'outside'])
     expect(editorAssets.get('wheel.glb')?.map((node) => node.id)).toEqual(['wheel'])
+  })
+
+  it('allows an expanded imported model root once export pruning removes all child overrides', () => {
+    const node = createNode('expanded-model', {
+      nodeType: 'Group',
+      sourceAssetId: 'expanded.glb',
+      importChildrenExpanded: true,
+      children: [],
+    })
+
+    expect(canNodeUseRuntimeModelInstancing(node)).toBe(true)
+    expect(collectRuntimeModelNodesByAssetId([node]).get('expanded.glb')).toEqual([node])
+  })
+
+  it('keeps an expanded imported model root on the real path while it has child overrides', () => {
+    const child = createNode('expanded-child', {
+      sourceAssetId: 'expanded.glb',
+      importMetadata: {
+        assetId: 'expanded.glb',
+        objectPath: [0, 1],
+        lightweight: true,
+      },
+      materials: [{
+        id: 'material-override',
+        name: 'Override',
+        color: '#ffffff',
+      } as any],
+    })
+    const node = createNode('expanded-model', {
+      nodeType: 'Group',
+      sourceAssetId: 'expanded.glb',
+      importChildrenExpanded: true,
+      children: [child],
+    })
+
+    expect(canNodeUseRuntimeModelInstancing(node)).toBe(false)
+  })
+
+  it('resolves deferred candidates from the document before the global node index exists', () => {
+    const nodes = [
+      createNode('chair-a', { sourceAssetId: 'chair.glb' }),
+      createNode('chair-b', {
+        nodeType: 'Group',
+        sourceAssetId: 'chair.glb',
+        materials: [{ id: 'override', name: 'Override' } as any],
+      }),
+      createNode('chair-c', { sourceAssetId: 'chair.glb' }),
+    ]
+
+    const deferred = collectDeferredRuntimeModelInstancingNodeIds(
+      nodes,
+      new Set(['chair-a', 'chair-b', 'chair-c']),
+      new Set(['chair-c']),
+    )
+
+    expect(deferred).toEqual(new Set(['chair-a']))
   })
 })
