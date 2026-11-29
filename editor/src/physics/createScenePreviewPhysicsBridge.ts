@@ -6,6 +6,8 @@ import type {
   PhysicsBodyVelocityCommand,
   PhysicsBridge,
   PhysicsBridgeInitResult,
+  PhysicsCameraProbeCommand,
+  PhysicsCameraProbeHit,
   PhysicsCharacterInputCommand,
   PhysicsInitOptions,
   PhysicsRaycastCommand,
@@ -96,6 +98,11 @@ class LazyScenePreviewPhysicsBridge implements PhysicsBridge {
   async raycast(command: PhysicsRaycastCommand): Promise<PhysicsRaycastHit | null> {
     const bridge = await this.ensureBridge()
     return bridge.raycast(command)
+  }
+
+  async cameraProbe(command: PhysicsCameraProbeCommand): Promise<PhysicsCameraProbeHit | null> {
+    const bridge = await this.ensureBridge()
+    return bridge.cameraProbe(command)
   }
 
   async disposeScene(): Promise<void> {

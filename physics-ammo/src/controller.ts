@@ -1,4 +1,10 @@
-import type { PhysicsBridgeInitResult, PhysicsInitOptions, PhysicsRaycastHit, PhysicsSceneAsset } from '@harmony/physics-core'
+import type {
+  PhysicsBridgeInitResult,
+  PhysicsCameraProbeHit,
+  PhysicsInitOptions,
+  PhysicsRaycastHit,
+  PhysicsSceneAsset,
+} from '@harmony/physics-core'
 import type { PhysicsWorkerController } from '@harmony/physics-bridge/runtime'
 import { AmmoPhysicsWorld } from './world'
 
@@ -101,6 +107,12 @@ export function createAmmoPhysicsController<TAmmoModule>(
         throw new Error('Ammo physics controller is not initialized')
       }
       return world.raycast(command)
+    },
+    async cameraProbe(command): Promise<PhysicsCameraProbeHit | null> {
+      if (!initialized) {
+        throw new Error('Ammo physics controller is not initialized')
+      }
+      return world.cameraProbe(command)
     },
     async disposeScene() {
       world.disposeScene()

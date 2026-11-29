@@ -4,6 +4,8 @@ import type {
   PhysicsBodySnapshot,
   PhysicsBodyTransformCommand,
   PhysicsBodyVelocityCommand,
+  PhysicsCameraProbeCommand,
+  PhysicsCameraProbeHit,
   PhysicsCharacterInputCommand,
   PhysicsBridgeInitResult,
   PhysicsInitOptions,
@@ -59,6 +61,7 @@ export type PhysicsWorkerRequest =
   | { id: number; type: 'add-runtime-bodies'; payload: PhysicsAddRuntimeBodiesCommand }
   | { id: number; type: 'remove-runtime-bodies'; payload: PhysicsRemoveRuntimeBodiesCommand }
   | { id: number; type: 'raycast'; payload: PhysicsRaycastCommand }
+  | { id: number; type: 'camera-probe'; payload: PhysicsCameraProbeCommand }
   | { id: number; type: 'dispose-scene'; payload: null }
   | { id: number; type: 'destroy'; payload: null }
 
@@ -74,6 +77,7 @@ export type PhysicsWorkerSuccessResponse =
   | { id: number; ok: true; type: 'add-runtime-bodies'; payload: null }
   | { id: number; ok: true; type: 'remove-runtime-bodies'; payload: null }
   | { id: number; ok: true; type: 'raycast'; payload: PhysicsRaycastHit | null }
+  | { id: number; ok: true; type: 'camera-probe'; payload: PhysicsCameraProbeHit | null }
   | { id: number; ok: true; type: 'dispose-scene'; payload: null }
   | { id: number; ok: true; type: 'destroy'; payload: null }
 

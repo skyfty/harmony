@@ -1,4 +1,10 @@
-import type { PhysicsBridgeInitResult, PhysicsInitOptions, PhysicsRaycastHit, PhysicsSceneAsset } from '@harmony/physics-core'
+import type {
+  PhysicsBridgeInitResult,
+  PhysicsCameraProbeHit,
+  PhysicsInitOptions,
+  PhysicsRaycastHit,
+  PhysicsSceneAsset,
+} from '@harmony/physics-core'
 import type { PhysicsWorkerController } from '@harmony/physics-bridge/runtime'
 import type * as CANNON from 'cannon-es'
 import { CannonPhysicsWorld } from './world'
@@ -81,6 +87,12 @@ export function createCannonPhysicsController(options: CreateCannonPhysicsContro
         throw new Error('Cannon physics controller is not initialized')
       }
       return world.raycast(command)
+    },
+    async cameraProbe(command): Promise<PhysicsCameraProbeHit | null> {
+      if (!initialized) {
+        throw new Error('Cannon physics controller is not initialized')
+      }
+      return world.cameraProbe(command)
     },
     async disposeScene() {
       world.disposeScene()

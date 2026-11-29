@@ -31,6 +31,23 @@ export type {
   GuideRouteStopEventContext,
 } from './guideRouteRuntime'
 export { AutoTourCameraAvoidanceController } from './autoTourCameraAvoidanceController'
+export {
+  CameraAvoidanceConstraint,
+} from './followCameraAvoidance'
+export type {
+  CameraAvoidanceCandidateId,
+  CameraAvoidanceConstraintParams,
+  CameraAvoidanceUpdateResult,
+  CameraObstacleHit,
+  CameraObstacleQuery,
+  CameraObstacleQueryParams,
+  CameraObstacleSource,
+} from './followCameraAvoidance'
+export { SceneCameraAvoidanceRuntime } from './sceneCameraAvoidanceRuntime'
+export type {
+  SceneCameraAvoidanceRuntimeDeps,
+  SceneCameraAvoidanceRuntimeOptions,
+} from './sceneCameraAvoidanceRuntime'
 export { CharacterAutoTourRuntimeManager } from './characterAutoTourRuntime'
 export type {
   CharacterAutoTourInputState,
@@ -64,7 +81,11 @@ export {
   resetCameraPoseTransitionState,
   updateMotionAwareFollowCamera,
 } from './followCameraController'
-export type { CameraPoseTransitionState, FollowCameraMotionState } from './followCameraController'
+export type {
+  CameraFollowPoseConstraint,
+  CameraPoseTransitionState,
+  FollowCameraMotionState,
+} from './followCameraController'
 export type { VehicleFollowCameraRigUpdateOptions } from './followCameraController'
 export { updateVehicleSpeedAndApplyParkingHoldSafe, VEHICLE_PARKED_SPEED_EPSILON, VEHICLE_PARKING_HOLD_SPEED_EPSILON } from './vehicleParkingHold'
 export {
@@ -79,6 +100,7 @@ export * from './pathFollowCommon'
 export { VehicleDriveController } from './VehicleDriveController'
 export type {
   VehicleDriveCameraFollowState,
+  VehicleDriveCameraOptions,
   VehicleDriveCameraRestoreState,
   VehicleDriveControlFlags,
   VehicleDriveControllerBindings,

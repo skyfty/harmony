@@ -15,6 +15,8 @@ import ViewPointPanel from '@/components/inspector/ViewPointPanel.vue'
 import AnimationComponentPanel from '@/components/inspector/AnimationComponentPanel.vue'
 import SkinComponentPanel from '@/components/inspector/SkinComponentPanel.vue'
 import CharacterControllerPanel from '@/components/inspector/CharacterControllerPanel.vue'
+import CameraAvoidancePanel from '@/components/inspector/CameraAvoidancePanel.vue'
+import CameraBlockerPanel from '@/components/inspector/CameraBlockerPanel.vue'
 import GroundAnchorPanel from '@/components/inspector/GroundAnchorPanel.vue'
 import GroundCollisionSourcePanel from '@/components/inspector/GroundCollisionSourcePanel.vue'
 import ParticleSystemPanel from '@/components/inspector/ParticleSystemPanel.vue'
@@ -72,6 +74,8 @@ import {
   ANIMATION_COMPONENT_TYPE,
   SKIN_COMPONENT_TYPE,
   CHARACTER_CONTROLLER_COMPONENT_TYPE,
+  CAMERA_AVOIDANCE_COMPONENT_TYPE,
+  CAMERA_BLOCKER_COMPONENT_TYPE,
   GROUND_ANCHOR_COMPONENT_TYPE,
   GROUND_COLLISION_SOURCE_COMPONENT_TYPE,
   PRELOADABLE_COMPONENT_TYPE,
@@ -801,6 +805,8 @@ watch(
               <AnimationComponentPanel v-else-if="component.type === ANIMATION_COMPONENT_TYPE" />
               <SkinComponentPanel v-else-if="component.type === SKIN_COMPONENT_TYPE" />
               <CharacterControllerPanel v-else-if="component.type === CHARACTER_CONTROLLER_COMPONENT_TYPE" />
+              <CameraAvoidancePanel v-else-if="component.type === CAMERA_AVOIDANCE_COMPONENT_TYPE" />
+              <CameraBlockerPanel v-else-if="component.type === CAMERA_BLOCKER_COMPONENT_TYPE" />
               <GroundAnchorPanel v-else-if="component.type === GROUND_ANCHOR_COMPONENT_TYPE" />
               <GroundCollisionSourcePanel
                 v-else-if="component.type === GROUND_COLLISION_SOURCE_COMPONENT_TYPE"

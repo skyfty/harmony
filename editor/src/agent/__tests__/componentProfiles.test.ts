@@ -56,6 +56,17 @@ describe('component Agent profiles', () => {
       domain: 'actor',
       tool: 'harmony_actor_edit',
     })
+    expect(componentManager.getAgentProfile('cameraAvoidance')).toMatchObject({
+      editMode: 'domain',
+      domain: 'actor',
+      tool: 'harmony_actor_edit',
+      safeFields: expect.arrayContaining([
+        'probeRadius',
+        'minimumDistance',
+        'raiseEnabled',
+        'shoulderEnabled',
+      ]),
+    })
     expect(componentManager.getAgentProfile('particleSystem')).toMatchObject({
       editMode: 'domain',
       domain: 'builder',

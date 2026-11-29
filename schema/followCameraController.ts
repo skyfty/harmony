@@ -52,6 +52,7 @@ export type VehicleFollowCameraRigUpdateOptions = {
   applyOrbitTween?: boolean
   velocityLerpSpeed?: number
   smoothTargetForProgrammaticFollow?: boolean
+  poseConstraint?: CameraFollowPoseConstraint
 }
 
 export type CameraFollowContext = {
@@ -67,6 +68,7 @@ export type CameraFollowPoseConstraint = (params: {
   desiredTarget: THREE.Vector3
   anchor: THREE.Vector3
   heading: THREE.Vector3
+  deltaSeconds: number
 }) => void
 
 type Vector3Like = { x: number; y: number; z: number }
@@ -528,6 +530,7 @@ export type UpdateMotionAwareFollowCameraOptions = {
   smoothTargetForProgrammaticFollow?: boolean
   velocityLerpSpeed?: number
   followForwardPitch?: boolean
+  poseConstraint?: CameraFollowPoseConstraint
 }
 
 export function updateMotionAwareFollowCamera(options: UpdateMotionAwareFollowCameraOptions): boolean {
@@ -601,6 +604,7 @@ export function updateMotionAwareFollowCamera(options: UpdateMotionAwareFollowCa
     applyOrbitTween: options.applyOrbitTween,
     smoothTargetForProgrammaticFollow: options.smoothTargetForProgrammaticFollow,
     followForwardPitch: options.followForwardPitch,
+    poseConstraint: options.poseConstraint,
   })
 }
 
@@ -683,6 +687,8 @@ export class FollowCameraController {
     smoothTargetForProgrammaticFollow?: boolean
     // 是否保留目标前向的纵向分量。车辆在坡道上需要随俯仰，角色等调用方默认仍保持水平。
     followForwardPitch?: boolean
+    // Optional final pose constraint such as follow-camera obstacle avoidance.
+    poseConstraint?: CameraFollowPoseConstraint
   }): boolean {
     // 这里通过参数对象统一接收本次相机跟随更新所需的全部输入，
     // 便于在不同调用场景下按需传入：例如程序驱动、玩家控制，
@@ -990,6 +996,18 @@ export class FollowCameraController {
     camera.position.copy(follow.currentPosition)
     camera.up.copy(headingUp)
     camera.lookAt(follow.currentTarget)
+
+    options.poseConstraint?.({
+      camera,
+      position: follow.currentPosition,
+      target: follow.currentTarget,
+      desiredPosition: follow.desiredPosition,
+      desiredTarget: follow.desiredTarget,
+      anchor: anchorForCamera,
+      heading: follow.heading,
+      deltaSeconds,
+    })
+    camera.lookAt(follow.currentTarget)
     
     if (mapControls) {
       // 同步控制器目标，确保控制器与当前相机状态保持一致。
@@ -1100,6 +1118,7 @@ export class VehicleFollowCameraRig {
       smoothTargetForProgrammaticFollow: options.smoothTargetForProgrammaticFollow ?? false,
       velocityLerpSpeed: options.velocityLerpSpeed,
       followForwardPitch: true,
+      poseConstraint: options.poseConstraint,
     })
   }
 }

@@ -1,6 +1,7 @@
 import {
   collectStepFrameTransferables,
   type PhysicsBodyVelocityCommand,
+  type PhysicsCameraProbeHit,
   type PhysicsCharacterInputCommand,
   type PhysicsBridgeInitResult,
   type PhysicsInitOptions,
@@ -23,6 +24,9 @@ export interface PhysicsWorkerController {
   addRuntimeBodies(command: Extract<PhysicsWorkerRequest, { type: 'add-runtime-bodies' }>['payload']): Promise<void>
   removeRuntimeBodies(command: Extract<PhysicsWorkerRequest, { type: 'remove-runtime-bodies' }>['payload']): Promise<void>
   raycast(command: Extract<PhysicsWorkerRequest, { type: 'raycast' }>['payload']): Promise<PhysicsRaycastHit | null>
+  cameraProbe(
+    command: Extract<PhysicsWorkerRequest, { type: 'camera-probe' }>['payload'],
+  ): Promise<PhysicsCameraProbeHit | null>
   disposeScene(): Promise<void>
   destroy(): Promise<void>
 }
@@ -63,6 +67,9 @@ export function createNoopPhysicsWorkerController(): PhysicsWorkerController {
     async addRuntimeBodies() {},
     async removeRuntimeBodies() {},
     async raycast() {
+      return null
+    },
+    async cameraProbe() {
       return null
     },
     async disposeScene() {
@@ -163,6 +170,11 @@ export function attachPhysicsWorkerRuntime(
             }
             case 'raycast': {
               const payload = await controller.raycast(request.payload)
+              scope.postMessage({ id: request.id, ok: true, type: request.type, payload } satisfies PhysicsWorkerResponse)
+              break
+            }
+            case 'camera-probe': {
+              const payload = await controller.cameraProbe(request.payload)
               scope.postMessage({ id: request.id, ok: true, type: request.type, payload } satisfies PhysicsWorkerResponse)
               break
             }

@@ -53,14 +53,12 @@ const normalizedProps = computed(() => {
 const localRouteNodeId = ref<string | null>(null)
 // Display values in km/h in the UI; stored props remain in m/s.
 const localSpeedMps = ref(DEFAULT_AUTO_TOUR_SPEED_MPS * 3.6)
-const localFollowCameraObstacleAvoidanceEnabled = ref(false)
 
 watch(
   () => normalizedProps.value,
   (props) => {
     localRouteNodeId.value = props.routeNodeId
     localSpeedMps.value = props.speedMps * 3.6
-    localFollowCameraObstacleAvoidanceEnabled.value = props.followCameraObstacleAvoidanceEnabled
   },
   { immediate: true, deep: true },
 )
@@ -95,17 +93,6 @@ function handleSpeedInput(value: string | number) {
     return
   }
   updateComponent({ speedMps: clamped })
-}
-
-function handleFollowCameraObstacleAvoidanceEnabledChange(value: boolean | null) {
-  if (value === null) {
-    return
-  }
-  localFollowCameraObstacleAvoidanceEnabled.value = value
-  if (value === normalizedProps.value.followCameraObstacleAvoidanceEnabled) {
-    return
-  }
-  updateComponent({ followCameraObstacleAvoidanceEnabled: value })
 }
 
 function handleToggleComponent() {
@@ -189,15 +176,6 @@ function handleRemoveComponent() {
           :model-value="localSpeedMps"
           :disabled="!componentEnabled"
           @update:modelValue="handleSpeedInput"
-        />
-
-        <v-switch
-          label="Obstacle Avoidance"
-          density="compact"
-          hide-details
-          :model-value="localFollowCameraObstacleAvoidanceEnabled"
-          :disabled="!componentEnabled"
-          @update:model-value="handleFollowCameraObstacleAvoidanceEnabledChange"
         />
       </div>
     </v-expansion-panel-text>

@@ -2,6 +2,8 @@ import type {
   PhysicsAddRuntimeBodiesCommand,
   PhysicsBodyTransformCommand,
   PhysicsBodyVelocityCommand,
+  PhysicsCameraProbeCommand,
+  PhysicsCameraProbeHit,
   PhysicsCharacterInputCommand,
   PhysicsBridge,
   PhysicsBridgeInitResult,
@@ -98,6 +100,10 @@ class WechatPhysicsBridge implements PhysicsBridge {
 
   async raycast(command: PhysicsRaycastCommand): Promise<PhysicsRaycastHit | null> {
     return this.request('raycast', command) as Promise<PhysicsRaycastHit | null>
+  }
+
+  async cameraProbe(command: PhysicsCameraProbeCommand): Promise<PhysicsCameraProbeHit | null> {
+    return this.request('camera-probe', command) as Promise<PhysicsCameraProbeHit | null>
   }
 
   async disposeScene(): Promise<void> {

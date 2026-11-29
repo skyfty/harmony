@@ -79,7 +79,6 @@ const autoTourComponentDefinition: ComponentDefinition<AutoTourComponentProps> =
       label: 'Speed',
       fields: [
         { kind: 'number', key: 'speedMps', label: 'Base Speed (m/s)', min: MIN_AUTO_TOUR_SPEED_MPS, max: MAX_AUTO_TOUR_SPEED_MPS, step: 0.1, precision: 2 },
-        { kind: 'boolean', key: 'followCameraObstacleAvoidanceEnabled', label: 'Obstacle Avoidance' },
       ],
     },
   ],

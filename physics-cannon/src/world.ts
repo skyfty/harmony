@@ -21,6 +21,8 @@ import {
   type PhysicsBodyTransformCommand,
   type PhysicsBodyVelocityCommand,
   type PhysicsBodyCollisionCommand,
+  type PhysicsCameraProbeCommand,
+  type PhysicsCameraProbeHit,
   type PhysicsCharacterDesc,
   type PhysicsContactEvent,
   type PhysicsRaycastCommand,
@@ -141,6 +143,104 @@ export class CannonPhysicsWorld extends PhysicsWorldBase<CANNON.Body, CANNON.Ray
       normal: [result.hitNormalWorld.x, result.hitNormalWorld.y, result.hitNormalWorld.z],
       distance: result.hitPointWorld.distanceTo(origin),
     }
+  }
+
+  cameraProbe(command: PhysicsCameraProbeCommand): PhysicsCameraProbeHit | null {
+    if (!this.world) {
+      return null
+    }
+    const origin = vec3FromTuple(command.origin)
+    const target = vec3FromTuple(command.target)
+    const axis = new CANNON.Vec3(
+      target.x - origin.x,
+      target.y - origin.y,
+      target.z - origin.z,
+    )
+    const length = axis.length()
+    if (!(length > 1e-6)) {
+      return null
+    }
+    axis.scale(1 / length, axis)
+
+    const radius = Math.max(0.01, command.radius)
+    const basisA = new CANNON.Vec3()
+    if (Math.abs(axis.x) <= Math.abs(axis.y) && Math.abs(axis.x) <= Math.abs(axis.z)) {
+      basisA.set(1, 0, 0)
+    } else if (Math.abs(axis.y) <= Math.abs(axis.z)) {
+      basisA.set(0, 1, 0)
+    } else {
+      basisA.set(0, 0, 1)
+    }
+    const basisB = new CANNON.Vec3()
+    axis.cross(basisA, basisB)
+    basisB.normalize()
+    axis.cross(basisB, basisA)
+    basisA.normalize()
+
+    const ignoredBodyIds = new Set(command.ignoreBodyIds ?? [])
+    const offsets: Array<{ vector: CANNON.Vec3; subtractRadius: boolean }> = [
+      { vector: new CANNON.Vec3(0, 0, 0), subtractRadius: true },
+      { vector: basisA.scale(radius), subtractRadius: false },
+      { vector: basisA.scale(-radius), subtractRadius: false },
+      { vector: basisB.scale(radius), subtractRadius: false },
+      { vector: basisB.scale(-radius), subtractRadius: false },
+    ]
+    let best: PhysicsCameraProbeHit | null = null
+
+    for (const offset of offsets) {
+      const from = new CANNON.Vec3(
+        origin.x + offset.vector.x,
+        origin.y + offset.vector.y,
+        origin.z + offset.vector.z,
+      )
+      const to = new CANNON.Vec3(
+        target.x + offset.vector.x,
+        target.y + offset.vector.y,
+        target.z + offset.vector.z,
+      )
+      this.world.raycastAll(
+        from,
+        to,
+        {
+          collisionFilterMask: command.collisionMask ?? -1,
+          skipBackfaces: true,
+        },
+        (result) => {
+          if (!result.hasHit || !result.body) {
+            return
+          }
+          const bodyId = resolveBodyId(result.body)
+          if (bodyId === null || ignoredBodyIds.has(bodyId)) {
+            return
+          }
+          const point = result.hitPointWorld
+          const offsetFromOrigin = new CANNON.Vec3(
+            point.x - origin.x,
+            point.y - origin.y,
+            point.z - origin.z,
+          )
+          const travelled = Math.max(
+            0,
+            offsetFromOrigin.dot(axis) - (offset.subtractRadius ? radius : 0),
+          )
+          if (best && travelled >= best.distance) {
+            return
+          }
+          best = {
+            bodyId,
+            point: [point.x, point.y, point.z],
+            normal: [
+              result.hitNormalWorld.x,
+              result.hitNormalWorld.y,
+              result.hitNormalWorld.z,
+            ],
+            distance: travelled,
+          }
+        },
+      )
+    }
+
+    return best
   }
 
   getWorld(): CANNON.World | null {

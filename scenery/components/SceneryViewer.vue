@@ -1307,6 +1307,13 @@ import weatherOvercastIcon from '../static/environment-icons/weather-overcast.pn
 import {
   deviceAdaptationComponentDefinition,
 } from '@harmony/schema/components/definitions/deviceAdaptationComponent';
+import {
+  cameraAvoidanceComponentDefinition,
+} from '@harmony/schema/components/definitions/cameraAvoidanceComponent';
+import {
+  CAMERA_BLOCKER_COMPONENT_TYPE,
+  cameraBlockerComponentDefinition,
+} from '@harmony/schema/components/definitions/cameraBlockerComponent';
 import type {
   AutoTourRouteSnapResult,
   VehicleDriveCameraFollowState,
@@ -1322,6 +1329,7 @@ import {
   beginCameraPoseTransition,
   createAutoTourFollowCameraTuning,
   FollowCameraController,
+  SceneCameraAvoidanceRuntime,
   DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
   createBackFollowCameraTuning,
   createCameraPoseTransitionState,
@@ -1345,7 +1353,12 @@ import {
   type GuideRouteJourneyActor,
   type GuideRouteJourneyPlan,
 } from '@harmony/schema/motion';
-import type { FollowCameraMotionState, CameraFollowPlacement, CameraFollowState } from '@harmony/schema/followCameraController';
+import type {
+  CameraFollowPlacement,
+  CameraFollowPoseConstraint,
+  CameraFollowState,
+  FollowCameraMotionState,
+} from '@harmony/schema/followCameraController';
 import {
   VehicleDriveController,
   createAutoTourRuntime,
@@ -4621,6 +4634,15 @@ let autoTourActiveSyncAccumSeconds = 0;
 const autoTourRotationOnlyHold = ref(false);
 let autoTourLastAnyActive = false;
 
+const cameraBlockerRoots: THREE.Object3D[] = [];
+const sceneCameraAvoidanceRuntime = new SceneCameraAvoidanceRuntime({
+  resolveNodeById,
+  resolveNodeIdFromIntersection,
+  getBlockerRoots: () => cameraBlockerRoots,
+});
+void cameraAvoidanceComponentDefinition;
+void cameraBlockerComponentDefinition;
+
 function applyAutoTourCameraInputPolicy(): void {
   if (vehicleDriveActive.value) {
     return;
@@ -4930,6 +4952,7 @@ function seedAutoTourCameraFollowStateFromView(
 }
 
 function resetAutoTourCameraFollowState(): void {
+  resetCameraAvoidanceConstraint(autoTourFollowNodeId.value);
   autoTourVehicleFollowCamera.reset();
   clearAutoTourPausedCameraSnapshot();
   clearAutoTourResumeBlendState();
@@ -8289,6 +8312,34 @@ function rebuildPreviewNodeMap(document: SceneJsonExportDocument | null | undefi
   punchTotalCount.value = punchNodeIds.size;
   punchSceneRevision.value += 1;
   syncStoredPunchedNodeIdsForScene(currentSceneId.value ?? document?.id ?? null);
+  refreshCameraBlockerRoots();
+}
+
+function refreshCameraBlockerRoots(): void {
+  const roots: THREE.Object3D[] = [];
+  previewNodeMap.forEach((node, nodeId) => {
+    const component = node.components?.[CAMERA_BLOCKER_COMPONENT_TYPE];
+    if (!component || component.enabled === false) {
+      return;
+    }
+    const object = nodeObjectMap.get(nodeId);
+    if (object) {
+      roots.push(object);
+    }
+  });
+  const rootSet = new Set(roots);
+  const topLevelRoots = roots.filter((root) => {
+    let parent = root.parent;
+    while (parent) {
+      if (rootSet.has(parent)) {
+        return false;
+      }
+      parent = parent.parent;
+    }
+    return true;
+  });
+  cameraBlockerRoots.splice(0, cameraBlockerRoots.length, ...topLevelRoots);
+  sceneCameraAvoidanceRuntime.reset();
 }
 
 function resolveParentNodeId(nodeId: string): string | null {
@@ -12310,6 +12361,7 @@ async function ensureSceneryPhysicsBridgeReady(): Promise<PhysicsBridge> {
 function updateSceneryPhysicsBridgeIndex(document: SceneJsonExportDocument, asset: PhysicsSceneAsset): void {
   physicsBridgeBodyIdByNodeId.clear();
   physicsBridgeNodeIdByBodyId.clear();
+  sceneCameraAvoidanceRuntime.reset();
   physicsBridgeVehicleIdByNodeId.clear();
   physicsBridgeCharacterIdByNodeId.clear();
   physicsBridgeCharacterInputSnapshotByNodeId.clear();
@@ -15796,6 +15848,7 @@ function setCameraCaging(enabled: boolean): void {
 }
 
 function resetProtagonistPoseState(): void {
+  resetCameraAvoidanceConstraint(characterCameraFollowNodeId);
   characterCameraFollowNodeId = null;
   characterCameraFollowPlacementCache.nodeId = null;
   characterCameraFollowPlacementCache.objectUuid = null;
@@ -22058,6 +22111,7 @@ type VehicleDriveCameraHandoffSource = {
 };
 
 function resetVehicleDriveCameraTracking(): void {
+  resetCameraAvoidanceConstraint(vehicleDriveNodeId.value);
   resetCameraFollowState(vehicleDriveCameraFollowState);
 }
 
@@ -22110,6 +22164,17 @@ function applyVehicleDriveCameraHandoff(deltaSeconds: number): void {
       deltaSeconds,
       context.controls,
     );
+    const poseConstraint = createCameraAvoidancePoseConstraint(vehicleDriveNodeId.value);
+    poseConstraint?.({
+      camera: context.camera,
+      position: context.camera.position,
+      target: vehicleDriveCameraFollowState.currentTarget,
+      desiredPosition: vehicleDriveCameraFollowState.currentPosition,
+      desiredTarget: vehicleDriveCameraFollowState.currentTarget,
+      anchor: vehicleDriveCameraFollowState.currentAnchor,
+      heading: vehicleDriveCameraFollowState.heading,
+      deltaSeconds,
+    });
     return true;
   });
 }
@@ -22565,6 +22630,21 @@ function resetActiveVehiclePose(): boolean {
   return vehicleDriveController.resetPose();
 }
 
+function resetCameraAvoidanceConstraint(nodeId: string | null | undefined): void {
+  sceneCameraAvoidanceRuntime.resetNode(nodeId);
+}
+
+function resetAllCameraAvoidanceConstraints(): void {
+  sceneCameraAvoidanceRuntime.reset();
+}
+
+function createCameraAvoidancePoseConstraint(
+  nodeId: string | null | undefined,
+  bindingNodeId: string | null = null,
+): CameraFollowPoseConstraint | undefined {
+  return sceneCameraAvoidanceRuntime.createPoseConstraint(nodeId, bindingNodeId);
+}
+
 
 type VehicleDriveCameraUpdateOptions = {
   immediate?: boolean;
@@ -22585,8 +22665,12 @@ function updateVehicleDriveCamera(
     camera: renderContext.camera,
     mapControls: undefined,
   };
+  const poseConstraint = createCameraAvoidancePoseConstraint(vehicleDriveNodeId.value);
   return runWithProgrammaticCameraMutationAndAnchor(() =>
-    vehicleDriveController.updateCamera(deltaSeconds, ctx, options),
+    vehicleDriveController.updateCamera(deltaSeconds, ctx, {
+      ...options,
+      poseConstraint,
+    }),
   );
 }
 
@@ -22703,6 +22787,7 @@ function updateCharacterFollowCamera(
   const rawVelocity = motionTelemetry?.hasSample
     ? motionTelemetry.worldLinearVelocity
     : null;
+  const poseConstraint = createCameraAvoidancePoseConstraint(controlledNodeId, bindingNodeId);
 
   return runWithProgrammaticCameraMutationAndAnchor(() => updateBackFollowCamera({
     controller: characterCameraFollowController,
@@ -22730,6 +22815,7 @@ function updateCharacterFollowCamera(
     lockLocalOffset: true,
     smoothTargetForProgrammaticFollow: false,
     followForwardPitch: true,
+    poseConstraint,
   }));
 }
 
@@ -22777,8 +22863,8 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
     return;
   }
   if (autoTourFollowNodeId.value !== nodeId) {
-    autoTourFollowNodeId.value = nodeId;
     resetAutoTourCameraFollowState();
+    autoTourFollowNodeId.value = nodeId;
   }
 
   const object = nodeObjectMap.get(nodeId) ?? null;
@@ -22794,6 +22880,7 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
     autoTourCameraSteeringHasSample = false;
     return;
   }
+  const poseConstraint = createCameraAvoidancePoseConstraint(nodeId);
 
   if (autoTourResumeBlendActive && autoTourResumeBlendNodeId === nodeId && !options.immediate) {
     const localOffsetOverride = resolveAutoTourFollowCameraOffset(nodeId);
@@ -22811,6 +22898,7 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
       distanceScale: DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
       lockLocalOffset: true,
       followForwardPitch: true,
+      poseConstraint,
     });
 
     autoTourResumeBlendElapsedSeconds += Math.max(0, deltaSeconds);
@@ -22888,6 +22976,7 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
     distanceScale: DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
     velocityLerpSpeed: VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
     smoothTargetForProgrammaticFollow: true,
+    poseConstraint,
   })
 }
 
@@ -26348,6 +26437,7 @@ async function mountGraphAndSyncSubsystems(
     active: true,
   });
   indexSceneObjects(root);
+  refreshCameraBlockerRoots();
   applySceneSourceAssetViewDistanceScale(payload.document);
   ensureSlowroadsEnvironmentRuntime();
   slowroadsEnvironment?.update(0);
@@ -27545,6 +27635,8 @@ defineExpose({
 });
 
 function cleanupRuntime(): void {
+  resetAllCameraAvoidanceConstraints();
+  cameraBlockerRoots.length = 0;
   runtimeMemoryGuard.stop();
   dismissBehaviorBubble({ type: 'continue' });
   removeBehaviorRuntimeListener(behaviorRuntimeListener);

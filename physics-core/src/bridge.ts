@@ -3,6 +3,8 @@ import type {
   PhysicsBodyCollisionCommand,
   PhysicsBodyTransformCommand,
   PhysicsBodyVelocityCommand,
+  PhysicsCameraProbeCommand,
+  PhysicsCameraProbeHit,
   PhysicsCharacterInputCommand,
   PhysicsBridgeInitResult,
   PhysicsInitOptions,
@@ -26,6 +28,7 @@ export interface PhysicsBridge {
   addRuntimeBodies(command: PhysicsAddRuntimeBodiesCommand): Promise<void>
   removeRuntimeBodies(command: PhysicsRemoveRuntimeBodiesCommand): Promise<void>
   raycast(command: PhysicsRaycastCommand): Promise<PhysicsRaycastHit | null>
+  cameraProbe(command: PhysicsCameraProbeCommand): Promise<PhysicsCameraProbeHit | null>
   disposeScene(): Promise<void>
   destroy(): Promise<void>
 }

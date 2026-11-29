@@ -21,6 +21,8 @@ import {
   type PhysicsBodyTransformCommand,
   type PhysicsBodyVelocityCommand,
   type PhysicsBodyCollisionCommand,
+  type PhysicsCameraProbeCommand,
+  type PhysicsCameraProbeHit,
   type PhysicsCharacterDesc,
   type PhysicsContactEvent,
   type PhysicsMaterialDesc,
@@ -162,6 +164,67 @@ export class AmmoPhysicsWorld extends PhysicsWorldBase<any, any, CharacterState,
     ammo.destroy(to)
     ammo.destroy(from)
     return hit.bodyId > 0 ? hit : null
+  }
+
+  cameraProbe(command: PhysicsCameraProbeCommand): PhysicsCameraProbeHit | null {
+    const ammo = this.ammo
+    if (!ammo || !this.world || !ammo.ClosestConvexResultCallback) {
+      return null
+    }
+    const totalDistance = distanceBetween(command.origin, command.target)
+    if (!(totalDistance > 1e-6)) {
+      return null
+    }
+
+    const from = createAmmoVector3(ammo, command.origin)
+    const to = createAmmoVector3(ammo, command.target)
+    const fromTransform = createAmmoTransform(ammo, {
+      position: command.origin,
+      rotation: [0, 0, 0, 1],
+    })
+    const toTransform = createAmmoTransform(ammo, {
+      position: command.target,
+      rotation: [0, 0, 0, 1],
+    })
+    const sphere = new ammo.btSphereShape(Math.max(0.01, command.radius))
+    const callback = new ammo.ClosestConvexResultCallback(from, to)
+    if (typeof command.collisionMask === 'number') {
+      callback.set_m_collisionFilterMask?.(command.collisionMask)
+    }
+
+    try {
+      this.world.convexSweepTest?.(
+        sphere,
+        fromTransform,
+        toTransform,
+        callback,
+        0.02,
+      )
+      if (!callback.hasHit()) {
+        return null
+      }
+      const collisionObject = callback.get_m_hitCollisionObject?.()
+      const bodyId = collisionObject?.getUserIndex?.() ?? 0
+      if (bodyId <= 0 || command.ignoreBodyIds?.includes(bodyId)) {
+        return null
+      }
+      const fraction = Number(callback.get_m_closestHitFraction?.() ?? 0)
+      const point = callback.get_m_hitPointWorld?.()
+      const normal = callback.get_m_hitNormalWorld?.()
+      return {
+        bodyId,
+        point: [point.x(), point.y(), point.z()],
+        normal: normalizeVector([normal.x(), normal.y(), normal.z()]),
+        distance: totalDistance * Math.min(1, Math.max(0, fraction)),
+      }
+    } finally {
+      ammo.destroy(callback)
+      ammo.destroy(sphere)
+      ammo.destroy(toTransform)
+      ammo.destroy(fromTransform)
+      ammo.destroy(to)
+      ammo.destroy(from)
+    }
   }
 
   disposeWorld(): void {

@@ -60,6 +60,9 @@ import {
 import type { WatchRestorePositionSource } from '@schema/core'
 import {
 	GUIDE_ROUTE_COMPONENT_TYPE,
+	CAMERA_BLOCKER_COMPONENT_TYPE,
+	cameraAvoidanceComponentDefinition,
+	cameraBlockerComponentDefinition,
 	VIEW_POINT_COMPONENT_TYPE,
 	applyViewPointCameraProjection,
 	clampGuideRouteComponentProps,
@@ -425,6 +428,7 @@ import {
 	createBackFollowCameraTuning,
 	createCameraPoseTransitionState,
 	resetCameraPoseTransitionState,
+	SceneCameraAvoidanceRuntime,
 	VehicleFollowCameraRig,
 	VehicleDriveController,
 	CharacterAutoTourRuntimeManager,
@@ -1944,6 +1948,8 @@ previewComponentManager.registerDefinition(steerComponentDefinition)
 previewComponentManager.registerDefinition(waterComponentDefinition)
 previewComponentManager.registerDefinition(behaviorComponentDefinition)
 previewComponentManager.registerDefinition(characterControllerComponentDefinition)
+previewComponentManager.registerDefinition(cameraAvoidanceComponentDefinition)
+previewComponentManager.registerDefinition(cameraBlockerComponentDefinition)
 previewComponentManager.registerDefinition(lodComponentDefinition)
 previewComponentManager.registerDefinition(guideRouteComponentDefinition)
 previewComponentManager.registerDefinition(autoTourComponentDefinition)
@@ -3209,6 +3215,12 @@ let physicsBridgeSceneRequestId = 0
 const currentPhysicsBridgePreference = ref<PhysicsBackendPreference | undefined>()
 const physicsBridgeBodyIdByNodeId = new Map<string, number>()
 const physicsBridgeNodeIdByBodyId = new Map<number, string>()
+const cameraBlockerRoots: THREE.Object3D[] = []
+const sceneCameraAvoidanceRuntime = new SceneCameraAvoidanceRuntime({
+	resolveNodeById,
+	resolveNodeIdFromIntersection,
+	getBlockerRoots: () => cameraBlockerRoots,
+})
 const physicsBridgeVehicleIdByNodeId = new Map<string, number>()
 const physicsBridgeCharacterIdByNodeId = new Map<string, number>()
 const physicsBridgeCharacterBodyNodeIdByControllerNodeId = new Map<string, string>()
@@ -3377,6 +3389,34 @@ function rebuildPreviewNodeMap(document: SceneJsonExportDocument | null | undefi
 		}
 	}
 	syncStoredPunchedNodeIdsForScene(document?.id ?? null)
+	refreshCameraBlockerRoots()
+}
+
+function refreshCameraBlockerRoots(): void {
+	const roots: THREE.Object3D[] = []
+	previewNodeMap.forEach((node, nodeId) => {
+		const component = node.components?.[CAMERA_BLOCKER_COMPONENT_TYPE]
+		if (!component || component.enabled === false) {
+			return
+		}
+		const object = nodeObjectMap.get(nodeId)
+		if (object) {
+			roots.push(object)
+		}
+	})
+	const rootSet = new Set(roots)
+	const topLevelRoots = roots.filter((root) => {
+		let parent = root.parent
+		while (parent) {
+			if (rootSet.has(parent)) {
+				return false
+			}
+			parent = parent.parent
+		}
+		return true
+	})
+	cameraBlockerRoots.splice(0, cameraBlockerRoots.length, ...topLevelRoots)
+	sceneCameraAvoidanceRuntime.reset()
 }
 
 type CouponNodeVisibilityEntry = {
@@ -6913,6 +6953,7 @@ function setCameraCaging(enabled: boolean, options: { force?: boolean } = {}) {
 
 function syncVehicleDriveCameraFollowState(options: { immediate?: boolean } = {}): void {
 	if (!vehicleDriveState.active) {
+		sceneCameraAvoidanceRuntime.resetNode(vehicleDriveState.nodeId)
 		vehicleDriveCameraFollowState.initialized = false
 		resetVehicleFollowLocalOffset()
 		followCameraControlActive = false
@@ -8445,6 +8486,7 @@ function resetCharacterControlInputs(): void {
 }
 
 function resetCharacterFollowCameraState(): void {
+	sceneCameraAvoidanceRuntime.resetNode(characterCameraFollowNodeId)
 	characterCameraFollowNodeId = null
 	characterCameraFollowPlacementCache.nodeId = null
 	characterCameraFollowPlacementCache.objectUuid = null
@@ -8741,6 +8783,7 @@ function clearAutoTourCameraObjectMetrics(nodeId: string | null | undefined): vo
 }
 
 function resetAutoTourCameraFollowState(): void {
+	sceneCameraAvoidanceRuntime.resetNode(autoTourFollowNodeId.value)
 	autoTourVehicleFollowCamera.reset()
 	autoTourCameraSteeringHasSample = false
 	autoTourCameraSteeringLastAnchor.set(0, 0, 0)
@@ -9042,6 +9085,10 @@ function updateCharacterFollowCamera(
 		characterFollowAnchorPosition,
 	)
 	const characterFollowCameraOffset = resolveCharacterFollowCameraOffset(characterFollowCameraOffsetScratch)
+	const poseConstraint = sceneCameraAvoidanceRuntime.createPoseConstraint(
+		controlledNodeId,
+		bindingNodeId,
+	)
 	const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId)
 	const characterFollowTuning = characterAutoTourActive
 		? createAutoTourFollowCameraTuning({
@@ -9082,6 +9129,7 @@ function updateCharacterFollowCamera(
 		followForwardPitch: true,
 		immediate,
 		tuning: characterFollowTuning,
+		poseConstraint,
 	})
 	if (updated) {
 		lastOrbitState.position.copy(activeCamera.position)
@@ -11399,17 +11447,29 @@ function applyVehicleDriveCameraHandoff(delta: number): void {
 	if (isWatchCameraLocked() || activeCameraLookTween) {
 		return
 	}
+	const activeCamera = camera
 	const applied = runWithProgrammaticCameraMutation(() => {
 		if (!vehicleDriveCameraHandoff.active) {
 			return false
 		}
 		applyCameraPoseTransition(
 			vehicleDriveCameraHandoff,
-			camera,
+			activeCamera,
 			vehicleDriveCameraFollowState.currentTarget,
 			delta,
 			mapControls ?? undefined,
 		)
+		const poseConstraint = sceneCameraAvoidanceRuntime.createPoseConstraint(vehicleDriveState.nodeId)
+		poseConstraint?.({
+			camera: activeCamera,
+			position: activeCamera.position,
+			target: vehicleDriveCameraFollowState.currentTarget,
+			desiredPosition: vehicleDriveCameraFollowState.currentPosition,
+			desiredTarget: vehicleDriveCameraFollowState.currentTarget,
+			anchor: vehicleDriveCameraFollowState.currentAnchor,
+			heading: vehicleDriveCameraFollowState.heading,
+			deltaSeconds: delta,
+		})
 		return true
 	})
 	if (applied && mapControls) {
@@ -11474,6 +11534,7 @@ function stopVehicleDriveMode(options: { resolution?: BehaviorEventResolution; p
 
 	// Keep view-local UI input state consistent.
 	resetVehicleDriveInputs()
+	sceneCameraAvoidanceRuntime.resetNode(vehicleDriveState.nodeId)
 	vehicleDriveCameraFollowState.initialized = false
 	resetVehicleFollowLocalOffset()
 	followCameraControlActive = false
@@ -11568,6 +11629,7 @@ function updateControlledCharacterMotionTelemetry(nowMs: number): void {
 function resetActiveVehiclePose(): boolean {
 	const success = vehicleDriveController.resetPose()
 	if (success) {
+		sceneCameraAvoidanceRuntime.resetNode(vehicleDriveState.nodeId)
 		vehicleDriveCameraFollowState.initialized = false
 		followCameraControlDirty = true
 	}
@@ -11589,7 +11651,12 @@ function updateVehicleDriveCamera(delta: number, options: VehicleDriveCameraOpti
 	const ctx = camera && renderer
 		? { camera, mapControls: mapControls ?? undefined }
 		: { camera: null as THREE.PerspectiveCamera | null }
-	return vehicleDriveController.updateCamera(delta, ctx, { ...options, followControlsDirty })
+	const poseConstraint = sceneCameraAvoidanceRuntime.createPoseConstraint(vehicleDriveState.nodeId)
+	return vehicleDriveController.updateCamera(delta, ctx, {
+		...options,
+		followControlsDirty,
+		poseConstraint,
+	})
 }
 
 function resetVehicleFollowLocalOffset(): void {
@@ -13227,8 +13294,8 @@ function updateAutoTourCameraForFrame(
 		return
 	}
 	if (autoTourFollowNodeId.value !== nodeId) {
-		autoTourFollowNodeId.value = nodeId
 		resetAutoTourCameraFollowState()
+		autoTourFollowNodeId.value = nodeId
 	}
 	const object = nodeObjectMap.get(nodeId) ?? null
 	if (!object) {
@@ -13244,6 +13311,7 @@ function updateAutoTourCameraForFrame(
 		autoTourCameraSteeringHasSample = false
 		return
 	}
+	const poseConstraint = sceneCameraAvoidanceRuntime.createPoseConstraint(nodeId)
 	if (!resolveAutoTourVehicleForwardWorld(nodeId, object, autoTourCameraFollowForwardScratch)) {
 		autoTourCameraObjectQuaternionScratch.copy(
 			object.getWorldQuaternion(autoTourCameraObjectQuaternionScratch),
@@ -13281,6 +13349,7 @@ function updateAutoTourCameraForFrame(
 		distanceScale: DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
 		velocityLerpSpeed: VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
 		smoothTargetForProgrammaticFollow: true,
+		poseConstraint,
 	})
 	if (mapControls) {
 		lastOrbitState.position.copy(activeCamera.position)
@@ -13546,6 +13615,8 @@ function stopAnimationLoop() {
 }
 
 function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
+	sceneCameraAvoidanceRuntime.reset()
+	cameraBlockerRoots.length = 0
 	punchCelebrationRuntime.clear()
 	resetExternalAnimationAssetCache()
 	resetSkinRuntime()
@@ -14809,6 +14880,8 @@ async function ensureScenePreviewPhysicsBridgeReady(): Promise<PhysicsBridge> {
 function updateScenePreviewPhysicsBridgeIndex(document: SceneJsonExportDocument, asset: PhysicsSceneAsset): void {
 	physicsBridgeBodyIdByNodeId.clear()
 	physicsBridgeNodeIdByBodyId.clear()
+	sceneCameraAvoidanceRuntime.reset()
+	sceneCameraAvoidanceRuntime.reset()
 	physicsBridgeVehicleIdByNodeId.clear()
 	physicsBridgeCharacterIdByNodeId.clear()
 	physicsBridgeCharacterInputSnapshotByNodeId.clear()
@@ -17437,6 +17510,7 @@ function attachBuiltRootToPreview(
 		previewRoot.add(child)
 		registerSubtree(child, pendingObjects)
 	}
+	refreshCameraBlockerRoots()
 }
 
 function isTopLevelSourceAssetNode(node: SceneNode): boolean {
@@ -17812,6 +17886,7 @@ async function updateScene(document: SceneJsonExportDocument) {
 				registerSubtree(proxy, pendingObjects)
 			})
 		}
+		refreshCameraBlockerRoots()
 		scenePreviewDriveBindingsReady.value = true
 		guideWaypointMenuContextRevision.value += 1
 		await refreshGuideWaypointMenuDestinations(true)

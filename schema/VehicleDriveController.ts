@@ -3,6 +3,7 @@ import {
   VehicleFollowCameraRig,
   computeFollowPlacement,
   type CameraFollowContext,
+  type CameraFollowPoseConstraint,
   type CameraFollowPlacement,
   type CameraFollowState,
   type CameraFollowTuning,
@@ -141,7 +142,12 @@ export type VehicleInstance = {
   initialChassisQuaternion?: THREE.Quaternion
 }
 
-export type VehicleDriveCameraOptions = { immediate?: boolean; applyOrbitTween?: boolean; followControlsDirty?: boolean }
+export type VehicleDriveCameraOptions = {
+  immediate?: boolean
+  applyOrbitTween?: boolean
+  followControlsDirty?: boolean
+  poseConstraint?: CameraFollowPoseConstraint
+}
 
 export type VehicleDriveResetPose = {
   position: { x: number; y: number; z: number }
@@ -1361,6 +1367,7 @@ export class VehicleDriveController {
       followControlsDirty: options.followControlsDirty ?? false,
       immediate: options.immediate ?? false,
       velocityLerpSpeed: this.getFollowCameraVelocityLerpSpeed(),
+      poseConstraint: options.poseConstraint,
     })
   }
 
