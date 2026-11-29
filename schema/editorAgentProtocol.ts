@@ -220,6 +220,12 @@ export interface HarmonyGeometrySnapshot {
     points: Vector3Like[]
     closed: boolean
   }>
+  /** Selector stored on the wall before validating it against node materials. */
+  wallBodyMaterialConfigId?: string | null
+  /** Selector the renderer should use after applying the node material fallback. */
+  wallBodyMaterialConfigResolvedId?: string | null
+  /** False when the stored selector points at a material no longer on the node. */
+  wallBodyMaterialConfigValid?: boolean
   regionVertices?: FloorVertex2D[]
   worldRegionVertices?: Vector3Like[]
 }

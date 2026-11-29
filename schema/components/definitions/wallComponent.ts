@@ -688,6 +688,42 @@ export function resolveWallBodyMaterialConfigIdForRender(
     ?? null
 }
 
+export type WallBodyMaterialBinding = {
+  /** Selector stored on the wall props or dynamic mesh before validation. */
+  requestedId: string | null
+  /** Selector that can be safely used by the renderer. */
+  resolvedId: string | null
+  /** Whether the requested selector still points at one of the node's materials. */
+  valid: boolean
+}
+
+/**
+ * Resolve the wall body material selector against the node's current material
+ * slots. Material edits can replace a node material without rewriting every
+ * legacy dynamic mesh that referenced the previous id. The renderer must never
+ * keep using such a stale selector because doing so silently restores the
+ * procedural wall's baseline material.
+ */
+export function resolveWallBodyMaterialBinding(
+  mesh: Pick<WallDynamicMesh, 'bodyMaterialConfigId'> | undefined | null,
+  props: Pick<WallComponentProps, 'bodyMaterialConfigId'> | Partial<Pick<WallComponentProps, 'bodyMaterialConfigId'>> | undefined | null,
+  materials: ReadonlyArray<{ id?: unknown } | null | undefined> | null | undefined,
+): WallBodyMaterialBinding {
+  const requestedId = resolveWallBodyMaterialConfigIdForRender(mesh, props)
+  const materialIds = Array.isArray(materials)
+    ? materials
+      .map((material) => normalizeWallBodyMaterialConfigId(material?.id))
+      .filter((id): id is string => Boolean(id))
+    : []
+  const fallbackId = materialIds[0] ?? null
+  const valid = requestedId === null || materialIds.includes(requestedId)
+  return {
+    requestedId,
+    resolvedId: valid ? (requestedId ?? fallbackId) : fallbackId,
+    valid,
+  }
+}
+
 export function cloneWallComponentProps(props: WallComponentProps): WallComponentProps {
   return {
     height: props.height,

@@ -1,10 +1,12 @@
 import * as THREE from 'three'
 import {
+  DEFAULT_SIGNBOARD_DISPLAY_OPTIONS,
   SIGNBOARD_MAX_DISTANCE,
   SIGNBOARD_WORLD_Y_OFFSET,
   computeSignboardGuidanceEntries,
   computeSignboardDistancePresentation,
   formatSignboardDistance,
+  type SignboardDisplayOptions,
   type SignboardGuidanceEntry,
   type SignboardGuidanceInsets,
 } from './signboardOverlay'
@@ -21,6 +23,8 @@ interface SignboardRuntimeEntry {
   context: HarmonyCanvas2DContext
   labelText: string
   distanceText: string
+  showLabel: boolean
+  showDistance: boolean
   punchBadgeVisible: boolean
   opacity: number
   worldWidth: number
@@ -226,30 +230,61 @@ function drawSignboardTexture(entry: SignboardRuntimeEntry, style: SignboardBill
   const context = entry.context
   const label = entry.labelText || ''
   const distance = entry.distanceText || ''
+  const showLabel = entry.showLabel && label.length > 0
+  const showDistance = entry.showDistance && distance.length > 0
   const showPunchBadge = entry.punchBadgeVisible
+  const showText = showLabel || showDistance
 
   context.resetTransform?.()
   context.clearRect(0, 0, entry.canvas.width, entry.canvas.height)
   context.scale(TEXTURE_DPR, TEXTURE_DPR)
 
+  if (!showText && !showPunchBadge) {
+    const cardWidth = BEACON_AREA_WIDTH + CARD_PADDING_X * 2
+    const cardHeight = Math.ceil(CARD_PADDING_Y * 2 + BEACON_HALO_RADIUS * 2)
+    if (entry.canvas.width !== cardWidth * TEXTURE_DPR) {
+      entry.canvas.width = cardWidth * TEXTURE_DPR
+    }
+    if (entry.canvas.height !== cardHeight * TEXTURE_DPR) {
+      entry.canvas.height = cardHeight * TEXTURE_DPR
+    }
+    context.resetTransform?.()
+    context.scale(TEXTURE_DPR, TEXTURE_DPR)
+    drawSignboardBeacon(context, cardWidth / 2, cardHeight / 2, style)
+    entry.texture.needsUpdate = true
+    entry.worldWidth = Math.max(0.9, (cardWidth / cardHeight) * WORLD_HEIGHT)
+    entry.worldHeight = WORLD_HEIGHT
+    return
+  }
+
   const maxTextWidth = CARD_MAX_WIDTH - CARD_PADDING_X * 2 - CONTENT_GAP - 88
-  const labelFontSize = fitLabelFontSize(context, label, maxTextWidth)
-  const distanceFontSize = labelFontSize
-  const punchBadgeFontSize = labelFontSize
+  const labelFontSize = showLabel ? fitLabelFontSize(context, label, maxTextWidth) : 24
+  const distanceFontSize = showLabel ? labelFontSize : 24
+  const punchBadgeFontSize = showLabel ? labelFontSize : 24
   const punchBadgeDiameter = Math.max(PUNCH_BADGE_DIAMETER, Math.round(labelFontSize * 1.35))
   const punchBadgeGap = showPunchBadge ? Math.max(PUNCH_BADGE_GAP, Math.round(labelFontSize * 0.72)) : 0
 
   context.font = `700 ${labelFontSize}px sans-serif`
-  const labelWidth = measureTextWidth(context, label)
+  const labelWidth = showLabel ? measureTextWidth(context, label) : 0
   context.font = `600 ${distanceFontSize}px sans-serif`
-  const distanceWidth = measureTextWidth(context, distance)
+  const distanceWidth = showDistance ? measureTextWidth(context, distance) : 0
 
-  const labelAreaWidth = Math.min(Math.max(labelWidth, 136), 280)
-  const distanceAreaWidth = Math.min(Math.max(distanceWidth + 24, 72), 108)
+  const labelAreaWidth = showLabel ? Math.min(Math.max(labelWidth, 136), 280) : 0
+  const distanceAreaWidth = showDistance ? Math.min(Math.max(distanceWidth + 24, 72), 108) : 0
   const badgeAreaWidth = showPunchBadge ? punchBadgeDiameter + punchBadgeGap : 0
-  const contentWidth = BEACON_AREA_WIDTH + labelAreaWidth + CONTENT_GAP + distanceAreaWidth + badgeAreaWidth
-  const cardWidth = Math.min(CARD_MAX_WIDTH, Math.max(CARD_MIN_WIDTH, Math.ceil(contentWidth + CARD_PADDING_X * 2)))
-  const cardHeight = Math.ceil(CARD_PADDING_Y * 2 + Math.max(labelFontSize, distanceFontSize) + 8)
+  const textGap = showLabel && showDistance ? CONTENT_GAP : 0
+  const contentWidth = BEACON_AREA_WIDTH + labelAreaWidth + textGap + distanceAreaWidth + badgeAreaWidth
+  const minimumCardWidth = showLabel && showDistance ? CARD_MIN_WIDTH : 0
+  const cardWidth = Math.min(
+    CARD_MAX_WIDTH,
+    Math.max(minimumCardWidth, Math.ceil(contentWidth + CARD_PADDING_X * 2)),
+  )
+  const contentHeight = showText
+    ? Math.max(labelFontSize, distanceFontSize)
+    : punchBadgeDiameter
+  const cardHeight = Math.ceil(
+    CARD_PADDING_Y * 2 + contentHeight + 8,
+  )
 
   const canvasWidth = cardWidth * TEXTURE_DPR
   const canvasHeight = cardHeight * TEXTURE_DPR
@@ -274,42 +309,48 @@ function drawSignboardTexture(entry: SignboardRuntimeEntry, style: SignboardBill
   const labelRightLimit = leftTextX + labelAreaWidth
   const labelText = label.length ? label : ' '
   drawSignboardBeacon(context, beaconX, baselineY, style)
-  context.textAlign = 'left'
-  drawOutlinedCanvasText(
-    context,
-    labelText,
-    leftTextX,
-    baselineY,
-    `800 ${labelFontSize}px sans-serif`,
-    style.labelColor,
-    style.textStrokeColor ?? 'rgba(0, 0, 0, 0.72)',
-    style.textStrokeWidth ?? 1.4,
-  )
-
-  const markerDotX = Math.min(
-    cardWidth - CARD_PADDING_X - distanceAreaWidth - badgeAreaWidth - CONTENT_GAP / 2,
-    labelRightLimit + CONTENT_GAP / 2,
-  )
-  context.shadowColor = 'transparent'
-  context.fillStyle = style.distanceTextAccentColor
-  context.beginPath()
-  context.arc(markerDotX, baselineY, 1.25, 0, Math.PI * 2)
-  context.fill()
+  if (showLabel) {
+    context.textAlign = 'left'
+    drawOutlinedCanvasText(
+      context,
+      labelText,
+      leftTextX,
+      baselineY,
+      `800 ${labelFontSize}px sans-serif`,
+      style.labelColor,
+      style.textStrokeColor ?? 'rgba(0, 0, 0, 0.72)',
+      style.textStrokeWidth ?? 1.4,
+    )
+  }
 
   const distanceX = cardWidth - CARD_PADDING_X - badgeAreaWidth - 4
-  context.textAlign = 'right'
-  context.shadowColor = style.textShadowColor
-  context.shadowBlur = Math.max(0, style.shadowBlur - 2)
-  drawOutlinedCanvasText(
-    context,
-    distance,
-    distanceX,
-    baselineY,
-    `700 ${distanceFontSize}px sans-serif`,
-    style.distanceTextAccentColor,
-    style.distanceStrokeColor ?? style.textStrokeColor ?? 'rgba(0, 0, 0, 0.72)',
-    (style.textStrokeWidth ?? 1.4) * 0.82,
-  )
+  if (showLabel && showDistance) {
+    const markerDotX = Math.min(
+      distanceX - distanceAreaWidth - CONTENT_GAP / 2,
+      labelRightLimit + CONTENT_GAP / 2,
+    )
+    context.shadowColor = 'transparent'
+    context.fillStyle = style.distanceTextAccentColor
+    context.beginPath()
+    context.arc(markerDotX, baselineY, 1.25, 0, Math.PI * 2)
+    context.fill()
+  }
+
+  if (showDistance) {
+    context.textAlign = 'right'
+    context.shadowColor = style.textShadowColor
+    context.shadowBlur = Math.max(0, style.shadowBlur - 2)
+    drawOutlinedCanvasText(
+      context,
+      distance,
+      distanceX,
+      baselineY,
+      `700 ${distanceFontSize}px sans-serif`,
+      style.distanceTextAccentColor,
+      style.distanceStrokeColor ?? style.textStrokeColor ?? 'rgba(0, 0, 0, 0.72)',
+      (style.textStrokeWidth ?? 1.4) * 0.82,
+    )
+  }
 
   if (showPunchBadge) {
     drawPunchBadge(context, cardWidth - CARD_PADDING_X - punchBadgeDiameter / 2, baselineY, style, punchBadgeFontSize, punchBadgeDiameter)
@@ -324,7 +365,15 @@ function drawSignboardTexture(entry: SignboardRuntimeEntry, style: SignboardBill
   entry.worldHeight = WORLD_HEIGHT
 }
 
-function createSignboardEntry(scene: THREE.Scene, nodeId: string, labelText: string, distanceText: string, punchBadgeVisible: boolean, style: SignboardBillboardStyle): SignboardRuntimeEntry {
+function createSignboardEntry(
+  scene: THREE.Scene,
+  nodeId: string,
+  labelText: string,
+  distanceText: string,
+  displayOptions: SignboardDisplayOptions,
+  punchBadgeVisible: boolean,
+  style: SignboardBillboardStyle,
+): SignboardRuntimeEntry {
   const canvas = createCanvas(CARD_MIN_WIDTH * TEXTURE_DPR, 180 * TEXTURE_DPR)
   const context = canvas.getContext('2d')
   if (!context) {
@@ -362,6 +411,8 @@ function createSignboardEntry(scene: THREE.Scene, nodeId: string, labelText: str
     context,
     labelText,
     distanceText,
+    showLabel: displayOptions.showLabel,
+    showDistance: displayOptions.showDistance,
     punchBadgeVisible,
     opacity: 1,
     worldWidth: 1,
@@ -382,6 +433,7 @@ function updateSignboardEntry(
   object: THREE.Object3D | null,
   resolveLabel: (nodeId: string) => string,
   isPunched: (nodeId: string) => boolean,
+  displayOptions: SignboardDisplayOptions,
   style: SignboardBillboardStyle,
   distanceReferenceWorld?: THREE.Vector3 | null,
 ): void {
@@ -407,7 +459,7 @@ function updateSignboardEntry(
   }
 
   const labelText = resolveLabel(nodeId)
-  const punchBadgeVisible = isPunched(nodeId)
+  const punchBadgeVisible = displayOptions.showPunchBadge && isPunched(nodeId)
   object.getWorldPosition(signboardAnchorScratch)
   signboardAnchorScratch.y += SIGNBOARD_WORLD_Y_OFFSET + BILLBOARD_WORLD_Y_OFFSET
   const distanceReference = distanceReferenceWorld ?? signboardCameraScratch
@@ -417,20 +469,36 @@ function updateSignboardEntry(
   const distanceText = formatSignboardDistance(quantizedDistanceMeters)
 
   if (!entry) {
-    entry = createSignboardEntry(scene, nodeId, labelText, distanceText, punchBadgeVisible, style)
+    entry = createSignboardEntry(
+      scene,
+      nodeId,
+      labelText,
+      distanceText,
+      displayOptions,
+      punchBadgeVisible,
+      style,
+    )
     signboardEntries.set(nodeId, entry)
   }
 
   const nowMs = Date.now()
+  const displayOptionsChanged =
+    entry.showLabel !== displayOptions.showLabel
+    || entry.showDistance !== displayOptions.showDistance
   const labelChanged = entry.labelText !== labelText
+      && (displayOptions.showLabel || entry.showLabel)
   const distanceChanged = entry.distanceText !== distanceText
-  const allowDistanceLabelRefresh =
-    distanceChanged && (nowMs - entry.lastDistanceLabelUpdateMs >= DISTANCE_LABEL_REFRESH_INTERVAL_MS)
-  const textChanged = labelChanged || allowDistanceLabelRefresh
+      && (displayOptions.showDistance || entry.showDistance)
+  const allowDistanceLabelRefresh = displayOptions.showDistance
+    && distanceChanged
+    && (nowMs - entry.lastDistanceLabelUpdateMs >= DISTANCE_LABEL_REFRESH_INTERVAL_MS)
+  const textChanged = displayOptionsChanged || labelChanged || allowDistanceLabelRefresh
   const punchChanged = entry.punchBadgeVisible !== punchBadgeVisible
   const shouldRefreshDistanceText = distanceChanged && (textChanged || punchChanged)
   if (textChanged || punchChanged) {
     entry.labelText = labelText
+    entry.showLabel = displayOptions.showLabel
+    entry.showDistance = displayOptions.showDistance
     if (shouldRefreshDistanceText) {
       entry.distanceText = distanceText
       entry.lastDistanceLabelUpdateMs = nowMs
@@ -459,6 +527,7 @@ export function syncSignboardBillboards(params: {
   signboardNodeIds: Set<string>
   resolveLabel: (nodeId: string) => string
   isPunched?: (nodeId: string) => boolean
+  resolveDisplayOptions?: (nodeId: string) => SignboardDisplayOptions
   appearance?: Partial<SignboardBillboardStyle>
   distanceReferenceWorld?: THREE.Vector3 | null
   viewportWidth?: number
@@ -478,6 +547,8 @@ export function syncSignboardBillboards(params: {
   }
   const style = resolveStyle(params.appearance)
   const isPunched = params.isPunched ?? (() => false)
+  const resolveDisplayOptions = params.resolveDisplayOptions
+    ?? (() => DEFAULT_SIGNBOARD_DISPLAY_OPTIONS)
   camera.getWorldPosition(signboardCameraScratch)
   const resolvedDistanceReference = distanceReferenceWorld ?? signboardCameraScratch
   const guidanceCandidates: Array<{
@@ -485,6 +556,8 @@ export function syncSignboardBillboards(params: {
     label: string
     anchorWorld: THREE.Vector3
     distanceMeters: number
+    showLabel: boolean
+    showDistance: boolean
   }> = []
 
   for (const [nodeId, entry] of signboardEntries) {
@@ -498,16 +571,22 @@ export function syncSignboardBillboards(params: {
 
   signboardNodeIds.forEach((nodeId) => {
     const object = nodeObjectMap.get(nodeId) ?? null
+    const displayOptions = resolveDisplayOptions(nodeId)
     updateSignboardEntry(
       scene,
       nodeId,
       object,
       resolveLabel,
       isPunched,
+      displayOptions,
       style,
       resolvedDistanceReference,
     )
-    if (!object || !isRuntimeObjectEffectivelyVisible(object)) {
+    if (
+      !displayOptions.showDirectionGuidance
+      || !object
+      || !isRuntimeObjectEffectivelyVisible(object)
+    ) {
       return
     }
     object.getWorldPosition(signboardAnchorScratch)
@@ -517,6 +596,8 @@ export function syncSignboardBillboards(params: {
       label: resolveLabel(nodeId),
       anchorWorld: signboardAnchorScratch.clone(),
       distanceMeters: signboardAnchorScratch.distanceTo(resolvedDistanceReference),
+      showLabel: displayOptions.showLabel,
+      showDistance: displayOptions.showDistance,
     })
   })
 

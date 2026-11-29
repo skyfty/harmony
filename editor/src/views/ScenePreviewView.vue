@@ -503,6 +503,7 @@ import {
   resolvePurposeOverlayAnchorWorldPosition,
   resolvePurposeOverlayPlacements,
   type PurposeOverlayPlacement,
+  type SignboardDisplayOptions,
   type SignboardGuidanceEntry,
   smoothSignboardPlacement,
   smoothSignboardReference,
@@ -3575,6 +3576,30 @@ function resolveSceneSignboardLabel(nodeId: string): string {
 	return label || nodeName || nodeId
 }
 
+function resolveSceneSignboardDisplayOptions(nodeId: string): SignboardDisplayOptions {
+	const node = resolveNodeById(nodeId)
+	const signboardState = node?.components?.[SIGNBOARD_COMPONENT_TYPE] as
+		| SceneNodeComponentState<SignboardComponentProps>
+		| undefined
+	return {
+		showLabel: signboardState?.props?.showLabel !== false,
+		showDistance: signboardState?.props?.showDistance !== false,
+		showPunchBadge: signboardState?.props?.showPunchBadge !== false,
+		showDirectionGuidance: signboardState?.props?.showDirectionGuidance !== false,
+	}
+}
+
+function resolveSignboardGuidanceAriaLabel(entry: SignboardGuidanceEntry): string {
+	const parts: string[] = []
+	if (entry.showLabel) {
+		parts.push(entry.label)
+	}
+	if (entry.showDistance) {
+		parts.push(entry.distanceLabel)
+	}
+	return parts.join('，') || '景点方向提示'
+}
+
 function areSignboardGuidanceEntriesEqual(
 	left: SignboardGuidanceEntry[],
 	right: SignboardGuidanceEntry[],
@@ -3589,6 +3614,8 @@ function areSignboardGuidanceEntriesEqual(
 			a.nodeId !== b.nodeId
 			|| a.label !== b.label
 			|| a.distanceLabel !== b.distanceLabel
+			|| a.showLabel !== b.showLabel
+			|| a.showDistance !== b.showDistance
 			|| Math.abs(a.xPercent - b.xPercent) > 1e-4
 			|| Math.abs(a.yPercent - b.yPercent) > 1e-4
 			|| Math.abs(a.anchorXPercent - b.anchorXPercent) > 1e-4
@@ -3611,6 +3638,7 @@ function syncSceneSignboards(activeScene: THREE.Scene | null, activeCamera: THRE
 		signboardNodeIds,
 		resolveLabel: resolveSceneSignboardLabel,
 		isPunched: (nodeId: string) => punchedNodeIds.value.has(nodeId),
+		resolveDisplayOptions: resolveSceneSignboardDisplayOptions,
 		appearance: SCENE_PREVIEW_SIGNBOARD_BILLBOARD_STYLE,
 		viewportWidth: lanternViewportSize.width,
 		viewportHeight: lanternViewportSize.height,
@@ -18354,7 +18382,7 @@ watch(watchExclusiveUiActive, (active) => {
 				:key="entry.nodeId"
 				class="scene-preview__signboard-guidance"
 				role="listitem"
-				:aria-label="`${entry.label}，${entry.distanceLabel}`"
+				:aria-label="resolveSignboardGuidanceAriaLabel(entry)"
 				:style="{
 					left: `${entry.xPercent}%`,
 					top: `${entry.yPercent}%`,
@@ -18369,9 +18397,12 @@ watch(watchExclusiveUiActive, (active) => {
 						:style="{ transform: `rotate(${entry.arrowAngleDeg}deg)` }"
 						aria-hidden="true"
 					>↑</span>
-					<div class="scene-preview__signboard-guidance-copy">
-						<span class="scene-preview__signboard-guidance-label">{{ entry.label }}</span>
-						<span class="scene-preview__signboard-guidance-distance">{{ entry.distanceLabel }}</span>
+					<div
+						v-if="entry.showLabel || entry.showDistance"
+						class="scene-preview__signboard-guidance-copy"
+					>
+						<span v-if="entry.showLabel" class="scene-preview__signboard-guidance-label">{{ entry.label }}</span>
+						<span v-if="entry.showDistance" class="scene-preview__signboard-guidance-distance">{{ entry.distanceLabel }}</span>
 					</div>
 				</div>
 			</div>

@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import type { SceneNodeComponentState } from '@schema/core'
 import { useSceneStore } from '@/stores/sceneStore'
 import { SIGNBOARD_COMPONENT_TYPE, type SignboardComponentProps } from '@schema/components'
+import type { SignboardDisplayOptions } from '@schema/overlay'
 
 const sceneStore = useSceneStore()
 const { selectedNode, selectedNodeId } = storeToRefs(sceneStore)
@@ -53,6 +54,20 @@ function handleLabelSubmit() {
     return
   }
   sceneStore.updateNodeComponentProps(nodeId, component.id, { label: localLabel.value })
+}
+
+function handleDisplayToggle(key: keyof SignboardDisplayOptions, value: unknown) {
+  const component = signboardComponent.value
+  const nodeId = selectedNodeId.value
+  if (!component || !nodeId) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(
+    nodeId,
+    component.id,
+    { [key]: value === true },
+    { autoSaveMode: 'interactive' },
+  )
 }
 </script>
 
@@ -106,6 +121,45 @@ function handleLabelSubmit() {
           @blur="handleLabelSubmit"
           @keydown.enter.prevent="handleLabelSubmit"
         />
+        <div class="signboard-display-section">
+          <div class="signboard-display-title">Display</div>
+          <v-switch
+            :model-value="signboardComponent?.props.showLabel !== false"
+            label="Show Name"
+            color="primary"
+            density="compact"
+            hide-details
+            :disabled="!signboardComponent?.enabled"
+            @update:model-value="handleDisplayToggle('showLabel', $event)"
+          />
+          <v-switch
+            :model-value="signboardComponent?.props.showDistance !== false"
+            label="Show Distance"
+            color="primary"
+            density="compact"
+            hide-details
+            :disabled="!signboardComponent?.enabled"
+            @update:model-value="handleDisplayToggle('showDistance', $event)"
+          />
+          <v-switch
+            :model-value="signboardComponent?.props.showPunchBadge !== false"
+            label="Show Completion Badge"
+            color="primary"
+            density="compact"
+            hide-details
+            :disabled="!signboardComponent?.enabled"
+            @update:model-value="handleDisplayToggle('showPunchBadge', $event)"
+          />
+          <v-switch
+            :model-value="signboardComponent?.props.showDirectionGuidance !== false"
+            label="Show Direction Guidance"
+            color="primary"
+            density="compact"
+            hide-details
+            :disabled="!signboardComponent?.enabled"
+            @update:model-value="handleDisplayToggle('showDirectionGuidance', $event)"
+          />
+        </div>
       </div>
     </v-expansion-panel-text>
   </v-expansion-panel>
@@ -137,5 +191,19 @@ function handleLabelSubmit() {
   flex-direction: column;
   gap: 0.4rem;
   padding-inline: 0.4rem;
+}
+
+.signboard-display-section {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0.35rem;
+}
+
+.signboard-display-title {
+  color: rgba(233, 236, 241, 0.72);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 </style>

@@ -322,7 +322,7 @@
           :key="entry.nodeId"
           class="viewer-signboard-guidance"
           role="listitem"
-          :aria-label="`${entry.label}，${entry.distanceLabel}`"
+          :aria-label="resolveSignboardGuidanceAriaLabel(entry)"
           :style="{
             left: `${entry.xPercent}%`,
             top: `${entry.yPercent}%`,
@@ -339,9 +339,12 @@
             >
               <text class="viewer-signboard-guidance__heading-icon">↑</text>
             </view>
-            <view class="viewer-signboard-guidance__copy">
-              <text class="viewer-signboard-guidance__label">{{ entry.label }}</text>
-              <text class="viewer-signboard-guidance__distance">{{ entry.distanceLabel }}</text>
+            <view
+              v-if="entry.showLabel || entry.showDistance"
+              class="viewer-signboard-guidance__copy"
+            >
+              <text v-if="entry.showLabel" class="viewer-signboard-guidance__label">{{ entry.label }}</text>
+              <text v-if="entry.showDistance" class="viewer-signboard-guidance__distance">{{ entry.distanceLabel }}</text>
             </view>
           </view>
         </view>
@@ -1413,6 +1416,7 @@ import type { InstancedLodTarget, ShowPurposeBehaviorButton } from '@harmony/sch
 import type {
   SignboardPlacementSmoothingState,
   SignboardBillboardStyle,
+  SignboardDisplayOptions,
   SignboardGuidanceEntry,
 } from '@harmony/schema/overlay';
 import {
@@ -8655,6 +8659,30 @@ function resolveSceneSignboardLabel(nodeId: string): string {
   return label.trim() || nodeName.trim() || nodeId;
 }
 
+function resolveSceneSignboardDisplayOptions(nodeId: string): SignboardDisplayOptions {
+  const node = resolveNodeById(nodeId);
+  const signboardState = node?.components?.[SIGNBOARD_COMPONENT_TYPE] as
+    | SceneNodeComponentState<SignboardComponentProps>
+    | undefined;
+  return {
+    showLabel: signboardState?.props?.showLabel !== false,
+    showDistance: signboardState?.props?.showDistance !== false,
+    showPunchBadge: signboardState?.props?.showPunchBadge !== false,
+    showDirectionGuidance: signboardState?.props?.showDirectionGuidance !== false,
+  };
+}
+
+function resolveSignboardGuidanceAriaLabel(entry: SignboardGuidanceEntry): string {
+  const parts: string[] = [];
+  if (entry.showLabel) {
+    parts.push(entry.label);
+  }
+  if (entry.showDistance) {
+    parts.push(entry.distanceLabel);
+  }
+  return parts.join('，') || '景点方向提示';
+}
+
 function areSignboardGuidanceEntriesEqual(
   left: SignboardGuidanceEntry[],
   right: SignboardGuidanceEntry[],
@@ -8669,6 +8697,8 @@ function areSignboardGuidanceEntriesEqual(
       a.nodeId !== b.nodeId
       || a.label !== b.label
       || a.distanceLabel !== b.distanceLabel
+      || a.showLabel !== b.showLabel
+      || a.showDistance !== b.showDistance
       || Math.abs(a.xPercent - b.xPercent) > 1e-4
       || Math.abs(a.yPercent - b.yPercent) > 1e-4
       || Math.abs(a.anchorXPercent - b.anchorXPercent) > 1e-4
@@ -8694,6 +8724,7 @@ function syncSceneSignboardsWithReference(
     signboardNodeIds,
     resolveLabel: resolveSceneSignboardLabel,
     isPunched: (nodeId: string) => punchedNodeIds.value.has(nodeId),
+    resolveDisplayOptions: resolveSceneSignboardDisplayOptions,
     appearance: SCENERY_SIGNBOARD_BILLBOARD_STYLE,
     distanceReferenceWorld: distanceReference?.position ?? null,
     viewportWidth: lanternViewportSize.width,

@@ -929,6 +929,72 @@ describe('wall texture rendering', () => {
     expect(meshes.some((mesh) => mesh.userData.wallTexturePart === 'post')).toBe(true)
   })
 
+  it('falls back from a stale wall material selector to the current node material', async () => {
+    const definition = buildStraightWall()
+    const baseProps = resolveWallComponentPropsFromMesh(definition)
+    const material = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: makeTextureResource(2, 1).texture,
+    })
+    const staleDefinition = {
+      ...definition,
+      bodyMaterialConfigId: 'stale-material-id',
+    }
+
+    const result = await buildWallMesh(
+      {
+        loadAssetMesh: async () => null,
+        loadWallTexture: async () => null,
+        resolveNodeMaterials: async () => [material],
+        pickMaterialAssignment: () => material,
+        applyTransform: () => {},
+        applyVisibility: () => {},
+      },
+      staleDefinition,
+      {
+        id: 'wall-stale-material-test',
+        name: 'Wall',
+        nodeType: 'Mesh',
+        dynamicMesh: staleDefinition,
+        materials: [{
+          id: 'current-body-material',
+          name: 'Body',
+          type: 'MeshStandardMaterial',
+          color: '#ffffff',
+          textures: {
+            albedo: { assetId: 'body-texture', name: 'body texture' },
+          },
+        }],
+        components: {
+          wall: {
+            id: 'wall',
+            type: 'wall',
+            enabled: true,
+            props: {
+              ...baseProps,
+              wallRenderMode: 'stretch',
+            },
+          },
+        },
+      } as any,
+    )
+
+    expect(result).toBeInstanceOf(THREE.Group)
+    const bodyMeshes: THREE.Mesh[] = []
+    result?.traverse((object) => {
+      if ((object as THREE.Mesh).isMesh && object.userData?.dynamicMeshType === 'Wall') {
+        bodyMeshes.push(object as THREE.Mesh)
+      }
+    })
+    const bodyMesh = bodyMeshes[0]
+    if (!bodyMesh) {
+      throw new Error('Missing procedural wall body mesh')
+    }
+    const bodyMaterial = bodyMesh.material
+    expect(bodyMaterial).toBeInstanceOf(THREE.MeshStandardMaterial)
+    expect((bodyMaterial as THREE.MeshStandardMaterial).map).not.toBeNull()
+  })
+
   it('protects texture wall materials from generic runtime material overrides', () => {
     const makeNode = (wallRenderMode: string, enabled = true) => ({
       dynamicMesh: { type: 'Wall' },

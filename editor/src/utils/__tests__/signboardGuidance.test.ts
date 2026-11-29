@@ -128,6 +128,42 @@ describe('Signboard guidance overlay', () => {
     expect(entries[0]?.scale).toBeLessThan(SIGNBOARD_CARD_FAR_SCALE)
   })
 
+  it('carries per-signboard content visibility into guidance entries', () => {
+    const entries = resolve([
+      {
+        ...candidate('distance-only', 0, 2, -200, 200, 'Hidden name'),
+        showLabel: false,
+        showDistance: true,
+      },
+      {
+        ...candidate('arrow-only', 40, 2, -200, 200, 'Hidden name'),
+        showLabel: false,
+        showDistance: false,
+      },
+    ])
+    const byId = new Map(entries.map((entry) => [entry.nodeId, entry]))
+
+    expect(byId.get('distance-only')).toMatchObject({
+      showLabel: false,
+      showDistance: true,
+    })
+    expect(byId.get('distance-only')?.estimatedWidthPx).toBeLessThan(148)
+    expect(byId.get('arrow-only')).toMatchObject({
+      showLabel: false,
+      showDistance: false,
+      estimatedWidthPx: 48,
+    })
+  })
+
+  it('defaults guidance content to visible for older scenes', () => {
+    const [entry] = resolve([candidate('legacy', 0, 2, -200, 200)])
+
+    expect(entry).toMatchObject({
+      showLabel: true,
+      showDistance: true,
+    })
+  })
+
   it('anchors in-view far targets to their projected screen positions', () => {
     const entries = resolve([
       candidate('forward', 0, 2, -200, 200),

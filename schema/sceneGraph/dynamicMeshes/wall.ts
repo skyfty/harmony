@@ -5,7 +5,7 @@ import type { WallComponentProps } from '../../components/definitions/wallCompon
 import {
   WALL_COMPONENT_TYPE,
   clampWallProps,
-  resolveWallBodyMaterialConfigIdForRender,
+  resolveWallBodyMaterialBinding,
 } from '../../components/definitions/wallComponent';
 import {
   createWallGroup,
@@ -257,11 +257,12 @@ export async function buildWallMesh(
     });
   });
 
-  const preferredBodyMaterialConfigId = resolveWallBodyMaterialConfigIdForRender(meshInfo, wallProps);
-  const fallbackNodeMaterialConfigId = Array.isArray(node.materials)
-    ? (node.materials.find((entry) => typeof entry?.id === 'string' && entry.id.trim().length > 0)?.id ?? null)
-    : null;
-  const bodyMaterialConfigId = preferredBodyMaterialConfigId ?? fallbackNodeMaterialConfigId;
+  const bodyMaterialBinding = resolveWallBodyMaterialBinding(
+    meshInfo,
+    wallProps,
+    node.materials,
+  );
+  const bodyMaterialConfigId = bodyMaterialBinding.resolvedId;
   const buildProceduralWallGroupLocal = async (): Promise<THREE.Group> => {
     const group = createWallGroup(meshInfo, {
       wallRenderMode: wallProps.wallRenderMode,

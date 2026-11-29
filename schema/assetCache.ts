@@ -1,4 +1,5 @@
 import { fetchAssetBlob as fetchAssetBlobInternal } from './assetDownload'
+import { inferAssetTypeOrNull } from './assetTypeConversion'
 import { Semaphore, withSemaphore } from './concurrency'
 import {
   resolvePersistentAssetKeys,
@@ -91,6 +92,8 @@ export interface AssetLoadPersistenceOptions {
   contentHash?: string | null
   contentHashAlgorithm?: string | null
   serverUpdatedAt?: string | null
+  /** Expected source name used to reject HTML app-fallback responses for binary assets. */
+  expectedFilename?: string | null
 }
 
 export interface AssetLoadOptions {
@@ -379,6 +382,17 @@ export class AssetCache {
     for (const key of keys) {
       const record = await this.persistentStorage?.get(key)
       if (!record || this.isStalePersistentRecord(record, persistence)) {
+        continue
+      }
+      if (isMismatchedAssetPayload({
+        assetId,
+        expectedName: persistence.expectedFilename,
+        actualName: record.filename,
+        sourceUrl: record.downloadUrl,
+        mimeType: record.mimeType,
+        bytes: record.bytes,
+      })) {
+        await this.persistentStorage?.delete(key)
         continue
       }
       const entry = this.applyArrayBufferToEntry(assetId, record.bytes, {
@@ -677,6 +691,18 @@ export class AssetLoader {
         options.onProgress?.(progress)
       }, { fileDownload: true }),
     )
+    if (isMismatchedAssetPayload({
+      assetId,
+      expectedName: options.persistence?.expectedFilename,
+      actualName: filename,
+      sourceUrl: resolvedUrl ?? sourceUrl,
+      mimeType,
+      bytes,
+    })) {
+      const message = `资源 ${assetId} 返回了 HTML 页面而不是声明的二进制资源`
+      this.cache.setError(assetId, message)
+      throw new Error(message)
+    }
 
     return this.cache.storeBlob(assetId, blob, {
       mimeType: source.mimeType ?? mimeType ?? null,
@@ -799,4 +825,56 @@ function decodeDataUrl(dataUrl: string): ArrayBuffer | null {
 
 function cloneArrayBuffer(value: ArrayBuffer): ArrayBuffer {
   return value.slice(0)
+}
+
+function isMismatchedAssetPayload(input: {
+  assetId?: string | null
+  expectedName?: string | null
+  actualName?: string | null
+  sourceUrl?: string | null
+  mimeType?: string | null
+  bytes?: ArrayBuffer | null
+}): boolean {
+  const mimeType = typeof input.mimeType === 'string' ? input.mimeType.toLowerCase() : ''
+  const htmlMime = mimeType === 'text/html' || mimeType === 'application/xhtml+xml'
+  if (!htmlMime && !looksLikeHtmlPayload(input.bytes)) {
+    return false
+  }
+
+  return [
+    input.expectedName,
+    input.sourceUrl,
+    input.assetId,
+    input.actualName,
+  ].some((candidate) => {
+    const inferredType = inferAssetTypeOrNull({
+      nameOrUrl: typeof candidate === 'string' ? candidate : null,
+      fallbackType: 'file',
+    })
+    return Boolean(inferredType) && inferredType !== 'file'
+  })
+}
+
+function looksLikeHtmlPayload(bytes: ArrayBuffer | null | undefined): boolean {
+  if (!bytes || bytes.byteLength <= 0) {
+    return false
+  }
+  const view = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 512))
+  let start = 0
+  while (start < view.length) {
+    const code = view[start]
+    if (code !== 0x09 && code !== 0x0a && code !== 0x0d && code !== 0x20) {
+      break
+    }
+    start += 1
+  }
+  if (start >= view.length || view[start] !== 0x3c) {
+    return false
+  }
+  let text = ''
+  for (let index = start; index < view.length; index += 1) {
+    text += String.fromCharCode(view[index] ?? 0)
+  }
+  const normalized = text.toLowerCase()
+  return normalized.startsWith('<!doctype html') || normalized.startsWith('<html')
 }

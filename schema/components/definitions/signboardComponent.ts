@@ -2,10 +2,11 @@ import type { Object3D } from 'three'
 import { Component, type ComponentRuntimeContext } from '../Component'
 import { componentManager, type ComponentDefinition } from '../componentManager'
 import type { SceneNode, SceneNodeComponentState } from '../../index'
+import type { SignboardDisplayOptions } from '../../signboardOverlay'
 
 export const SIGNBOARD_COMPONENT_TYPE = 'signboard'
 
-export interface SignboardComponentProps {
+export interface SignboardComponentProps extends SignboardDisplayOptions {
   label: string
 }
 
@@ -14,12 +15,20 @@ export function clampSignboardComponentProps(
 ): SignboardComponentProps {
   return {
     label: typeof props?.label === 'string' ? props.label : '',
+    showLabel: props?.showLabel !== false,
+    showDistance: props?.showDistance !== false,
+    showPunchBadge: props?.showPunchBadge !== false,
+    showDirectionGuidance: props?.showDirectionGuidance !== false,
   }
 }
 
 export function cloneSignboardComponentProps(props: SignboardComponentProps): SignboardComponentProps {
   return {
     label: props.label,
+    showLabel: props.showLabel !== false,
+    showDistance: props.showDistance !== false,
+    showPunchBadge: props.showPunchBadge !== false,
+    showDirectionGuidance: props.showDirectionGuidance !== false,
   }
 }
 
@@ -74,6 +83,16 @@ const signboardComponentDefinition: ComponentDefinition<SignboardComponentProps>
         },
       ],
     },
+    {
+      id: 'display',
+      label: 'Display',
+      fields: [
+        { kind: 'boolean', key: 'showLabel', label: 'Show Name' },
+        { kind: 'boolean', key: 'showDistance', label: 'Show Distance' },
+        { kind: 'boolean', key: 'showPunchBadge', label: 'Show Completion Badge' },
+        { kind: 'boolean', key: 'showDirectionGuidance', label: 'Show Direction Guidance' },
+      ],
+    },
   ],
   canAttach(_node: SceneNode) {
     return true
@@ -81,6 +100,10 @@ const signboardComponentDefinition: ComponentDefinition<SignboardComponentProps>
   createDefaultProps(_node: SceneNode) {
     return {
       label: '',
+      showLabel: true,
+      showDistance: true,
+      showPunchBadge: true,
+      showDirectionGuidance: true,
     }
   },
   createInstance(context) {
@@ -98,6 +121,10 @@ export function createSignboardComponentState(
   const defaults = signboardComponentDefinition.createDefaultProps(node)
   const merged = clampSignboardComponentProps({
     label: overrides?.label ?? defaults.label,
+    showLabel: overrides?.showLabel ?? defaults.showLabel,
+    showDistance: overrides?.showDistance ?? defaults.showDistance,
+    showPunchBadge: overrides?.showPunchBadge ?? defaults.showPunchBadge,
+    showDirectionGuidance: overrides?.showDirectionGuidance ?? defaults.showDirectionGuidance,
   })
   return {
     id: options.id ?? '',

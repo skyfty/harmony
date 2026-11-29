@@ -6,7 +6,11 @@ import type {
   SceneNodeMaterial,
   WallDynamicMesh,
 } from '@schema/core'
-import { componentManager } from '@schema/components'
+import {
+  componentManager,
+  resolveWallBodyMaterialBinding,
+  WALL_COMPONENT_TYPE,
+} from '@schema/components'
 import type {
   HarmonyAssetSearchQuery,
   HarmonyAssetSearchResult,
@@ -206,6 +210,15 @@ function toGeometrySnapshot(
   } else if (node.dynamicMesh?.type === 'Wall') {
     const wall = node.dynamicMesh as WallDynamicMesh
     const chains = Array.isArray(wall.chains) ? wall.chains : []
+    const wallComponent = node.components?.[WALL_COMPONENT_TYPE]
+    const wallBodyMaterialBinding = resolveWallBodyMaterialBinding(
+      wall,
+      wallComponent?.props,
+      node.materials,
+    )
+    snapshot.wallBodyMaterialConfigId = wallBodyMaterialBinding.requestedId
+    snapshot.wallBodyMaterialConfigResolvedId = wallBodyMaterialBinding.resolvedId
+    snapshot.wallBodyMaterialConfigValid = wallBodyMaterialBinding.valid
     snapshot.wallChains = chains.map((chain) => ({
       closed: Boolean(chain.closed),
       points: chain.points.map((point) => ({

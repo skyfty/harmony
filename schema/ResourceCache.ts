@@ -234,6 +234,7 @@ export default class ResourceCache {
         contentHashAlgorithm: typeof (descriptor as any).contentHashAlgorithm === 'string'
           ? (descriptor as any).contentHashAlgorithm
           : null,
+        expectedFilename: typeof descriptor.name === 'string' ? descriptor.name : null,
       };
     }
     return {

@@ -208,6 +208,7 @@ const MATERIAL_ORIGINAL_KEY = '__harmonyMaterialOriginal';
  */
 const MATERIAL_ORIGINAL_INSTANCE_KEY = '__harmonyMaterialOriginalInstance';
 const TEXTURE_SLOT_STATE_KEY = '__harmonyTextureSlots';
+const TEXTURE_SLOT_RETRY_KEY = '__harmonyTextureRetry';
 const TEXTURE_SLOT_OVERRIDES_KEY = '__harmonyTextureOverrides';
 const MATERIAL_OVERRIDE_STATE_KEY = '__harmonyMaterialOverrideState';
 const TEXTURE_SETTINGS_USERDATA_KEY = '__harmonyTextureSettings';
@@ -1441,6 +1442,8 @@ function assignTextureToMaterial(
   const typed = material as THREE.MeshStandardMaterial & Record<MeshStandardTextureKey, THREE.Texture | null>;
   const userData = material.userData ?? (material.userData = {});
   const slotState = (userData[TEXTURE_SLOT_STATE_KEY] ??= {} as Record<SceneMaterialTextureSlot, string | null>);
+  const retryState = (userData[TEXTURE_SLOT_RETRY_KEY] ??=
+    {} as Partial<Record<SceneMaterialTextureSlot, boolean>>);
   const overrideState = (userData[TEXTURE_SLOT_OVERRIDES_KEY] ??=
     {} as Record<SceneMaterialTextureSlot, THREE.Texture | null>);
 
@@ -1476,6 +1479,13 @@ function assignTextureToMaterial(
 
   const applyResolvedTexture = (texture: THREE.Texture | null) => {
     if (!texture) {
+      // A failed or unavailable texture must not look like a completed
+      // assignment. Otherwise a later material refresh short-circuits and the
+      // surface remains on its baseline/default material forever.
+      if (slotState[slot] === stateKey) {
+        slotState[slot] = null;
+      }
+      retryState[slot] = true;
       return;
     }
     if (slotState[slot] !== stateKey) {
@@ -1512,6 +1522,7 @@ function assignTextureToMaterial(
 
     typed[assignment.key] = instance;
     material.needsUpdate = true;
+    delete retryState[slot];
   };
 
   if (!options.resolveTexture) {
@@ -1830,6 +1841,9 @@ export function restoreMaterialFromBaseline(material: THREE.Material): void {
   });
 
   const slotState = typed.userData?.[TEXTURE_SLOT_STATE_KEY] as Record<SceneMaterialTextureSlot, string | null> | undefined;
+  const retryState = typed.userData?.[TEXTURE_SLOT_RETRY_KEY] as
+    | Partial<Record<SceneMaterialTextureSlot, boolean>>
+    | undefined;
   const overrideState = typed.userData?.[TEXTURE_SLOT_OVERRIDES_KEY] as
     | Record<SceneMaterialTextureSlot, THREE.Texture | null>
     | undefined;
@@ -1841,6 +1855,11 @@ export function restoreMaterialFromBaseline(material: THREE.Material): void {
   if (overrideState) {
     MATERIAL_TEXTURE_SLOTS.forEach((slot) => {
       disposeOverrideTexture(overrideState, slot);
+    });
+  }
+  if (retryState) {
+    MATERIAL_TEXTURE_SLOTS.forEach((slot) => {
+      delete retryState[slot];
     });
   }
   typed.needsUpdate = true;
@@ -1931,11 +1950,19 @@ export function applyMaterialOverrides(
     const requestedSelectorId = typeof requestedSelectorIdRaw === 'string' ? requestedSelectorIdRaw.trim() : '';
     const isWallAsset = mesh.userData?.dynamicMeshType === 'WallAsset';
     const currentMaterialUUIDs = collectMaterialUUIDs(currentMaterial);
+    const currentMaterials = Array.isArray(currentMaterial) ? currentMaterial : [currentMaterial];
+    const hasTextureRetry = currentMaterials.some((material) => {
+      const retryState = material.userData?.[TEXTURE_SLOT_RETRY_KEY] as
+        | Partial<Record<SceneMaterialTextureSlot, boolean>>
+        | undefined;
+      return Boolean(retryState && Object.values(retryState).some(Boolean));
+    });
     if (
       previousState &&
       previousState.signature === overrideSignature &&
       (previousState.selectorId ?? null) === (requestedSelectorId || null) &&
-      arraysShallowEqual(previousState.materialUUIDs, currentMaterialUUIDs)
+      arraysShallowEqual(previousState.materialUUIDs, currentMaterialUUIDs) &&
+      !hasTextureRetry
     ) {
       return;
     }

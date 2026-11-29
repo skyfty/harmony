@@ -27,6 +27,20 @@ export const SIGNBOARD_GUIDANCE_VISUAL_SATURATION_DISTANCE = 2000
 
 export type SignboardReferenceKind = 'camera' | 'vehicle'
 
+export interface SignboardDisplayOptions {
+  showLabel: boolean
+  showDistance: boolean
+  showPunchBadge: boolean
+  showDirectionGuidance: boolean
+}
+
+export const DEFAULT_SIGNBOARD_DISPLAY_OPTIONS: Readonly<SignboardDisplayOptions> = Object.freeze({
+  showLabel: true,
+  showDistance: true,
+  showPunchBadge: true,
+  showDirectionGuidance: true,
+})
+
 export interface SignboardOverlayPlacement {
   xPercent: number
   yPercent: number
@@ -78,6 +92,8 @@ export interface SignboardGuidanceCandidate {
   label: string
   anchorWorld: THREE.Vector3 | Vector3Like
   distanceMeters: number
+  showLabel?: boolean
+  showDistance?: boolean
   estimatedWidthPx?: number
   estimatedHeightPx?: number
 }
@@ -94,6 +110,8 @@ export interface SignboardGuidanceEntry {
   arrowAngleDeg: number
   scale: number
   opacity: number
+  showLabel: boolean
+  showDistance: boolean
   estimatedWidthPx: number
   estimatedHeightPx: number
 }
@@ -674,10 +692,21 @@ function resolveGuidanceMarkerDimensions(
   insets: SignboardGuidanceInsets,
 ): { width: number; height: number } {
   const availableWidth = Math.max(1, viewportWidth - insets.left - insets.right)
+  const showLabel = candidate.showLabel !== false
+  const showDistance = candidate.showDistance !== false
   const estimatedWidth = Number.isFinite(candidate.estimatedWidthPx)
     ? candidate.estimatedWidthPx ?? 0
-    : 88 + candidate.label.length * 8
-  const width = Math.min(availableWidth, Math.max(148, Math.min(236, estimatedWidth)))
+    : !showLabel && !showDistance
+      ? 48
+      : showLabel
+        ? 88 + candidate.label.length * 8
+        : 88
+  const minimumWidth = !showLabel && !showDistance
+    ? 48
+    : showLabel && showDistance
+      ? 148
+      : 88
+  const width = Math.min(availableWidth, Math.max(minimumWidth, Math.min(236, estimatedWidth)))
   const estimatedHeight = Number.isFinite(candidate.estimatedHeightPx)
     ? candidate.estimatedHeightPx ?? 0
     : SIGNBOARD_GUIDANCE_DEFAULT_MARKER_HEIGHT_PX
@@ -782,6 +811,8 @@ export function computeSignboardGuidanceEntries(params: {
     if (!presentation.visible) {
       continue
     }
+    const showLabel = candidate.showLabel !== false
+    const showDistance = candidate.showDistance !== false
 
     if (
       guidanceProjected.x < -1
@@ -820,6 +851,8 @@ export function computeSignboardGuidanceEntries(params: {
       arrowAngleDeg,
       scale: presentation.scale,
       opacity: presentation.opacity,
+      showLabel,
+      showDistance,
       estimatedWidthPx: width,
       estimatedHeightPx: height,
     })
