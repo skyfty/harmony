@@ -18,7 +18,12 @@ export const SIGNBOARD_GUIDANCE_MAX_ENTRIES = 4
 export const SIGNBOARD_GUIDANCE_DEFAULT_INSET_PX = 16
 export const SIGNBOARD_GUIDANCE_DEFAULT_MARKER_HEIGHT_PX = 46
 export const SIGNBOARD_NEAR_HIDE_DISTANCE = 8
-export const SIGNBOARD_NEAR_FADE_END_DISTANCE = 14
+export const SIGNBOARD_NEAR_FADE_RANGE = 6
+export const SIGNBOARD_NEAR_FADE_END_DISTANCE =
+  SIGNBOARD_NEAR_HIDE_DISTANCE + SIGNBOARD_NEAR_FADE_RANGE
+export const SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE = 24
+export const SIGNBOARD_NEAR_HIDE_DISTANCE_MAX =
+  SIGNBOARD_MAX_DISTANCE - SIGNBOARD_NEAR_FADE_RANGE
 export const SIGNBOARD_CARD_FAR_OPACITY = 0.8
 export const SIGNBOARD_CARD_FAR_SCALE = 0.86
 export const SIGNBOARD_GUIDANCE_MIN_OPACITY = 0.72
@@ -34,11 +39,20 @@ export interface SignboardDisplayOptions {
   showDirectionGuidance: boolean
 }
 
+export interface SignboardPresentationOptions extends SignboardDisplayOptions {
+  nearHideDistance: number
+}
+
 export const DEFAULT_SIGNBOARD_DISPLAY_OPTIONS: Readonly<SignboardDisplayOptions> = Object.freeze({
   showLabel: true,
   showDistance: true,
   showPunchBadge: true,
   showDirectionGuidance: true,
+})
+
+export const DEFAULT_SIGNBOARD_PRESENTATION_OPTIONS: Readonly<SignboardPresentationOptions> = Object.freeze({
+  ...DEFAULT_SIGNBOARD_DISPLAY_OPTIONS,
+  nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
 })
 
 export interface SignboardOverlayPlacement {
@@ -159,54 +173,76 @@ function smoothstep01(value: number): number {
   return clamped * clamped * (3 - 2 * clamped)
 }
 
-export function computeSignboardDistancePresentation(distanceMeters: number): SignboardDistancePresentation {
+export function resolveSignboardNearHideDistance(value: unknown): number {
+  if (
+    value === undefined
+    || value === null
+    || (typeof value === 'string' && value.trim().length === 0)
+  ) {
+    return SIGNBOARD_NEAR_HIDE_DISTANCE
+  }
+  const parsed = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(parsed)) {
+    return SIGNBOARD_NEAR_HIDE_DISTANCE
+  }
+  return Math.min(Math.max(parsed, 0), SIGNBOARD_NEAR_HIDE_DISTANCE_MAX)
+}
+
+export function computeSignboardDistancePresentation(
+  distanceMeters: number,
+  nearHideDistance = SIGNBOARD_NEAR_HIDE_DISTANCE,
+): SignboardDistancePresentation {
+  const hideDistance = resolveSignboardNearHideDistance(nearHideDistance)
+  const nearScreenSizeScale =
+    Math.min(Math.max(hideDistance, 0), SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE)
+      / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE
   if (!Number.isFinite(distanceMeters) || distanceMeters < 0) {
     return {
       visible: false,
       opacity: 0,
-      scale: SIGNBOARD_CARD_FAR_SCALE,
+      scale: nearScreenSizeScale,
     }
   }
-  if (distanceMeters < SIGNBOARD_NEAR_HIDE_DISTANCE) {
+  if (hideDistance > 0 && distanceMeters < hideDistance) {
     return {
       visible: false,
       opacity: 0,
-      scale: SIGNBOARD_CARD_FAR_SCALE,
+      scale: nearScreenSizeScale,
     }
   }
 
-  const nearFade = smoothstep01(
-    (distanceMeters - SIGNBOARD_NEAR_HIDE_DISTANCE)
-      / Math.max(SIGNBOARD_NEAR_FADE_END_DISTANCE - SIGNBOARD_NEAR_HIDE_DISTANCE, 1e-6),
-  )
-  if (distanceMeters < SIGNBOARD_NEAR_FADE_END_DISTANCE) {
-    return {
-      visible: true,
-      opacity: nearFade,
-      scale: lerp(SIGNBOARD_CARD_FAR_SCALE, 1, nearFade),
-    }
-  }
-
-  if (distanceMeters <= SIGNBOARD_MAX_DISTANCE) {
+  let opacity: number
+  let scale: number
+  if (distanceMeters <= SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE) {
+    opacity = 1
+    scale = distanceMeters / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE
+  } else if (distanceMeters <= SIGNBOARD_MAX_DISTANCE) {
     const farFade = smoothstep01(
-      (distanceMeters - SIGNBOARD_NEAR_FADE_END_DISTANCE)
-        / Math.max(SIGNBOARD_MAX_DISTANCE - SIGNBOARD_NEAR_FADE_END_DISTANCE, 1e-6),
+      (distanceMeters - SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE)
+        / Math.max(SIGNBOARD_MAX_DISTANCE - SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE, 1e-6),
     )
-    return {
-      visible: true,
-      opacity: lerp(1, SIGNBOARD_CARD_FAR_OPACITY, farFade),
-      scale: lerp(1, SIGNBOARD_CARD_FAR_SCALE, farFade),
-    }
+    opacity = lerp(1, SIGNBOARD_CARD_FAR_OPACITY, farFade)
+    scale = lerp(1, SIGNBOARD_CARD_FAR_SCALE, farFade)
+  } else {
+    const guidanceFade = smoothstep01(
+      (distanceMeters - SIGNBOARD_MAX_DISTANCE)
+        / Math.max(SIGNBOARD_GUIDANCE_VISUAL_SATURATION_DISTANCE - SIGNBOARD_MAX_DISTANCE, 1e-6),
+    )
+    opacity = lerp(SIGNBOARD_CARD_FAR_OPACITY, SIGNBOARD_GUIDANCE_MIN_OPACITY, guidanceFade)
+    scale = lerp(SIGNBOARD_CARD_FAR_SCALE, SIGNBOARD_GUIDANCE_MIN_SCALE, guidanceFade)
   }
 
-  const guidanceFade = smoothstep01(
-    (distanceMeters - SIGNBOARD_MAX_DISTANCE)
-      / Math.max(SIGNBOARD_GUIDANCE_VISUAL_SATURATION_DISTANCE - SIGNBOARD_MAX_DISTANCE, 1e-6),
-  )
+  if (hideDistance > 0 && distanceMeters < hideDistance + SIGNBOARD_NEAR_FADE_RANGE) {
+    opacity *= smoothstep01(
+      (distanceMeters - hideDistance)
+        / Math.max(SIGNBOARD_NEAR_FADE_RANGE, 1e-6),
+    )
+  }
+
   return {
     visible: true,
-    opacity: lerp(SIGNBOARD_CARD_FAR_OPACITY, SIGNBOARD_GUIDANCE_MIN_OPACITY, guidanceFade),
-    scale: lerp(SIGNBOARD_CARD_FAR_SCALE, SIGNBOARD_GUIDANCE_MIN_SCALE, guidanceFade),
+    opacity,
+    scale,
   }
 }
 

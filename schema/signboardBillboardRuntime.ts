@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import {
-  DEFAULT_SIGNBOARD_DISPLAY_OPTIONS,
+  DEFAULT_SIGNBOARD_PRESENTATION_OPTIONS,
   SIGNBOARD_MAX_DISTANCE,
   SIGNBOARD_WORLD_Y_OFFSET,
   computeSignboardGuidanceEntries,
@@ -9,6 +9,7 @@ import {
   type SignboardDisplayOptions,
   type SignboardGuidanceEntry,
   type SignboardGuidanceInsets,
+  type SignboardPresentationOptions,
 } from './signboardOverlay'
 import { createCanvas, type HarmonyCanvas, type HarmonyCanvas2DContext } from './canvas'
 
@@ -433,7 +434,7 @@ function updateSignboardEntry(
   object: THREE.Object3D | null,
   resolveLabel: (nodeId: string) => string,
   isPunched: (nodeId: string) => boolean,
-  displayOptions: SignboardDisplayOptions,
+  displayOptions: SignboardPresentationOptions,
   style: SignboardBillboardStyle,
   distanceReferenceWorld?: THREE.Vector3 | null,
 ): void {
@@ -464,7 +465,10 @@ function updateSignboardEntry(
   signboardAnchorScratch.y += SIGNBOARD_WORLD_Y_OFFSET + BILLBOARD_WORLD_Y_OFFSET
   const distanceReference = distanceReferenceWorld ?? signboardCameraScratch
   const distanceMeters = signboardAnchorScratch.distanceTo(distanceReference)
-  const presentation = computeSignboardDistancePresentation(distanceMeters)
+  const presentation = computeSignboardDistancePresentation(
+    distanceMeters,
+    displayOptions.nearHideDistance,
+  )
   const quantizedDistanceMeters = quantizeSignboardDistance(distanceMeters)
   const distanceText = formatSignboardDistance(quantizedDistanceMeters)
 
@@ -527,7 +531,7 @@ export function syncSignboardBillboards(params: {
   signboardNodeIds: Set<string>
   resolveLabel: (nodeId: string) => string
   isPunched?: (nodeId: string) => boolean
-  resolveDisplayOptions?: (nodeId: string) => SignboardDisplayOptions
+  resolveDisplayOptions?: (nodeId: string) => SignboardPresentationOptions
   appearance?: Partial<SignboardBillboardStyle>
   distanceReferenceWorld?: THREE.Vector3 | null
   viewportWidth?: number
@@ -548,7 +552,7 @@ export function syncSignboardBillboards(params: {
   const style = resolveStyle(params.appearance)
   const isPunched = params.isPunched ?? (() => false)
   const resolveDisplayOptions = params.resolveDisplayOptions
-    ?? (() => DEFAULT_SIGNBOARD_DISPLAY_OPTIONS)
+    ?? (() => DEFAULT_SIGNBOARD_PRESENTATION_OPTIONS)
   camera.getWorldPosition(signboardCameraScratch)
   const resolvedDistanceReference = distanceReferenceWorld ?? signboardCameraScratch
   const guidanceCandidates: Array<{

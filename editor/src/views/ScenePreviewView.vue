@@ -502,9 +502,10 @@ import {
   computePurposeOverlayPlacement,
   resolvePurposeOverlayAnchorWorldPosition,
   resolvePurposeOverlayPlacements,
+  resolveSignboardNearHideDistance,
   type PurposeOverlayPlacement,
-  type SignboardDisplayOptions,
   type SignboardGuidanceEntry,
+  type SignboardPresentationOptions,
   smoothSignboardPlacement,
   smoothSignboardReference,
   type SignboardPlacementSmoothingState,
@@ -3576,7 +3577,7 @@ function resolveSceneSignboardLabel(nodeId: string): string {
 	return label || nodeName || nodeId
 }
 
-function resolveSceneSignboardDisplayOptions(nodeId: string): SignboardDisplayOptions {
+function resolveSceneSignboardPresentationOptions(nodeId: string): SignboardPresentationOptions {
 	const node = resolveNodeById(nodeId)
 	const signboardState = node?.components?.[SIGNBOARD_COMPONENT_TYPE] as
 		| SceneNodeComponentState<SignboardComponentProps>
@@ -3586,6 +3587,7 @@ function resolveSceneSignboardDisplayOptions(nodeId: string): SignboardDisplayOp
 		showDistance: signboardState?.props?.showDistance !== false,
 		showPunchBadge: signboardState?.props?.showPunchBadge !== false,
 		showDirectionGuidance: signboardState?.props?.showDirectionGuidance !== false,
+		nearHideDistance: resolveSignboardNearHideDistance(signboardState?.props?.nearHideDistance),
 	}
 }
 
@@ -3638,7 +3640,7 @@ function syncSceneSignboards(activeScene: THREE.Scene | null, activeCamera: THRE
 		signboardNodeIds,
 		resolveLabel: resolveSceneSignboardLabel,
 		isPunched: (nodeId: string) => punchedNodeIds.value.has(nodeId),
-		resolveDisplayOptions: resolveSceneSignboardDisplayOptions,
+		resolveDisplayOptions: resolveSceneSignboardPresentationOptions,
 		appearance: SCENE_PREVIEW_SIGNBOARD_BILLBOARD_STYLE,
 		viewportWidth: lanternViewportSize.width,
 		viewportHeight: lanternViewportSize.height,

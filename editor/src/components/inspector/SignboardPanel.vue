@@ -4,7 +4,12 @@ import { storeToRefs } from 'pinia'
 import type { SceneNodeComponentState } from '@schema/core'
 import { useSceneStore } from '@/stores/sceneStore'
 import { SIGNBOARD_COMPONENT_TYPE, type SignboardComponentProps } from '@schema/components'
-import type { SignboardDisplayOptions } from '@schema/overlay'
+import {
+  SIGNBOARD_NEAR_HIDE_DISTANCE,
+  SIGNBOARD_NEAR_HIDE_DISTANCE_MAX,
+  resolveSignboardNearHideDistance,
+  type SignboardDisplayOptions,
+} from '@schema/overlay'
 
 const sceneStore = useSceneStore()
 const { selectedNode, selectedNodeId } = storeToRefs(sceneStore)
@@ -16,11 +21,19 @@ const signboardComponent = computed(
 )
 
 const localLabel = ref('')
+const localNearHideDistance = ref(String(SIGNBOARD_NEAR_HIDE_DISTANCE))
+
+function formatNearHideDistance(value: number): string {
+  return String(Number(value.toFixed(2)))
+}
 
 watch(
   () => signboardComponent.value?.props,
   (props) => {
     localLabel.value = props?.label ?? ''
+    localNearHideDistance.value = formatNearHideDistance(
+      resolveSignboardNearHideDistance(props?.nearHideDistance),
+    )
   },
   { immediate: true, deep: true },
 )
@@ -66,6 +79,29 @@ function handleDisplayToggle(key: keyof SignboardDisplayOptions, value: unknown)
     nodeId,
     component.id,
     { [key]: value === true },
+    { autoSaveMode: 'interactive' },
+  )
+}
+
+function handleNearHideInput(value: string) {
+  localNearHideDistance.value = value
+}
+
+function handleNearHideSubmit() {
+  const component = signboardComponent.value
+  const nodeId = selectedNodeId.value
+  if (!component || !nodeId) {
+    return
+  }
+  const normalized = resolveSignboardNearHideDistance(localNearHideDistance.value)
+  localNearHideDistance.value = formatNearHideDistance(normalized)
+  if (component.props.nearHideDistance === normalized) {
+    return
+  }
+  sceneStore.updateNodeComponentProps(
+    nodeId,
+    component.id,
+    { nearHideDistance: normalized },
     { autoSaveMode: 'interactive' },
   )
 }
@@ -123,6 +159,22 @@ function handleDisplayToggle(key: keyof SignboardDisplayOptions, value: unknown)
         />
         <div class="signboard-display-section">
           <div class="signboard-display-title">Display</div>
+          <v-text-field
+            :model-value="localNearHideDistance"
+            label="Near Hide Distance (m)"
+            hint="0 = never hide; fades over the 6 m before this distance"
+            :min="0"
+            :max="SIGNBOARD_NEAR_HIDE_DISTANCE_MAX"
+            step="0.5"
+            type="number"
+            persistent-hint
+            density="compact"
+            variant="underlined"
+            :disabled="!signboardComponent?.enabled"
+            @update:modelValue="handleNearHideInput"
+            @blur="handleNearHideSubmit"
+            @keydown.enter.prevent="handleNearHideSubmit"
+          />
           <v-switch
             :model-value="signboardComponent?.props.showLabel !== false"
             label="Show Name"

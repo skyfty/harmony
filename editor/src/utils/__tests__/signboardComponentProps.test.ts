@@ -4,6 +4,11 @@ import {
   clampSignboardComponentProps,
   cloneSignboardComponentProps,
 } from '@schema/components/definitions/signboardComponent'
+import {
+  SIGNBOARD_NEAR_HIDE_DISTANCE,
+  SIGNBOARD_NEAR_HIDE_DISTANCE_MAX,
+  resolveSignboardNearHideDistance,
+} from '@schema/overlay'
 
 describe('Signboard component display props', () => {
   it('enables every display option by default for older scenes', () => {
@@ -13,6 +18,7 @@ describe('Signboard component display props', () => {
       showDistance: true,
       showPunchBadge: true,
       showDirectionGuidance: true,
+      nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     })
   })
 
@@ -23,12 +29,14 @@ describe('Signboard component display props', () => {
       showDistance: false,
       showPunchBadge: false,
       showDirectionGuidance: false,
+      nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     })).toEqual({
       label: 'Lookout',
       showLabel: false,
       showDistance: false,
       showPunchBadge: false,
       showDirectionGuidance: false,
+      nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     })
   })
 
@@ -38,5 +46,15 @@ describe('Signboard component display props', () => {
 
     expect(clone).toEqual(props)
     expect(clone).not.toBe(props)
+  })
+
+  it('normalizes the near hide distance into its supported range', () => {
+    expect(resolveSignboardNearHideDistance(undefined)).toBe(SIGNBOARD_NEAR_HIDE_DISTANCE)
+    expect(resolveSignboardNearHideDistance('')).toBe(SIGNBOARD_NEAR_HIDE_DISTANCE)
+    expect(resolveSignboardNearHideDistance('not-a-number')).toBe(SIGNBOARD_NEAR_HIDE_DISTANCE)
+    expect(resolveSignboardNearHideDistance(-4)).toBe(0)
+    expect(resolveSignboardNearHideDistance(12.5)).toBe(12.5)
+    expect(resolveSignboardNearHideDistance(SIGNBOARD_NEAR_HIDE_DISTANCE_MAX + 10))
+      .toBe(SIGNBOARD_NEAR_HIDE_DISTANCE_MAX)
   })
 })

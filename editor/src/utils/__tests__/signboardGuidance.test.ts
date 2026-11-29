@@ -8,7 +8,9 @@ import {
   SIGNBOARD_GUIDANCE_MIN_SCALE,
   SIGNBOARD_MAX_DISTANCE,
   SIGNBOARD_NEAR_FADE_END_DISTANCE,
+  SIGNBOARD_NEAR_FADE_RANGE,
   SIGNBOARD_NEAR_HIDE_DISTANCE,
+  SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
   computeSignboardDistancePresentation,
   computeSignboardGuidanceEntries,
   isSignboardAnchorInView,
@@ -63,21 +65,69 @@ function candidateAtNdcX(nodeId: string, ndcX: number): SignboardGuidanceCandida
 }
 
 describe('Signboard distance presentation', () => {
-  it('fades in from the near hide boundary and reaches full size at 14 m', () => {
+  it('keeps near labels at a stable screen size while fading in', () => {
+    const minimumScale = SIGNBOARD_NEAR_HIDE_DISTANCE / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE
     expect(computeSignboardDistancePresentation(SIGNBOARD_NEAR_HIDE_DISTANCE - 0.1)).toEqual({
       visible: false,
       opacity: 0,
-      scale: SIGNBOARD_CARD_FAR_SCALE,
+      scale: minimumScale,
     })
     expect(computeSignboardDistancePresentation(SIGNBOARD_NEAR_HIDE_DISTANCE)).toEqual({
       visible: true,
       opacity: 0,
-      scale: SIGNBOARD_CARD_FAR_SCALE,
+      scale: minimumScale,
     })
     expect(computeSignboardDistancePresentation(SIGNBOARD_NEAR_FADE_END_DISTANCE)).toEqual({
       visible: true,
       opacity: 1,
+      scale: SIGNBOARD_NEAR_FADE_END_DISTANCE / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
+    })
+    expect(computeSignboardDistancePresentation(SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE)).toEqual({
+      visible: true,
+      opacity: 1,
       scale: 1,
+    })
+
+    const apparentSizes = [
+      SIGNBOARD_NEAR_HIDE_DISTANCE,
+      SIGNBOARD_NEAR_FADE_END_DISTANCE,
+      SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
+    ].map((distance) => computeSignboardDistancePresentation(distance).scale / distance)
+    expect(apparentSizes[1]).toBeCloseTo(apparentSizes[0]!, 6)
+    expect(apparentSizes[2]).toBeCloseTo(apparentSizes[0]!, 6)
+  })
+
+  it('uses a custom near hide distance with the same six meter fade range', () => {
+    const hideDistance = 12
+    const fadeStart = hideDistance + SIGNBOARD_NEAR_FADE_RANGE
+
+    expect(computeSignboardDistancePresentation(hideDistance - 0.1, hideDistance)).toEqual({
+      visible: false,
+      opacity: 0,
+      scale: hideDistance / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
+    })
+    expect(computeSignboardDistancePresentation(hideDistance, hideDistance)).toEqual({
+      visible: true,
+      opacity: 0,
+      scale: hideDistance / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
+    })
+    expect(computeSignboardDistancePresentation(fadeStart, hideDistance)).toEqual({
+      visible: true,
+      opacity: 1,
+      scale: fadeStart / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
+    })
+  })
+
+  it('disables opacity fading when the near hide distance is zero', () => {
+    expect(computeSignboardDistancePresentation(SIGNBOARD_NEAR_HIDE_DISTANCE, 0)).toEqual({
+      visible: true,
+      opacity: 1,
+      scale: SIGNBOARD_NEAR_HIDE_DISTANCE / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
+    })
+    expect(computeSignboardDistancePresentation(SIGNBOARD_NEAR_FADE_END_DISTANCE, 0)).toEqual({
+      visible: true,
+      opacity: 1,
+      scale: SIGNBOARD_NEAR_FADE_END_DISTANCE / SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
     })
   })
 
