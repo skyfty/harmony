@@ -1118,6 +1118,15 @@ export interface PlayAnimationBehaviorParams {
   loop: boolean
   /** Wait for the animation to finish before continuing. Ignored when loop is enabled. */
   waitForCompletion: boolean
+  /**
+   * Hold the character's world pose while this behavior owns the animation.
+   * Releasing local movement or stopping the animation ends the pose lock.
+   */
+  holdCharacterPose?: boolean
+  /** Optional node used as the pose anchor. Null captures the current character pose. */
+  poseAnchorNodeId?: string | null
+  /** Local-space offset applied relative to the pose anchor. */
+  poseOffset?: Vector3Like | null
 }
 
 export interface StopAnimationBehaviorParams {

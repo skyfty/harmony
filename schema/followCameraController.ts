@@ -831,7 +831,9 @@ export class FollowCameraController {
     }
 
     // heading 以插值方式平滑向目标朝向靠拢，减少相机瞬时转向造成的突兀感。
-    const headingLerp = follow.initialized ? computeFollowLerpAlpha(deltaSeconds, tuning.headingLerpSpeed) : 1
+    const headingLerp = options.immediate || !follow.initialized
+      ? 1
+      : computeFollowLerpAlpha(deltaSeconds, tuning.headingLerpSpeed)
     follow.heading.lerp(desiredHeading, headingLerp)
     if (follow.heading.lengthSq() < 1e-6) {
       follow.heading.copy(desiredHeading)

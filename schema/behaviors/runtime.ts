@@ -272,6 +272,9 @@ export type BehaviorRuntimeEvent =
       clipName: string | null
       loop: boolean
       waitForCompletion: boolean
+      holdCharacterPose?: boolean
+      poseAnchorNodeId?: string | null
+      poseOffset?: { x: number; y: number; z: number }
       token?: string
     }
   | {
@@ -934,6 +937,7 @@ function createAnimationEvent(
   const clipName = params?.clipName && params.clipName.trim().length ? params.clipName.trim() : null
   const loop = Boolean(params?.loop)
   const waitForCompletion = loop ? false : Boolean(params?.waitForCompletion)
+  const poseOffset = params?.poseOffset
   let token: string | undefined
   if (waitForCompletion) {
     token = createToken(state.id, state.index)
@@ -955,6 +959,13 @@ function createAnimationEvent(
     clipName,
     loop,
     waitForCompletion,
+    holdCharacterPose: Boolean(params?.holdCharacterPose),
+    poseAnchorNodeId: params?.poseAnchorNodeId?.trim() || null,
+    poseOffset: {
+      x: typeof poseOffset?.x === 'number' && Number.isFinite(poseOffset.x) ? poseOffset.x : 0,
+      y: typeof poseOffset?.y === 'number' && Number.isFinite(poseOffset.y) ? poseOffset.y : 0,
+      z: typeof poseOffset?.z === 'number' && Number.isFinite(poseOffset.z) ? poseOffset.z : 0,
+    },
     token,
   }
 }

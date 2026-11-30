@@ -1,7 +1,34 @@
+import * as THREE from 'three'
 import type { SceneNode, TransformPivotMode } from '@schema/core'
 import { isExpandedImportedModelRoot, isLightweightImportNode } from '@schema/core'
 
 export type ResolvedTransformPivotMode = 'pivot' | 'center'
+
+const transformPivotOriginScratch = new THREE.Vector3()
+
+/**
+ * Empty nodes expose a blue marker sphere and an AxesHelper for selection.
+ * Those objects are editor-only visuals and must not define content bounds.
+ */
+export function isEmptyNodeTransformPivotObject(object: THREE.Object3D): boolean {
+  return object.userData?.emptyNode === true
+}
+
+/**
+ * Content bounds used by transform pivot modes. Empty nodes contribute only
+ * their logical world origin, represented as a zero-sized box.
+ */
+export function setTransformPivotBoundsFromObject(
+  object: THREE.Object3D,
+  out: THREE.Box3,
+): THREE.Box3 {
+  object.updateWorldMatrix(true, true)
+  if (isEmptyNodeTransformPivotObject(object)) {
+    object.getWorldPosition(transformPivotOriginScratch)
+    return out.makeEmpty().expandByPoint(transformPivotOriginScratch)
+  }
+  return out.setFromObject(object)
+}
 
 /**
  * Nodes whose runtime object is a container for asset-derived content: expanded

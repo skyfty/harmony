@@ -87,6 +87,10 @@ export type HandleBehaviorStopAnimationEventDeps = {
 	stopNodeAnimation: (nodeId: string, options: { restoreDefault: boolean }) => void
 }
 
+function buildBehaviorAnimationPlaybackToken(targetNodeId: string): string {
+	return `behavior-animation:${targetNodeId}`
+}
+
 export function handleBehaviorStopAnimationEvent(
 	event: Extract<BehaviorRuntimeEvent, { type: 'stop-animation' }>,
 	deps: HandleBehaviorStopAnimationEventDeps,
@@ -95,6 +99,7 @@ export function handleBehaviorStopAnimationEvent(
 	if (!targetNodeId) {
 		return
 	}
+	deps.stopBehaviorAnimation(buildBehaviorAnimationPlaybackToken(targetNodeId))
 	if (deps.isCharacterControllerAnimationNode(targetNodeId)) {
 		const overrideTokens = deps.getBehaviorOverrideTokens(targetNodeId)
 		if (overrideTokens.length) {
@@ -110,7 +115,7 @@ export function handleBehaviorStopAnimationEvent(
 	deps.stopNodeAnimation(targetNodeId, { restoreDefault: true })
 }
 
-export type HandleBehaviorPlayAnimationEventDeps = {
+export type HandleBehaviorPlayAnimationEventDeps<TRetryHandle = ReturnType<typeof setTimeout>> = {
 	getController: (nodeId: string) => { mixer: THREE.AnimationMixer } | null | undefined
 	resolveClip: (nodeId: string, clipName: string | null) => THREE.AnimationClip | null | undefined
 	playNodeAnimation: (
@@ -122,6 +127,13 @@ export type HandleBehaviorPlayAnimationEventDeps = {
 	isCharacterControllerAnimationNode: (nodeId: string) => boolean
 	acquireCharacterControllerBehaviorOverride: (nodeId: string, token: string | undefined) => void
 	releaseCharacterControllerBehaviorOverride: (token: string) => void
+	acquireCharacterPoseLock?: (
+		nodeId: string,
+		token: string,
+		anchorNodeId: string | null,
+		poseOffset: { x: number; y: number; z: number },
+	) => boolean
+	releaseCharacterPoseLock?: (token: string) => void
 	restartDefaultAnimation: (nodeId: string) => void
 	resolveBehaviorToken: (token: string, resolution: BehaviorEventResolution) => void
 	activeBehaviorAnimations: Map<string, () => void>
@@ -130,11 +142,17 @@ export type HandleBehaviorPlayAnimationEventDeps = {
 	warnClipNotFound: (targetNodeId: string, clipName: string | null) => void
 	warnFailedToStart: () => void
 	warnFailedToStop: (error: unknown) => void
+	warnFailedToLockPose?: () => void
+	scheduleAnimationRetry?: (callback: () => void, delayMs: number) => TRetryHandle
+	cancelAnimationRetry?: (handle: TRetryHandle) => void
 }
 
-export function handleBehaviorPlayAnimationEvent(
+const ANIMATION_RETRY_DELAY_MS = 100
+const ANIMATION_RETRY_LIMIT = 20
+
+export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeof setTimeout>>(
 	event: Extract<BehaviorRuntimeEvent, { type: 'play-animation' }>,
-	deps: HandleBehaviorPlayAnimationEventDeps,
+	deps: HandleBehaviorPlayAnimationEventDeps<TRetryHandle>,
 ): void {
 	const targetNodeId = event.targetNodeId || event.nodeId
 	if (!targetNodeId) {
@@ -163,58 +181,112 @@ export function handleBehaviorPlayAnimationEvent(
 		deps.warnClipNotFound(targetNodeId, event.clipName)
 		return
 	}
-	const action = deps.playNodeAnimation(targetNodeId, event.clipName, { loop: Boolean(event.loop) })
-	if (!action) {
-		if (event.token) {
-			deps.resolveBehaviorToken(event.token, { type: 'fail', message: 'Unable to start animation.' })
-		}
-		deps.warnFailedToStart()
-		return
-	}
-	const token = event.token
-	if (token) {
-		deps.stopBehaviorAnimation(token)
-	}
+	const playbackToken = buildBehaviorAnimationPlaybackToken(targetNodeId)
+	deps.stopBehaviorAnimation(playbackToken)
 	const isCharacterControlledTarget = deps.isCharacterControllerAnimationNode(targetNodeId)
 	if (isCharacterControlledTarget) {
-		deps.acquireCharacterControllerBehaviorOverride(targetNodeId, token)
+		deps.acquireCharacterControllerBehaviorOverride(targetNodeId, playbackToken)
 	}
-	if (!token) {
-		return
-	}
-	if (event.loop) {
-		deps.resolveBehaviorToken(token, { type: 'continue' })
-		return
-	}
-	if (!Number.isFinite(clip.duration) || clip.duration <= 0) {
-		deps.resolveBehaviorToken(token, { type: 'continue' })
-		return
+	const shouldLockCharacterPose = Boolean(event.holdCharacterPose) && isCharacterControlledTarget
+	if (shouldLockCharacterPose) {
+		const poseLocked = deps.acquireCharacterPoseLock?.(
+			targetNodeId,
+			playbackToken,
+			event.poseAnchorNodeId ?? null,
+			event.poseOffset ?? { x: 0, y: 0, z: 0 },
+		) === true
+		if (!poseLocked) {
+			deps.releaseCharacterControllerBehaviorOverride(playbackToken)
+			if (event.token) {
+				deps.resolveBehaviorToken(event.token, { type: 'fail', message: 'Unable to lock character pose.' })
+			}
+			deps.warnFailedToLockPose?.()
+			return
+		}
 	}
 	const mixer = controller.mixer
+	let action: THREE.AnimationAction | null = null
+	let retryHandle: TRetryHandle | null = null
+	let retryCount = 0
 	const onFinished = (payload: THREE.Event & { action?: THREE.AnimationAction }) => {
 		if (payload.action !== action) {
 			return
 		}
 		mixer.removeEventListener('finished', onFinished)
-		deps.activeBehaviorAnimations.delete(token)
-		deps.releaseCharacterControllerBehaviorOverride(token)
+		deps.activeBehaviorAnimations.delete(playbackToken)
+		deps.releaseCharacterControllerBehaviorOverride(playbackToken)
+		deps.releaseCharacterPoseLock?.(playbackToken)
 		if (!isCharacterControlledTarget) {
 			deps.restartDefaultAnimation(targetNodeId)
 		}
-		deps.resolveBehaviorToken(token, { type: 'continue' })
+		if (event.token) {
+			deps.resolveBehaviorToken(event.token, { type: 'continue' })
+		}
 	}
 	const cancel = () => {
+		if (retryHandle != null) {
+			deps.cancelAnimationRetry?.(retryHandle)
+			retryHandle = null
+		}
 		mixer.removeEventListener('finished', onFinished)
 		try {
-			action.stop()
+			action?.stop()
 		} catch (error) {
 			deps.warnFailedToStop(error)
 		}
-		deps.releaseCharacterControllerBehaviorOverride(token)
-		if (!isCharacterControlledTarget) {
-			deps.restartDefaultAnimation(targetNodeId)
-		}
+		deps.releaseCharacterControllerBehaviorOverride(playbackToken)
+		deps.releaseCharacterPoseLock?.(playbackToken)
 	}
-	deps.activeBehaviorAnimations.set(token, cancel)
-	mixer.addEventListener('finished', onFinished)
+	deps.activeBehaviorAnimations.set(playbackToken, cancel)
+
+	const failPlayback = () => {
+		deps.activeBehaviorAnimations.delete(playbackToken)
+		deps.releaseCharacterControllerBehaviorOverride(playbackToken)
+		deps.releaseCharacterPoseLock?.(playbackToken)
+		if (event.token) {
+			deps.resolveBehaviorToken(event.token, { type: 'fail', message: 'Unable to start animation.' })
+		}
+		deps.warnFailedToStart()
+	}
+
+	const attemptPlayback = () => {
+		retryHandle = null
+		action = deps.playNodeAnimation(targetNodeId, event.clipName, { loop: Boolean(event.loop) })
+		if (!action) {
+			if (
+				retryCount < ANIMATION_RETRY_LIMIT
+				&& deps.scheduleAnimationRetry
+			) {
+				retryCount += 1
+				retryHandle = deps.scheduleAnimationRetry(attemptPlayback, ANIMATION_RETRY_DELAY_MS)
+				return
+			}
+			failPlayback()
+			return
+		}
+		if (!event.waitForCompletion) {
+			return
+		}
+		if (event.loop) {
+			if (event.token) {
+				deps.resolveBehaviorToken(event.token, { type: 'continue' })
+			}
+			return
+		}
+		if (!event.token) {
+			return
+		}
+		if (!Number.isFinite(clip.duration) || clip.duration <= 0) {
+			cancel()
+			deps.activeBehaviorAnimations.delete(playbackToken)
+			if (!isCharacterControlledTarget) {
+				deps.restartDefaultAnimation(targetNodeId)
+			}
+			deps.resolveBehaviorToken(event.token, { type: 'continue' })
+			return
+		}
+		mixer.addEventListener('finished', onFinished)
+	}
+
+	attemptPlayback()
 }

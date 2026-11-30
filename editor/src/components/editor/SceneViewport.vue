@@ -93,8 +93,10 @@ import {
 import { resolveEffectiveTransformSpace } from '@/utils/transformSpace'
 import {
   isContentAnchoredNode,
+  isEmptyNodeTransformPivotObject,
   resolveAutoTransformPivotMode,
   resolveEffectiveTransformPivotMode,
+  setTransformPivotBoundsFromObject,
   type ResolvedTransformPivotMode,
 } from '@/utils/transformPivot'
 import {
@@ -13667,6 +13669,10 @@ function clearTransformPivots(): void {
  */
 function resolveContentPivotLocal(object: THREE.Object3D, refresh = false): THREE.Vector3 | null {
   const userData = object.userData ?? (object.userData = {})
+  if (isEmptyNodeTransformPivotObject(object)) {
+    delete userData[CONTENT_PIVOT_LOCAL_KEY]
+    return new THREE.Vector3()
+  }
   if (!refresh) {
     const cached = userData[CONTENT_PIVOT_LOCAL_KEY] as THREE.Vector3 | undefined
     if (cached && (cached as unknown as { isVector3?: boolean }).isVector3) {
@@ -13674,7 +13680,7 @@ function resolveContentPivotLocal(object: THREE.Object3D, refresh = false): THRE
     }
   }
   object.updateMatrixWorld(true)
-  const bounds = new THREE.Box3().setFromObject(object)
+  const bounds = setTransformPivotBoundsFromObject(object, new THREE.Box3())
   if (bounds.isEmpty()) {
     delete userData[CONTENT_PIVOT_LOCAL_KEY]
     return null
@@ -28706,7 +28712,7 @@ function computeSelectionGroupPivotWorld(
     let initialized = false
     objects.forEach((object) => {
       object.updateMatrixWorld(true)
-      selectionGroupBoundsHelper.setFromObject(object)
+      setTransformPivotBoundsFromObject(object, selectionGroupBoundsHelper)
       if (selectionGroupBoundsHelper.isEmpty()) {
         return
       }

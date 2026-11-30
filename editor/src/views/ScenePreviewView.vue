@@ -381,6 +381,7 @@ import {
 } from '@schema/components'
 import { characterControllerComponentDefinition } from '@schema/components/definitions/characterControllerComponent'
 import { CharacterControllerAnimationRuntimeManager } from '@schema/characterControllerAnimationRuntime'
+import { CharacterPoseLockRuntime } from '@schema/behaviors/characterPoseLockRuntime'
 import { resolveKeyboardCharacterGait } from '@schema/characterControlRuntime'
 import {
 	collectCachedExternalAnimationClips,
@@ -2336,6 +2337,7 @@ const activeBehaviorSounds = new Map<string, BehaviorSoundInstance>()
 const behaviorSoundDistanceScratch = new THREE.Vector3()
 const nodeAnimationRuntime = new SceneAnimationRuntimeManager()
 const characterControllerAnimationRuntime = new CharacterControllerAnimationRuntimeManager()
+const characterPoseLockRuntime = new CharacterPoseLockRuntime()
 const characterAutoTourRuntime = new CharacterAutoTourRuntimeManager()
 const behaviorProximityCandidates = new Map<string, BehaviorProximityCandidate>()
 const behaviorProximityState = new Map<string, BehaviorProximityState>()
@@ -8407,6 +8409,7 @@ function resetAnimationControllers(): void {
 			activeBehaviorAnimations.delete(token)
 		}
 	})
+	characterPoseLockRuntime.clear()
 	characterControllerAnimationRuntime.clear()
 	characterAutoTourRuntime.clear()
 	activeCharacterAutoTourNodeIds.clear()
@@ -9447,6 +9450,7 @@ function updateCharacterControllerAnimations(delta: number): void {
 	if (delta < 0) {
 		return
 	}
+	characterPoseLockRuntime.update()
 	characterControllerAnimationRuntime.update({
 		nodeAnimationRuntime,
 		iterNodes: () => previewNodeMap.entries(),
@@ -9454,6 +9458,9 @@ function updateCharacterControllerAnimations(delta: number): void {
 		resolveInput: (nodeId) => resolveScenePreviewCharacterAnimationInput(nodeId),
 		resolveGroundContacts: (nodeId) => physicsBridgeContactsByNodeId.get(nodeId) ?? null,
 		resolveCharacterMotorState: resolveScenePreviewPhysicsBridgeCharacterMotorState,
+		interruptBehaviorAnimations: (_nodeId, tokens) => {
+			tokens.forEach(stopBehaviorAnimation)
+		},
 	}, getCharacterAnimationNowMs())
 }
 
@@ -9809,6 +9816,45 @@ function resolveMoveToSubjectObject(subjectNodeId: string): THREE.Object3D | nul
 	return binding?.object ?? nodeObjectMap.get(subjectNodeId) ?? null
 }
 
+function acquireCharacterBehaviorPoseLock(
+	animationNodeId: string,
+	token: string,
+	anchorNodeId: string | null,
+	poseOffset: { x: number; y: number; z: number },
+): boolean {
+	const ownerNodeId = characterControllerAnimationRuntime
+		.getControllerNodeIdsForAnimationNode(animationNodeId)[0] ?? null
+	if (!ownerNodeId) {
+		return false
+	}
+	const object = resolveMoveToSubjectObject(ownerNodeId)
+	if (!object) {
+		return false
+	}
+	const anchorObject = anchorNodeId ? nodeObjectMap.get(anchorNodeId) ?? null : null
+	if (anchorNodeId && !anchorObject) {
+		return false
+	}
+	object.updateWorldMatrix(true, false)
+	const fallbackPosition = object.getWorldPosition(new THREE.Vector3())
+	const fallbackQuaternion = object.getWorldQuaternion(new THREE.Quaternion()).normalize()
+	return characterPoseLockRuntime.acquire({
+		token,
+		nodeId: ownerNodeId,
+		anchorObject,
+		fallbackPosition,
+		fallbackQuaternion,
+		poseOffset,
+		applyWorldPose: (position, quaternion) => {
+			applyMoveToSubjectWorldPose(ownerNodeId, position, quaternion, { log: false })
+		},
+	})
+}
+
+function releaseCharacterBehaviorPoseLock(token: string): void {
+	characterPoseLockRuntime.release(token)
+}
+
 function resolveMoveToSubjectForwardAxis(subjectNodeId: string, bindingKind: string | null): THREE.Vector3 {
 	if (bindingKind === 'vehicle') {
 		const vehicle = resolveVehicleComponent(resolveNodeById(subjectNodeId))
@@ -9919,6 +9965,25 @@ function applyMoveToSubjectTargetPose(
 	applyMoveToSubjectWorldPose(subjectNodeId, targetPose.position, characterTargetQuaternion)
 }
 
+function resetMoveToCharacterMotionTelemetry(
+	subjectNodeId: string,
+	object: THREE.Object3D,
+): void {
+	const bindingNodeId = resolveCharacterControllerBindingNodeId(subjectNodeId)
+	controlledNodeMotionRuntime.clear(subjectNodeId)
+	if (bindingNodeId && bindingNodeId !== subjectNodeId) {
+		controlledNodeMotionRuntime.clear(bindingNodeId)
+	}
+	// Start a fresh telemetry window at the teleport destination so the follow
+	// camera cannot anchor to the character's pre-teleport position or velocity.
+	sampleControlledCharacterMotionFromObject(
+		bindingNodeId ?? subjectNodeId,
+		object,
+		0,
+		getVehicleSpeedDisplayNowMs(),
+	)
+}
+
 /**
  * Places a subject at an exact world pose without re-aligning the local forward
  * axis. Used by paths that must restore a previously captured pose verbatim.
@@ -9927,10 +9992,12 @@ function applyMoveToSubjectWorldPose(
 	subjectNodeId: string,
 	worldPosition: THREE.Vector3,
 	worldQuaternion: THREE.Quaternion,
+	options: { log?: boolean } = {},
 ): void {
 	const binding = resolveMoveToSubjectBinding(subjectNodeId)
 	const bindingKind = binding?.bindingKind ?? 'none'
-	logWatchRestore(`worldPose.apply.begin nodeId=${subjectNodeId} bindingKind=${bindingKind} hasBody=${Boolean(binding?.body)} hasBindingObject=${Boolean(binding?.object)} pos=${formatWatchRestoreVec3(worldPosition)} quat=${formatWatchRestoreQuat(worldQuaternion)}`)
+	const log = options.log === false ? () => {} : logWatchRestore
+	log(`worldPose.apply.begin nodeId=${subjectNodeId} bindingKind=${bindingKind} hasBody=${Boolean(binding?.body)} hasBindingObject=${Boolean(binding?.object)} pos=${formatWatchRestoreVec3(worldPosition)} quat=${formatWatchRestoreQuat(worldQuaternion)}`)
 	if (binding?.body) {
 		applyMoveToPhysicsBodyWorldPose({
 			body: binding.body,
@@ -9948,12 +10015,12 @@ function applyMoveToSubjectWorldPose(
 		if (bindingKind === 'character') {
 			syncMoveToCharacterControllerYaw(subjectNodeId, worldQuaternion)
 		}
-		logWatchRestore(`worldPose.apply.done path=body nodeId=${subjectNodeId}`)
+		log(`worldPose.apply.done path=body nodeId=${subjectNodeId}`)
 		return
 	}
 	const object = resolveMoveToSubjectObject(subjectNodeId)
 	if (!object) {
-		logWatchRestore(`worldPose.apply.fail reason=no-subject-object nodeId=${subjectNodeId}`)
+		log(`worldPose.apply.fail reason=no-subject-object nodeId=${subjectNodeId}`)
 		return
 	}
 	applyMoveToObjectWorldPose(object, worldPosition, worldQuaternion)
@@ -9969,7 +10036,7 @@ function applyMoveToSubjectWorldPose(
 	if (bindingKind === 'character') {
 		syncMoveToCharacterControllerYaw(subjectNodeId, worldQuaternion)
 	}
-	logWatchRestore(`worldPose.apply.done path=object nodeId=${subjectNodeId}`)
+	log(`worldPose.apply.done path=object nodeId=${subjectNodeId}`)
 }
 
 function applyMoveToCameraTargetPose(targetPose: ReturnType<typeof buildMoveToTargetPose>): void {
@@ -10278,6 +10345,12 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
 	}
 	if (!event.kinetics) {
 		applyMoveToSubjectTargetPose(resolvedSubjectNodeId, targetPose)
+		if (subjectType === 'character') {
+			const subjectObject = resolveMoveToSubjectObject(resolvedSubjectNodeId)
+			if (subjectObject) {
+				resetMoveToCharacterMotionTelemetry(resolvedSubjectNodeId, subjectObject)
+			}
+		}
 		// A non-kinetic move teleports the controlled subject. Synchronize the
 		// active follow camera state immediately to avoid interpolating from the
 		// subject's previous position on the next frame.
@@ -10309,6 +10382,8 @@ function handlePlayAnimationEvent(event: Extract<BehaviorRuntimeEvent, { type: '
 		isCharacterControllerAnimationNode,
 		acquireCharacterControllerBehaviorOverride,
 		releaseCharacterControllerBehaviorOverride,
+		acquireCharacterPoseLock: acquireCharacterBehaviorPoseLock,
+		releaseCharacterPoseLock: releaseCharacterBehaviorPoseLock,
 		restartDefaultAnimation,
 		resolveBehaviorToken,
 		activeBehaviorAnimations,
@@ -10322,6 +10397,9 @@ function handlePlayAnimationEvent(event: Extract<BehaviorRuntimeEvent, { type: '
 		}),
 		warnFailedToStart: () => console.warn('[ScenePreview] Play animation skipped: unable to start animation.'),
 		warnFailedToStop: (error) => console.warn('[ScenePreview] Failed to stop animation action', error),
+		warnFailedToLockPose: () => console.warn('[ScenePreview] Play animation skipped: unable to lock character pose.'),
+		scheduleAnimationRetry: (callback, delayMs) => setTimeout(callback, delayMs),
+		cancelAnimationRetry: (handle) => clearTimeout(handle),
 	})
 }
 
@@ -18170,6 +18248,7 @@ onBeforeUnmount(() => {
 		}
 	})
 	activeBehaviorAnimations.clear()
+	characterPoseLockRuntime.clear()
 	characterControllerAnimationRuntime.clear()
 	characterAutoTourRuntime.clear()
 	activeCharacterAutoTourNodeIds.clear()

@@ -1003,6 +1003,7 @@ import {
   type SkinComponentProps,
 } from '@harmony/schema/components/definitions/skinComponent';
 import { CharacterControllerAnimationRuntimeManager } from '@harmony/schema/characterControllerAnimationRuntime';
+import { CharacterPoseLockRuntime } from '@harmony/schema/behaviors/characterPoseLockRuntime';
 import { resolveKeyboardCharacterGait } from '@harmony/schema/characterControlRuntime';
 import {
   collectCachedExternalAnimationClips,
@@ -3384,6 +3385,7 @@ const remoteMultiuserPeerRoot = new THREE.Group();
 remoteMultiuserPeerRoot.name = 'RemoteMultiuserPeers';
 const networkSyncNodeEntries = new Map<string, NetworkSyncNodeRuntimeEntry>();
 const characterControllerAnimationRuntime = new CharacterControllerAnimationRuntimeManager();
+const characterPoseLockRuntime = new CharacterPoseLockRuntime();
 const characterAutoTourRuntime = new CharacterAutoTourRuntimeManager();
 const controlledNodeMotionRuntime = createControlledNodeMotionRuntime();
 const physicsBridgeContactsByNodeId = new Map<string, PhysicsContactEvent[]>();
@@ -9193,6 +9195,7 @@ function updateCharacterControllerAnimations(deltaSeconds: number): void {
   if (deltaSeconds < 0) {
     return;
   }
+  characterPoseLockRuntime.update();
   characterControllerAnimationRuntime.update({
     nodeAnimationRuntime,
     iterNodes: () => previewNodeMap.entries(),
@@ -9200,6 +9203,9 @@ function updateCharacterControllerAnimations(deltaSeconds: number): void {
     resolveInput: (nodeId) => resolveSceneryCharacterAnimationInput(nodeId),
     resolveGroundContacts: (nodeId) => physicsBridgeContactsByNodeId.get(nodeId) ?? null,
     resolveCharacterMotorState: resolveSceneryPhysicsBridgeCharacterMotorState,
+    interruptBehaviorAnimations: (_nodeId, tokens) => {
+      tokens.forEach(stopBehaviorAnimation);
+    },
   }, getCharacterAnimationNowMs());
 }
 
@@ -18958,6 +18964,7 @@ function resetAnimationControllers(): void {
     }
   });
   activeBehaviorAnimations.clear();
+  characterPoseLockRuntime.clear();
   characterControllerAnimationRuntime.clear();
   characterAutoTourRuntime.clear();
   activeCharacterAutoTourNodeIds.clear();
@@ -19360,6 +19367,45 @@ function resolveMoveToSubjectObject(subjectNodeId: string): THREE.Object3D | nul
   return binding?.object ?? nodeObjectMap.get(subjectNodeId) ?? null;
 }
 
+function acquireCharacterBehaviorPoseLock(
+  animationNodeId: string,
+  token: string,
+  anchorNodeId: string | null,
+  poseOffset: { x: number; y: number; z: number },
+): boolean {
+  const ownerNodeId = characterControllerAnimationRuntime
+    .getControllerNodeIdsForAnimationNode(animationNodeId)[0] ?? null;
+  if (!ownerNodeId) {
+    return false;
+  }
+  const object = resolveMoveToSubjectObject(ownerNodeId);
+  if (!object) {
+    return false;
+  }
+  const anchorObject = anchorNodeId ? nodeObjectMap.get(anchorNodeId) ?? null : null;
+  if (anchorNodeId && !anchorObject) {
+    return false;
+  }
+  object.updateWorldMatrix(true, false);
+  const fallbackPosition = object.getWorldPosition(new THREE.Vector3());
+  const fallbackQuaternion = object.getWorldQuaternion(new THREE.Quaternion()).normalize();
+  return characterPoseLockRuntime.acquire({
+    token,
+    nodeId: ownerNodeId,
+    anchorObject,
+    fallbackPosition,
+    fallbackQuaternion,
+    poseOffset,
+    applyWorldPose: (position, quaternion) => {
+      applyMoveToSubjectWorldPose(ownerNodeId, position, quaternion);
+    },
+  });
+}
+
+function releaseCharacterBehaviorPoseLock(token: string): void {
+  characterPoseLockRuntime.release(token);
+}
+
 function resolveMoveToSubjectForwardAxis(subjectNodeId: string, bindingKind: string | null): THREE.Vector3 {
   if (bindingKind === 'vehicle') {
     const vehicle = resolveVehicleComponent(resolveNodeById(subjectNodeId));
@@ -19491,6 +19537,25 @@ function applyMoveToSubjectTargetPose(
     subjectForwardAxis,
   );
   applyMoveToSubjectWorldPose(subjectNodeId, targetPose.position, characterTargetQuaternion);
+}
+
+function resetMoveToCharacterMotionTelemetry(
+  subjectNodeId: string,
+  object: THREE.Object3D,
+): void {
+  const bindingNodeId = resolveCharacterControllerBindingNodeId(subjectNodeId);
+  controlledNodeMotionRuntime.clear(subjectNodeId);
+  if (bindingNodeId && bindingNodeId !== subjectNodeId) {
+    controlledNodeMotionRuntime.clear(bindingNodeId);
+  }
+  // Start a fresh telemetry window at the teleport destination so the follow
+  // camera cannot anchor to the character's pre-teleport position or velocity.
+  sampleControlledCharacterMotionFromObject(
+    bindingNodeId ?? subjectNodeId,
+    object,
+    0,
+    getVehicleSpeedDisplayNowMs(),
+  );
 }
 
 /**
@@ -19783,6 +19848,12 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
   }
   if (!event.kinetics) {
     applyMoveToSubjectTargetPose(resolvedSubjectNodeId, targetPose);
+    if (subjectType === 'character') {
+      const subjectObject = resolveMoveToSubjectObject(resolvedSubjectNodeId);
+      if (subjectObject) {
+        resetMoveToCharacterMotionTelemetry(resolvedSubjectNodeId, subjectObject);
+      }
+    }
     // A non-kinetic move teleports the controlled subject. Synchronize the
     // active follow camera state as part of the same operation so the next
     // frame does not interpolate from the subject's old position.
@@ -19813,6 +19884,8 @@ function handlePlayAnimationEvent(event: Extract<BehaviorRuntimeEvent, { type: '
     isCharacterControllerAnimationNode,
     acquireCharacterControllerBehaviorOverride,
     releaseCharacterControllerBehaviorOverride,
+    acquireCharacterPoseLock: acquireCharacterBehaviorPoseLock,
+    releaseCharacterPoseLock: releaseCharacterBehaviorPoseLock,
     restartDefaultAnimation,
     resolveBehaviorToken,
     activeBehaviorAnimations,
@@ -19821,6 +19894,9 @@ function handlePlayAnimationEvent(event: Extract<BehaviorRuntimeEvent, { type: '
     warnClipNotFound: (nodeId, clipName) => console.warn('Play animation skipped: clip not found', { targetNodeId: nodeId, requestedName: clipName }),
     warnFailedToStart: () => console.warn('Play animation skipped: unable to start animation.'),
     warnFailedToStop: (error) => console.warn('Failed to stop animation', error),
+    warnFailedToLockPose: () => console.warn('Play animation skipped: unable to lock character pose.'),
+    scheduleAnimationRetry: (callback, delayMs) => setTimeout(callback, delayMs),
+    cancelAnimationRetry: (handle) => clearTimeout(handle),
   });
 }
 
@@ -25786,6 +25862,7 @@ function teardownRenderer() {
   multiuserNodeIds.clear();
   multiuserNodeObjects.clear();
   networkSyncNodeEntries.clear();
+  characterPoseLockRuntime.clear();
   characterControllerAnimationRuntime.clear();
   characterAutoTourRuntime.clear();
   activeCharacterAutoTourNodeIds.clear();
@@ -27052,6 +27129,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
   multiuserNodeIds.clear();
   multiuserNodeObjects.clear();
   networkSyncNodeEntries.clear();
+  characterPoseLockRuntime.clear();
   characterControllerAnimationRuntime.clear();
   characterAutoTourRuntime.clear();
   activeCharacterAutoTourNodeIds.clear();

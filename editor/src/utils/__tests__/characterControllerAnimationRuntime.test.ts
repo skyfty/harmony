@@ -17,6 +17,10 @@ import {
   type CharacterControllerMotorGroundState,
 } from '@schema/characterControllerAnimationRuntime'
 import { SceneAnimationRuntimeManager } from '@schema/sceneAnimationRuntime'
+import {
+  handleBehaviorPlayAnimationEvent,
+  handleBehaviorStopAnimationEvent,
+} from '@schema/behaviors/eventHelpers'
 
 function createNode(
   id: string,
@@ -48,6 +52,9 @@ function createAnimationRuntime(): SceneAnimationRuntimeManager {
       ]),
       new THREE.AnimationClip('Run', 2, [
         new THREE.NumberKeyframeTrack('bone.position[z]', [0, 2], [0, 2]),
+      ]),
+      new THREE.AnimationClip('Sit', 0, [
+        new THREE.NumberKeyframeTrack('bone.position[x]', [0], [1]),
       ]),
     ],
   })
@@ -262,5 +269,378 @@ describe('CharacterControllerAnimationRuntimeManager', () => {
     runtime.update(host, 1300)
     const minimumWarpedRun = nodeAnimationRuntime.get('animation')
     expect(minimumWarpedRun?.activeAction?.timeScale).toBeCloseTo(1.3, 2)
+  })
+
+  it('maps an animation child back to its controller and holds a static behavior pose', () => {
+    const nodeAnimationRuntime = createAnimationRuntime()
+    const controllerNode = createNode('controller', {
+      [CHARACTER_CONTROLLER_COMPONENT_TYPE]: {
+        id: 'controller-component',
+        type: CHARACTER_CONTROLLER_COMPONENT_TYPE,
+        enabled: true,
+        props: clampCharacterControllerComponentProps({
+          targetNodeId: 'animation',
+          animationBindings: [
+            { slot: 'idle', clipName: 'Idol' },
+            { slot: 'walk', clipName: 'Walk' },
+          ],
+        }),
+      },
+    })
+    const animationNode = createNode('animation', {
+      [ANIMATION_COMPONENT_TYPE]: {
+        id: 'animation-component',
+        type: ANIMATION_COMPONENT_TYPE,
+        enabled: true,
+        props: clampAnimationComponentProps({ defaultClipName: 'Idol' }),
+      },
+    })
+    const nodes = new Map([
+      [controllerNode.id, controllerNode],
+      [animationNode.id, animationNode],
+    ])
+    const motorState = createCharacterMotorState(true)
+    const characterRuntime = new CharacterControllerAnimationRuntimeManager()
+    const host = {
+      nodeAnimationRuntime,
+      iterNodes: () => nodes.entries(),
+      resolveNode: (nodeId: string) => nodes.get(nodeId) ?? null,
+      resolveInput: () => ({
+        moveX: 0,
+        moveZ: 0,
+        turn: 0,
+        jump: false,
+        crouch: false,
+        interact: false,
+      }),
+      resolveGroundContacts: () => [],
+      resolveCharacterMotorState: () => motorState,
+    }
+    const activeBehaviorAnimations = new Map<string, () => void>()
+    const acquiredPoseLocks: string[] = []
+    const releasedPoseLocks: string[] = []
+    const stopBehaviorAnimation = (token: string) => {
+      activeBehaviorAnimations.get(token)?.()
+      activeBehaviorAnimations.delete(token)
+    }
+
+    characterRuntime.refresh(host)
+    characterRuntime.update(host, 1000)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Idol')
+
+    handleBehaviorPlayAnimationEvent({
+      type: 'play-animation',
+      nodeId: 'seat',
+      action: 'perform',
+      sequenceId: 'seat-sequence',
+      behaviorSequenceId: 'seat-behavior',
+      behaviorId: 'seat-play-animation',
+      targetNodeId: 'animation',
+      clipName: 'Sit',
+      loop: false,
+      waitForCompletion: false,
+      holdCharacterPose: true,
+      poseAnchorNodeId: 'seat',
+      poseOffset: { x: 0, y: -0.137, z: 0 },
+    }, {
+      getController: (nodeId) => nodeAnimationRuntime.get(nodeId),
+      resolveClip: (nodeId, clipName) => nodeAnimationRuntime.resolveClip(nodeId, clipName),
+      playNodeAnimation: (nodeId, clipName, options) => nodeAnimationRuntime.playNodeAnimation(nodeId, clipName, options),
+      stopBehaviorAnimation,
+      isCharacterControllerAnimationNode: (nodeId) => characterRuntime.has(nodeId),
+      acquireCharacterControllerBehaviorOverride: (nodeId, token) => characterRuntime.acquireBehaviorOverride(nodeId, token),
+      releaseCharacterControllerBehaviorOverride: (token) => characterRuntime.releaseBehaviorOverride(token),
+      acquireCharacterPoseLock: (_nodeId, token) => {
+        acquiredPoseLocks.push(token)
+        return true
+      },
+      releaseCharacterPoseLock: (token) => releasedPoseLocks.push(token),
+      restartDefaultAnimation: (nodeId) => nodeAnimationRuntime.restoreDefaultNodeAnimation(nodeId),
+      resolveBehaviorToken: () => {},
+      activeBehaviorAnimations,
+      warnNoTarget: () => {},
+      warnTargetUnavailable: () => {},
+      warnClipNotFound: () => {},
+      warnFailedToStart: () => {},
+      warnFailedToStop: () => {},
+    })
+
+    expect(characterRuntime.has('animation')).toBe(true)
+    expect(characterRuntime.getBehaviorOverrideTokens('animation')).toEqual(['behavior-animation:animation'])
+    expect(acquiredPoseLocks).toEqual(['behavior-animation:animation'])
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Sit')
+
+    characterRuntime.update(host, 1100)
+    nodeAnimationRuntime.update(0.016)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Sit')
+
+    handleBehaviorStopAnimationEvent({
+      type: 'stop-animation',
+      nodeId: 'seat',
+      action: 'perform',
+      sequenceId: 'seat-stop-sequence',
+      behaviorSequenceId: 'seat-stop-behavior',
+      behaviorId: 'seat-stop-animation',
+      targetNodeId: 'animation',
+    }, {
+      isCharacterControllerAnimationNode: (nodeId) => characterRuntime.has(nodeId),
+      getBehaviorOverrideTokens: (nodeId) => characterRuntime.getBehaviorOverrideTokens(nodeId),
+      stopBehaviorAnimation,
+      scheduleCharacterControllerAnimationResync: (nodeId) => characterRuntime.scheduleResync(nodeId),
+      stopNodeAnimation: (nodeId, options) => nodeAnimationRuntime.stopNodeAnimation(nodeId, options),
+    })
+
+    expect(characterRuntime.getBehaviorOverrideTokens('animation')).toEqual([])
+    expect(releasedPoseLocks).toEqual(['behavior-animation:animation'])
+    characterRuntime.update(host, 1200)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Idol')
+  })
+
+  it('resumes walk and run when local movement interrupts a behavior pose', () => {
+    const nodeAnimationRuntime = createAnimationRuntime()
+    const controllerNode = createNode('controller', {
+      [CHARACTER_CONTROLLER_COMPONENT_TYPE]: {
+        id: 'controller-component',
+        type: CHARACTER_CONTROLLER_COMPONENT_TYPE,
+        enabled: true,
+        props: clampCharacterControllerComponentProps({
+          targetNodeId: 'animation',
+          animationBindings: [
+            { slot: 'idle', clipName: 'Idol' },
+            { slot: 'walk', clipName: 'Walk' },
+            { slot: 'run', clipName: 'Run' },
+          ],
+        }),
+      },
+    })
+    const animationNode = createNode('animation', {
+      [ANIMATION_COMPONENT_TYPE]: {
+        id: 'animation-component',
+        type: ANIMATION_COMPONENT_TYPE,
+        enabled: true,
+        props: clampAnimationComponentProps({ defaultClipName: 'Idol' }),
+      },
+    })
+    const nodes = new Map([
+      [controllerNode.id, controllerNode],
+      [animationNode.id, animationNode],
+    ])
+    const motorState = createCharacterMotorState(true)
+    const characterRuntime = new CharacterControllerAnimationRuntimeManager()
+    const activeBehaviorAnimations = new Map<string, () => void>()
+    let input: CharacterControllerAnimationInputState = {
+      moveX: 0,
+      moveZ: 0,
+      turn: 0,
+      jump: false,
+      crouch: false,
+      interact: false,
+      gait: 'analog',
+      locallyControlled: true,
+    }
+    const stopBehaviorAnimation = (token: string) => {
+      activeBehaviorAnimations.get(token)?.()
+      activeBehaviorAnimations.delete(token)
+    }
+    const host = {
+      nodeAnimationRuntime,
+      iterNodes: () => nodes.entries(),
+      resolveNode: (nodeId: string) => nodes.get(nodeId) ?? null,
+      resolveInput: () => input,
+      resolveGroundContacts: () => [],
+      resolveCharacterMotorState: () => motorState,
+      interruptBehaviorAnimations: (_nodeId: string, tokens: readonly string[]) => {
+        tokens.forEach(stopBehaviorAnimation)
+      },
+    }
+
+    characterRuntime.refresh(host)
+    characterRuntime.update(host, 1000)
+    nodeAnimationRuntime.playNodeAnimation('animation', 'Sit', { loop: false })
+    characterRuntime.acquireBehaviorOverride('animation', 'held-sit')
+    activeBehaviorAnimations.set('held-sit', () => {
+      nodeAnimationRuntime.stopNodeAnimation('animation', { restoreDefault: false })
+      characterRuntime.releaseBehaviorOverride('held-sit')
+    })
+
+    characterRuntime.update(host, 1100)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Sit')
+
+    input = { ...input, moveZ: 1, gait: 'walk' }
+    characterRuntime.update(host, 1200)
+    expect(characterRuntime.getBehaviorOverrideTokens('animation')).toEqual([])
+    expect(activeBehaviorAnimations.size).toBe(0)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Walk')
+
+    input = { ...input, gait: 'run' }
+    characterRuntime.update(host, 1300)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Run')
+  })
+
+  it('releases a waited one-shot at completion and resumes controller idle', () => {
+    const nodeAnimationRuntime = createAnimationRuntime()
+    const controllerNode = createNode('controller', {
+      [CHARACTER_CONTROLLER_COMPONENT_TYPE]: {
+        id: 'controller-component',
+        type: CHARACTER_CONTROLLER_COMPONENT_TYPE,
+        enabled: true,
+        props: clampCharacterControllerComponentProps({
+          targetNodeId: 'animation',
+          animationBindings: [{ slot: 'idle', clipName: 'Idol' }],
+        }),
+      },
+    })
+    const animationNode = createNode('animation', {
+      [ANIMATION_COMPONENT_TYPE]: {
+        id: 'animation-component',
+        type: ANIMATION_COMPONENT_TYPE,
+        enabled: true,
+        props: clampAnimationComponentProps({ defaultClipName: 'Idol' }),
+      },
+    })
+    const nodes = new Map([
+      [controllerNode.id, controllerNode],
+      [animationNode.id, animationNode],
+    ])
+    const motorState = createCharacterMotorState(true)
+    const characterRuntime = new CharacterControllerAnimationRuntimeManager()
+    const host = {
+      nodeAnimationRuntime,
+      iterNodes: () => nodes.entries(),
+      resolveNode: (nodeId: string) => nodes.get(nodeId) ?? null,
+      resolveInput: () => ({
+        moveX: 0,
+        moveZ: 0,
+        turn: 0,
+        jump: false,
+        crouch: false,
+        interact: false,
+      }),
+      resolveGroundContacts: () => [],
+      resolveCharacterMotorState: () => motorState,
+    }
+    const activeBehaviorAnimations = new Map<string, () => void>()
+    const resolvedTokens: string[] = []
+
+    characterRuntime.refresh(host)
+    characterRuntime.update(host, 1000)
+    handleBehaviorPlayAnimationEvent({
+      type: 'play-animation',
+      nodeId: 'seat',
+      action: 'perform',
+      sequenceId: 'wait-sequence',
+      behaviorSequenceId: 'wait-behavior',
+      behaviorId: 'wait-play-animation',
+      targetNodeId: 'animation',
+      clipName: 'Walk',
+      loop: false,
+      waitForCompletion: true,
+      token: 'wait-token',
+    }, {
+      getController: (nodeId) => nodeAnimationRuntime.get(nodeId),
+      resolveClip: (nodeId, clipName) => nodeAnimationRuntime.resolveClip(nodeId, clipName),
+      playNodeAnimation: (nodeId, clipName, options) => nodeAnimationRuntime.playNodeAnimation(nodeId, clipName, options),
+      stopBehaviorAnimation: (token) => activeBehaviorAnimations.get(token)?.(),
+      isCharacterControllerAnimationNode: (nodeId) => characterRuntime.has(nodeId),
+      acquireCharacterControllerBehaviorOverride: (nodeId, token) => characterRuntime.acquireBehaviorOverride(nodeId, token),
+      releaseCharacterControllerBehaviorOverride: (token) => characterRuntime.releaseBehaviorOverride(token),
+      restartDefaultAnimation: (nodeId) => nodeAnimationRuntime.restoreDefaultNodeAnimation(nodeId),
+      resolveBehaviorToken: (token) => resolvedTokens.push(token),
+      activeBehaviorAnimations,
+      warnNoTarget: () => {},
+      warnTargetUnavailable: () => {},
+      warnClipNotFound: () => {},
+      warnFailedToStart: () => {},
+      warnFailedToStop: () => {},
+    })
+
+    characterRuntime.update(host, 1100)
+    nodeAnimationRuntime.update(0.2)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Walk')
+    expect(characterRuntime.getBehaviorOverrideTokens('animation')).toHaveLength(1)
+
+    nodeAnimationRuntime.update(0.9)
+    expect(resolvedTokens).toEqual(['wait-token'])
+    expect(characterRuntime.getBehaviorOverrideTokens('animation')).toEqual([])
+    characterRuntime.update(host, 1200)
+    expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Idol')
+  })
+
+  it('retries a pending behavior animation after the model binding becomes ready', () => {
+    const root = new THREE.Group()
+    const bone = new THREE.Object3D()
+    bone.name = 'bone'
+    root.add(bone)
+    const mixer = new THREE.AnimationMixer(root)
+    const clip = new THREE.AnimationClip('Sit', 0, [
+      new THREE.NumberKeyframeTrack('bone.position[x]', [0], [1]),
+    ])
+    const action = mixer.clipAction(clip)
+    const activeBehaviorAnimations = new Map<string, () => void>()
+    const acquiredTokens: string[] = []
+    const releasedTokens: string[] = []
+    let retryCallback: (() => void) | null = null
+    let playAttempts = 0
+
+    handleBehaviorPlayAnimationEvent({
+      type: 'play-animation',
+      nodeId: 'seat',
+      action: 'perform',
+      sequenceId: 'pending-sequence',
+      behaviorSequenceId: 'pending-behavior',
+      behaviorId: 'pending-play-animation',
+      targetNodeId: 'animation',
+      clipName: 'Sit',
+      loop: false,
+      waitForCompletion: false,
+    }, {
+      getController: () => ({ mixer }),
+      resolveClip: () => clip,
+      playNodeAnimation: () => {
+        playAttempts += 1
+        if (playAttempts === 1) {
+          return null
+        }
+        action.play()
+        return action
+      },
+      stopBehaviorAnimation: (token) => {
+        activeBehaviorAnimations.get(token)?.()
+        activeBehaviorAnimations.delete(token)
+      },
+      isCharacterControllerAnimationNode: () => true,
+      acquireCharacterControllerBehaviorOverride: (_nodeId, token) => {
+        if (token) {
+          acquiredTokens.push(token)
+        }
+      },
+      releaseCharacterControllerBehaviorOverride: (token) => releasedTokens.push(token),
+      restartDefaultAnimation: () => {},
+      resolveBehaviorToken: () => {},
+      activeBehaviorAnimations,
+      warnNoTarget: () => {},
+      warnTargetUnavailable: () => {},
+      warnClipNotFound: () => {},
+      warnFailedToStart: () => {},
+      warnFailedToStop: () => {},
+      scheduleAnimationRetry: (callback) => {
+        retryCallback = callback
+        return 1
+      },
+      cancelAnimationRetry: () => {},
+    })
+
+    expect(playAttempts).toBe(1)
+    expect(acquiredTokens).toEqual(['behavior-animation:animation'])
+    expect(activeBehaviorAnimations.has('behavior-animation:animation')).toBe(true)
+    expect(retryCallback).not.toBeNull()
+
+    const invokeRetry = retryCallback as unknown as () => void
+    invokeRetry()
+
+    expect(playAttempts).toBe(2)
+    expect(action.isRunning()).toBe(true)
+    activeBehaviorAnimations.get('behavior-animation:animation')?.()
+    expect(releasedTokens).toEqual(['behavior-animation:animation'])
   })
 })

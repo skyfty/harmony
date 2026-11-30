@@ -358,6 +358,14 @@ export class SceneAnimationRuntimeManager {
     if (!clip) {
       return null
     }
+    if (!isAnimationClipPlayable(controller.mixer, clip)) {
+      const key = `${sanitizeAnimationClipName(clip.name) ?? clip.uuid}`
+      if (!controller.skippedClipLogKeys.has(key)) {
+        controller.skippedClipLogKeys.add(key)
+        console.warn(formatAnimationSkipMessage(nodeId, sanitizeAnimationClipName(clip.name)))
+      }
+      return null
+    }
     const previousAction = controller.activeAction
     const previousClip = previousAction?.getClip() ?? null
     const previousNormalizedTime = previousAction && previousClip && previousClip.duration > 1e-6

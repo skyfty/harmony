@@ -66,6 +66,7 @@ export type CharacterControllerAnimationRuntimeHost = {
 	resolveInput: (nodeId: string) => CharacterControllerAnimationInputState
 	resolveGroundContacts: (nodeId: string) => readonly PhysicsContactEvent[] | null | undefined
 	resolveCharacterMotorState?: (nodeId: string) => CharacterControllerMotorGroundState | null | undefined
+	interruptBehaviorAnimations?: (nodeId: string, tokens: readonly string[]) => void
 	log?: (message: string) => void
 }
 
@@ -156,10 +157,20 @@ export function resolveCharacterControllerAnimationBindings(
 
 export class CharacterControllerAnimationRuntimeManager {
 	private readonly entries = new Map<string, CharacterControllerAnimationRuntimeEntry>()
-	private readonly overrideNodeIdByToken = new Map<string, string>()
+	private readonly overrideNodeIdsByToken = new Map<string, Set<string>>()
+
+	private resolveBehaviorOverrideNodeIds(nodeId: string): string[] {
+		return Array.from(this.entries.values())
+			.filter((entry) => entry.nodeId === nodeId || entry.animationNodeId === nodeId)
+			.map((entry) => entry.nodeId)
+	}
 
 	has(nodeId: string): boolean {
-		return this.entries.has(nodeId)
+		return this.resolveBehaviorOverrideNodeIds(nodeId).length > 0
+	}
+
+	getControllerNodeIdsForAnimationNode(nodeId: string): string[] {
+		return this.resolveBehaviorOverrideNodeIds(nodeId)
 	}
 
 	/** Number of character nodes with a registered controller-animation entry. */
@@ -168,54 +179,60 @@ export class CharacterControllerAnimationRuntimeManager {
 	}
 
 	getBehaviorOverrideTokens(nodeId: string): string[] {
-		const entry = this.entries.get(nodeId)
-		return entry ? Array.from(entry.behaviorOverrideTokens) : []
+		const tokens = new Set<string>()
+		this.resolveBehaviorOverrideNodeIds(nodeId).forEach((ownerNodeId) => {
+			this.entries.get(ownerNodeId)?.behaviorOverrideTokens.forEach((token) => tokens.add(token))
+		})
+		return Array.from(tokens)
 	}
 
 	clear(): void {
 		this.entries.clear()
-		this.overrideNodeIdByToken.clear()
+		this.overrideNodeIdsByToken.clear()
 	}
 
 	acquireBehaviorOverride(nodeId: string, token: string | null | undefined): void {
 		if (!token) {
 			return
 		}
-		const entry = this.entries.get(nodeId)
-		if (!entry) {
+		const ownerNodeIds = this.resolveBehaviorOverrideNodeIds(nodeId)
+		this.releaseBehaviorOverride(token)
+		if (!ownerNodeIds.length) {
 			return
 		}
-		this.releaseBehaviorOverride(token)
-		entry.behaviorOverrideTokens.add(token)
-		this.overrideNodeIdByToken.set(token, nodeId)
+		ownerNodeIds.forEach((ownerNodeId) => {
+			this.entries.get(ownerNodeId)?.behaviorOverrideTokens.add(token)
+		})
+		this.overrideNodeIdsByToken.set(token, new Set(ownerNodeIds))
 	}
 
 	releaseBehaviorOverride(token: string | null | undefined): void {
 		if (!token) {
 			return
 		}
-		const nodeId = this.overrideNodeIdByToken.get(token)
-		this.overrideNodeIdByToken.delete(token)
-		if (!nodeId) {
+		const ownerNodeIds = this.overrideNodeIdsByToken.get(token)
+		this.overrideNodeIdsByToken.delete(token)
+		if (!ownerNodeIds?.size) {
 			return
 		}
-		const entry = this.entries.get(nodeId)
-		if (!entry) {
-			return
-		}
-		if (entry.behaviorOverrideTokens.delete(token)) {
-			this.scheduleResync(nodeId)
-		}
+		ownerNodeIds.forEach((ownerNodeId) => {
+			const entry = this.entries.get(ownerNodeId)
+			if (entry?.behaviorOverrideTokens.delete(token)) {
+				this.scheduleResync(ownerNodeId)
+			}
+		})
 	}
 
 	scheduleResync(nodeId: string): void {
-		const entry = this.entries.get(nodeId)
-		if (!entry) {
-			return
-		}
-		entry.forceResync = true
-		entry.lastAutoClipName = null
-		entry.lastAutoLoop = null
+		this.resolveBehaviorOverrideNodeIds(nodeId).forEach((ownerNodeId) => {
+			const entry = this.entries.get(ownerNodeId)
+			if (!entry) {
+				return
+			}
+			entry.forceResync = true
+			entry.lastAutoClipName = null
+			entry.lastAutoLoop = null
+		})
 	}
 
 	refresh(host: CharacterControllerAnimationRuntimeHost): void {
@@ -247,9 +264,14 @@ export class CharacterControllerAnimationRuntimeManager {
 		nextEntries.forEach((entry, nodeId) => {
 			this.entries.set(nodeId, entry)
 		})
-		Array.from(this.overrideNodeIdByToken.entries()).forEach(([token, nodeId]) => {
-			if (!this.entries.has(nodeId)) {
-				this.overrideNodeIdByToken.delete(token)
+		Array.from(this.overrideNodeIdsByToken.entries()).forEach(([token, ownerNodeIds]) => {
+			Array.from(ownerNodeIds).forEach((ownerNodeId) => {
+				if (!this.entries.has(ownerNodeId)) {
+					ownerNodeIds.delete(ownerNodeId)
+				}
+			})
+			if (!ownerNodeIds.size) {
+				this.overrideNodeIdsByToken.delete(token)
 			}
 		})
 	}
@@ -259,8 +281,21 @@ export class CharacterControllerAnimationRuntimeManager {
 			return
 		}
 		this.entries.forEach((entry, nodeId) => {
+			const input = host.resolveInput(nodeId)
+			const moveX = input.moveX
+			const moveZ = input.moveZ
+			const turn = input.turn
+			const movementMagnitude = resolveCharacterControlMovementMagnitude(moveX, moveZ)
 			if (entry.behaviorOverrideTokens.size > 0) {
-				return
+				if (input.locallyControlled !== false && movementMagnitude > 0.05) {
+					host.interruptBehaviorAnimations?.(
+						nodeId,
+						Array.from(entry.behaviorOverrideTokens),
+					)
+				}
+				if (entry.behaviorOverrideTokens.size > 0) {
+					return
+				}
 			}
 			const animationNodeId = entry.animationNodeId || nodeId
 			const animationNode = host.resolveNode(animationNodeId)
@@ -270,11 +305,6 @@ export class CharacterControllerAnimationRuntimeManager {
 				entry.lastAutoLoop = null
 				return
 			}
-			const input = host.resolveInput(nodeId)
-			const moveX = input.moveX
-			const moveZ = input.moveZ
-			const turn = input.turn
-			const movementMagnitude = resolveCharacterControlMovementMagnitude(moveX, moveZ)
 			const jumpPressed = input.jump
 			const contacts = host.resolveGroundContacts(nodeId) ?? null
 			const motorState = host.resolveCharacterMotorState?.(nodeId) ?? null
