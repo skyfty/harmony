@@ -1,4 +1,8 @@
-import { configureAssetBlobDownloader } from '@schema/assetCache'
+import {
+  configureAssetBlobDownloader,
+  configureAssetDownloadHostMirrors,
+} from '@schema/assetCache'
+import { ASSET_DOWNLOAD_HOST_MIRRORS } from '@schema/assetDownloadMirrors'
 import {
   createWorkerAssetBlobDownloader,
 } from '@schema/assetDownloadWorkerPool'
@@ -10,6 +14,7 @@ export const SCENERY_SHARED_WORKER_PATHS = {
 } as const
 
 export function configureScenerySharedWorkers(): void {
+  configureAssetDownloadHostMirrors(ASSET_DOWNLOAD_HOST_MIRRORS)
   configureAssetBlobDownloader(
     createWorkerAssetBlobDownloader(
       createModuleWorkerFactory('asset-download', SCENERY_SHARED_WORKER_PATHS.assetDownloadWorkerPath),
