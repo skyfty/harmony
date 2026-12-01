@@ -702,6 +702,7 @@ import { loadTextureFromSourceUrl } from '@harmony/schema/textureSourceLoader';
 import {
   applyMoveToObjectWorldPose,
   applyMoveToPhysicsBodyWorldPose,
+  buildMoveToCharacterTargetPose,
   buildMoveToTargetPose,
   buildMoveToCameraPlacement,
   resolveBindingByNodeId as resolveMoveToBindingByNodeId,
@@ -13097,6 +13098,9 @@ function updateCharacterPhysicsBridgeVisuals(deltaSeconds: number): void {
   const interpolationAlpha = THREE.MathUtils.clamp(1 - Math.exp(-18 * Math.max(0, deltaSeconds)), 0, 1);
   physicsBridgeFrameUpdatedParents = new WeakSet<THREE.Object3D>();
   characterPhysicsBridgeVisualStateByNodeId.forEach((visualState, nodeId) => {
+    if (isSceneryCharacterPoseLocked(nodeId)) {
+      return;
+    }
     if (activeCharacterAutoTourNodeIds.has(nodeId)) {
       return;
     }
@@ -13128,12 +13132,23 @@ function updateCharacterPhysicsBridgeVisuals(deltaSeconds: number): void {
   });
 }
 
+function isSceneryCharacterPoseLocked(nodeId: string): boolean {
+  if (characterPoseLockRuntime.isNodeLocked(nodeId)) {
+    return true;
+  }
+  const controllerNodeId = physicsBridgeCharacterControllerNodeIdByBodyNodeId.get(nodeId) ?? null;
+  return Boolean(controllerNodeId && characterPoseLockRuntime.isNodeLocked(controllerNodeId));
+}
+
 function applySceneryPhysicsBridgeFrameToObjects(): void {
   if (!physicsBridgeFrameBodiesByNodeId.size) {
     return;
   }
   physicsBridgeFrameUpdatedParents = new WeakSet<THREE.Object3D>();
   physicsBridgeFrameBodiesByNodeId.forEach((state, nodeId) => {
+    if (isSceneryCharacterPoseLocked(nodeId)) {
+      return;
+    }
     const activeCharacterControllerNodeId = physicsBridgeCharacterControllerNodeIdByBodyNodeId.get(nodeId) ?? null;
     if (
       activeCharacterAutoTourNodeIds.has(nodeId)
@@ -20090,6 +20105,14 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
     return;
   }
   const resolvedSubjectNodeId = subjectNodeId ?? '';
+  const subjectTargetPose = subjectType === 'character' && subjectNodeId
+    ? buildMoveToCharacterTargetPose(
+        targetPose,
+        clampCharacterControllerComponentProps(
+          resolveCharacterControllerComponent(resolveNodeById(subjectNodeId))?.props ?? null,
+        ),
+      )
+    : targetPose;
   // 位移生效前先记录当前位置，供 Watch 的“恢复位置”选项使用。
   captureMoveToSubjectRestorePose(subjectType, subjectNodeId);
   resetMoveToRuntimeSession(moveToRuntimeSession);
@@ -20099,10 +20122,10 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
   moveToRuntimeSession.subjectNodeId = subjectNodeId;
   moveToRuntimeSession.kinetics = Boolean(event.kinetics);
   moveToRuntimeSession.targetNodeId = targetNodeId;
-  moveToRuntimeSession.targetPosition.copy(targetPose.position);
-  moveToRuntimeSession.targetForward.copy(targetPose.forward);
-  moveToRuntimeSession.targetUp.copy(targetPose.up);
-  moveToRuntimeSession.targetQuaternion.copy(targetPose.quaternion);
+  moveToRuntimeSession.targetPosition.copy(subjectTargetPose.position);
+  moveToRuntimeSession.targetForward.copy(subjectTargetPose.forward);
+  moveToRuntimeSession.targetUp.copy(subjectTargetPose.up);
+  moveToRuntimeSession.targetQuaternion.copy(subjectTargetPose.quaternion);
   const cameraPlacement = buildMoveToCameraPlacement(targetPose);
   moveToRuntimeSession.cameraTargetPosition.copy(cameraPlacement.position);
   moveToRuntimeSession.cameraTargetLookAt.copy(cameraPlacement.lookAt);
@@ -20116,7 +20139,7 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
     return;
   }
   if (!event.kinetics) {
-    applyMoveToSubjectTargetPose(resolvedSubjectNodeId, targetPose);
+    applyMoveToSubjectTargetPose(resolvedSubjectNodeId, subjectTargetPose);
     if (subjectType === 'character') {
       const subjectObject = resolveMoveToSubjectObject(resolvedSubjectNodeId);
       if (subjectObject) {

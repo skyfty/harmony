@@ -33,6 +33,7 @@ import {
 import {
 	applyMoveToObjectWorldPose,
 	applyMoveToPhysicsBodyWorldPose,
+	buildMoveToCharacterTargetPose,
 	buildMoveToTargetPose,
 	buildMoveToCameraPlacement,
 	resolveMoveToAlignedQuaternionForLocalForwardAxis,
@@ -10324,6 +10325,14 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
 		return
 	}
 	const resolvedSubjectNodeId = subjectNodeId ?? ''
+	const subjectTargetPose = subjectType === 'character' && subjectNodeId
+		? buildMoveToCharacterTargetPose(
+			targetPose,
+			clampCharacterControllerComponentProps(
+				resolveCharacterControllerComponent(resolveNodeById(subjectNodeId))?.props ?? null,
+			),
+		)
+		: targetPose
 	// Capture the pre-move pose before any displacement is applied.
 	captureMoveToSubjectRestorePose(subjectType, subjectNodeId)
 	resetMoveToRuntimeSession(moveToRuntimeSession)
@@ -10333,10 +10342,10 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
 	moveToRuntimeSession.subjectNodeId = subjectNodeId
 	moveToRuntimeSession.kinetics = Boolean(event.kinetics)
 	moveToRuntimeSession.targetNodeId = targetNodeId
-	moveToRuntimeSession.targetPosition.copy(targetPose.position)
-	moveToRuntimeSession.targetForward.copy(targetPose.forward)
-	moveToRuntimeSession.targetUp.copy(targetPose.up)
-	moveToRuntimeSession.targetQuaternion.copy(targetPose.quaternion)
+	moveToRuntimeSession.targetPosition.copy(subjectTargetPose.position)
+	moveToRuntimeSession.targetForward.copy(subjectTargetPose.forward)
+	moveToRuntimeSession.targetUp.copy(subjectTargetPose.up)
+	moveToRuntimeSession.targetQuaternion.copy(subjectTargetPose.quaternion)
 	moveToRuntimeSession.cameraTargetPosition.copy(buildMoveToCameraPlacement(targetPose).position)
 	moveToRuntimeSession.cameraTargetLookAt.copy(buildMoveToCameraPlacement(targetPose).lookAt)
 	if (subjectType === 'camera') {
@@ -10345,7 +10354,7 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
 		return
 	}
 	if (!event.kinetics) {
-		applyMoveToSubjectTargetPose(resolvedSubjectNodeId, targetPose)
+		applyMoveToSubjectTargetPose(resolvedSubjectNodeId, subjectTargetPose)
 		if (subjectType === 'character') {
 			const subjectObject = resolveMoveToSubjectObject(resolvedSubjectNodeId)
 			if (subjectObject) {
@@ -15464,6 +15473,9 @@ function applyScenePreviewPhysicsBridgeFrameToObjects(): void {
 	}
 	const transformSyncEntries: PhysicsBridgeTransformSyncEntry[] = []
 	physicsBridgeFrameBodiesByNodeId.forEach((state, nodeId) => {
+		if (isScenePreviewCharacterPoseLocked(nodeId)) {
+			return
+		}
 		if (hasManualDrivePoseHandoff(nodeId)) {
 			return
 		}
@@ -15476,6 +15488,14 @@ function applyScenePreviewPhysicsBridgeFrameToObjects(): void {
 		}
 	})
 	applyScenePreviewPhysicsBridgeTransformSyncBatch(transformSyncEntries)
+}
+
+function isScenePreviewCharacterPoseLocked(nodeId: string): boolean {
+	if (characterPoseLockRuntime.isNodeLocked(nodeId)) {
+		return true
+	}
+	const controllerNodeId = physicsBridgeCharacterControllerNodeIdByBodyNodeId.get(nodeId) ?? null
+	return Boolean(controllerNodeId && characterPoseLockRuntime.isNodeLocked(controllerNodeId))
 }
 
 function resolveScenePreviewPhysicsBridgeTransformSyncEntry(
@@ -16511,6 +16531,7 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 	if (!camera || !nonPhysicsCharacterStates.size) return
 	syncNonPhysicsLandscapeCollisionWorld()
 	nonPhysicsCharacterStates.forEach((state, nodeId) => {
+		if (characterPoseLockRuntime.isNodeLocked(nodeId)) return
 		const input = resolveNonPhysicsCharacterInput(nodeId)
 		if (!input) return
 		const result = updateNonPhysicsCharacter(
@@ -16533,6 +16554,7 @@ function restoreNonPhysicsCharacterFootIK(): void {
 
 function updateNonPhysicsCharacterFootIK(deltaSeconds: number): void {
 	nonPhysicsCharacterStates.forEach((state, nodeId) => {
+		if (characterPoseLockRuntime.isNodeLocked(nodeId)) return
 		nonPhysicsCharacterFootIK.get(nodeId)?.update(
 			deltaSeconds,
 			state.grounded,

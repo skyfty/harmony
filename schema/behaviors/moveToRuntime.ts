@@ -144,6 +144,37 @@ export function buildMoveToTargetPose(
   }
 }
 
+/**
+ * Converts a character's floor/feet anchor into the body-center pose expected
+ * by the controller and its physics capsule.
+ */
+export function buildMoveToCharacterTargetPose(
+  targetPose: MoveToTargetPose,
+  collider: {
+    colliderRadius: number
+    colliderHeight: number
+  },
+): MoveToTargetPose {
+  const radius = Math.max(
+    0.05,
+    Number.isFinite(collider.colliderRadius) ? collider.colliderRadius : 0.35,
+  )
+  const height = Math.max(
+    radius * 2,
+    Number.isFinite(collider.colliderHeight) ? collider.colliderHeight : 1.7,
+  )
+  const centerOffset = Math.max(radius, height * 0.5)
+  const up = targetPose.up.lengthSq() > 1e-8
+    ? targetPose.up.clone().normalize()
+    : worldUpScratch.clone()
+  return {
+    position: targetPose.position.clone().addScaledVector(up, centerOffset),
+    forward: targetPose.forward.clone(),
+    up,
+    quaternion: targetPose.quaternion.clone(),
+  }
+}
+
 export function buildMoveToCameraPlacement(
   targetPose: MoveToTargetPose,
   options: {

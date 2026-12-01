@@ -66,6 +66,11 @@ export class CharacterPoseLockRuntime {
     return this.entriesByToken.size
   }
 
+  /** True while this node's behavior pose must not be replaced by physics. */
+  isNodeLocked(nodeId: string): boolean {
+    return this.tokenByNodeId.has(nodeId)
+  }
+
   has(token: string): boolean {
     return this.entriesByToken.has(token)
   }
