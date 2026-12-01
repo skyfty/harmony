@@ -97,6 +97,10 @@ function rebuildGeometry(geometry: GltfParseGeometryDescriptor): THREE.BufferGeo
   return result
 }
 
+function matrixFromElements(elements: number[]): THREE.Matrix4 {
+  return new THREE.Matrix4().fromArray(elements)
+}
+
 async function rebuildTexture(descriptor: GltfParseTextureDescriptor): Promise<THREE.Texture> {
   const texture = new THREE.Texture()
   texture.wrapS = descriptor.wrapS as THREE.Wrapping
@@ -225,17 +229,38 @@ async function rebuildMaterial(descriptor: GltfParseMaterialDescriptor): Promise
   return material
 }
 
-async function rebuildNode(descriptor: GltfParseNodeDescriptor): Promise<THREE.Object3D> {
+type RebuildContext = {
+  objectsById: Map<number, THREE.Object3D>
+  pendingSkins: Array<{
+    mesh: THREE.SkinnedMesh
+    descriptor: GltfParseNodeDescriptor
+  }>
+}
+
+async function rebuildNode(
+  descriptor: GltfParseNodeDescriptor,
+  context: RebuildContext,
+): Promise<THREE.Object3D> {
   let object: THREE.Object3D
-  if (descriptor.isMesh && descriptor.geometry) {
+  if (descriptor.isSkinnedMesh && descriptor.geometry) {
+    const mesh = new THREE.SkinnedMesh(rebuildGeometry(descriptor.geometry))
+    if (descriptor.material) {
+      mesh.material = await rebuildMaterial(descriptor.material)
+    }
+    context.pendingSkins.push({ mesh, descriptor })
+    object = mesh
+  } else if (descriptor.isMesh && descriptor.geometry) {
     const mesh = new THREE.Mesh(rebuildGeometry(descriptor.geometry))
     if (descriptor.material) {
       mesh.material = await rebuildMaterial(descriptor.material)
     }
     object = mesh
+  } else if (descriptor.isBone) {
+    object = new THREE.Bone()
   } else {
     object = new THREE.Object3D()
   }
+  context.objectsById.set(descriptor.objectId, object)
 
   object.name = descriptor.name
   object.position.set(descriptor.position[0], descriptor.position[1], descriptor.position[2])
@@ -251,13 +276,41 @@ async function rebuildNode(descriptor: GltfParseNodeDescriptor): Promise<THREE.O
   }
 
   for (const child of descriptor.children) {
-    object.add(await rebuildNode(child))
+    object.add(await rebuildNode(child, context))
   }
   return object
 }
 
 export async function rebuildGltfScene(descriptor: GltfParseDescriptor): Promise<THREE.Object3D> {
-  const root = await rebuildNode(descriptor.root)
+  const context: RebuildContext = {
+    objectsById: new Map(),
+    pendingSkins: [],
+  }
+  const root = await rebuildNode(descriptor.root, context)
+  context.pendingSkins.forEach(({ mesh, descriptor: nodeDescriptor }) => {
+    const skinDescriptor = nodeDescriptor.skin
+    if (!skinDescriptor) {
+      throw new Error(`Missing skin descriptor for object ${nodeDescriptor.objectId}`)
+    }
+    const bones = skinDescriptor.boneObjectIds.map((objectId) => {
+      const bone = context.objectsById.get(objectId)
+      if (!(bone instanceof THREE.Bone)) {
+        throw new Error(`Missing bone ${objectId} for object ${nodeDescriptor.objectId}`)
+      }
+      return bone
+    })
+    const boneInverses: THREE.Matrix4[] = []
+    for (let index = 0; index < bones.length; index += 1) {
+      const offset = index * 16
+      boneInverses.push(matrixFromElements(skinDescriptor.boneInverses.slice(offset, offset + 16)))
+    }
+    const skeleton = new THREE.Skeleton(bones, boneInverses)
+    mesh.bind(skeleton, matrixFromElements(skinDescriptor.bindMatrix))
+    if (skinDescriptor.bindMatrixInverse?.length === 16) {
+      mesh.bindMatrixInverse.copy(matrixFromElements(skinDescriptor.bindMatrixInverse))
+    }
+    mesh.bindMode = skinDescriptor.bindMode as THREE.SkinnedMesh['bindMode']
+  })
   // Mirror the in-thread GLTF path (schema/loader.ts): clips live on the root
   // object so collectAnimationClips() / cloneImportedObject() can find them.
   const animations = (descriptor.animations ?? []).map(rebuildAnimationClip)
@@ -286,6 +339,7 @@ const gltfParseWorkerRuntimeState: { factory: GltfParseWorkerFactory | null } = 
 let gltfParseWorkerRuntimeUnavailable = false
 
 export function configureGltfParseWorkerFactory(factory: GltfParseWorkerFactory | null): void {
+  resetGltfParseWorkerPool()
   gltfParseWorkerRuntimeState.factory = factory
   gltfParseWorkerRuntimeUnavailable = false
 }
@@ -309,6 +363,73 @@ export function markGltfParseWorkerUnavailable(): void {
 }
 
 let gltfParseRequestId = 1
+const MAX_GLTF_PARSE_WORKERS = 2
+type GltfParseWorkerSlot = {
+  worker: Worker
+  busy: boolean
+  cancel: (() => void) | null
+}
+const gltfParseWorkerSlots: GltfParseWorkerSlot[] = []
+const gltfParseWorkerWaiters: Array<(slot: GltfParseWorkerSlot | null) => void> = []
+
+function releaseGltfParseWorkerSlot(slot: GltfParseWorkerSlot, discard = false): void {
+  if (discard) {
+    try {
+      slot.worker.terminate()
+    } catch {
+      /* noop */
+    }
+    const index = gltfParseWorkerSlots.indexOf(slot)
+    if (index >= 0) {
+      gltfParseWorkerSlots.splice(index, 1)
+    }
+  } else {
+    slot.busy = false
+  }
+  const waiter = gltfParseWorkerWaiters.shift()
+  if (!waiter) {
+    return
+  }
+  if (discard) {
+    void acquireGltfParseWorkerSlot().then(waiter)
+  } else {
+    waiter(slot)
+  }
+}
+
+async function acquireGltfParseWorkerSlot(): Promise<GltfParseWorkerSlot | null> {
+  const idle = gltfParseWorkerSlots.find((slot) => !slot.busy)
+  if (idle) {
+    idle.busy = true
+    return idle
+  }
+  if (gltfParseWorkerSlots.length < MAX_GLTF_PARSE_WORKERS) {
+    const worker = gltfParseWorkerRuntimeState.factory?.() ?? null
+    if (!worker) {
+      gltfParseWorkerRuntimeUnavailable = true
+      return null
+    }
+    const slot: GltfParseWorkerSlot = { worker, busy: true, cancel: null }
+    gltfParseWorkerSlots.push(slot)
+    return slot
+  }
+  return await new Promise<GltfParseWorkerSlot | null>((resolve) => {
+    gltfParseWorkerWaiters.push(resolve)
+  })
+}
+
+export function resetGltfParseWorkerPool(): void {
+  const waiters = gltfParseWorkerWaiters.splice(0)
+  gltfParseWorkerSlots.splice(0).forEach((slot) => {
+    slot.cancel?.()
+    try {
+      slot.worker.terminate()
+    } catch {
+      /* noop */
+    }
+  })
+  waiters.forEach((resolve) => resolve(null))
+}
 
 type GltfParseWorkerMessage =
   | { type: 'result'; requestId: number; descriptor: GltfParseDescriptor }
@@ -322,31 +443,51 @@ export async function parseGltfWithWorker(buffer: ArrayBuffer): Promise<THREE.Ob
   if (!factory || gltfParseWorkerRuntimeUnavailable || buffer.byteLength <= 0) {
     return null
   }
-  const worker = factory()
-  if (!worker) {
+  const slot = await acquireGltfParseWorkerSlot()
+  if (!slot) {
     // Remember this: the factory is configured but cannot deliver, so later
     // callers can skip materialising the GLB bytes for a doomed worker attempt.
     gltfParseWorkerRuntimeUnavailable = true
     return null
   }
+  const { worker } = slot
 
   return new Promise<THREE.Object3D | null>((resolve) => {
     const requestId = gltfParseRequestId
     gltfParseRequestId += 1
     let settled = false
 
-    const cleanup = (): void => {
+    const cleanup = (discardWorker = false): void => {
       clearTimeout(timeoutHandle)
+      slot.cancel = null
       try {
         worker.removeEventListener?.('message', onMessage)
       } catch {
         /* noop */
       }
       try {
-        worker.terminate?.()
+        worker.removeEventListener?.('error', onError)
       } catch {
         /* noop */
       }
+      releaseGltfParseWorkerSlot(slot, discardWorker)
+    }
+    slot.cancel = (): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      clearTimeout(timeoutHandle)
+      slot.cancel = null
+      resolve(null)
+    }
+    const onError = (): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      cleanup(true)
+      resolve(null)
     }
     const onMessage = (event: MessageEvent<GltfParseWorkerMessage>): void => {
       const message = event?.data
@@ -373,24 +514,25 @@ export async function parseGltfWithWorker(buffer: ArrayBuffer): Promise<THREE.Ob
         return
       }
       settled = true
-      cleanup()
+      cleanup(true)
       resolve(null)
     }, 30_000)
 
     try {
       worker.addEventListener('message', onMessage)
+      worker.addEventListener('error', onError)
     } catch {
       settled = true
-      cleanup()
+      cleanup(true)
       resolve(null)
       return
     }
 
     try {
-      worker.postMessage({ type: 'parse', requestId, buffer })
+      worker.postMessage({ type: 'parse', requestId, buffer }, [buffer])
     } catch {
       settled = true
-      cleanup()
+      cleanup(true)
       resolve(null)
     }
   })

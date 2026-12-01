@@ -32,6 +32,7 @@
       actor-resolution-mode="player"
       :controllable-assets="controllableAssets"
       :skins="selectedSkins"
+      :skins-ready="skinSelectionsReady"
       :runtime-prefab-spawns="runtimePrefabSpawns"
       :server-asset-base-url="serverAssetBaseUrl"
       :debug-console-enabled="false"
@@ -105,6 +106,8 @@ const selectedControllableType = ref<ControllableType>('vehicle');
 const selectedControllablePrefabUrl = ref<string>('');
 const controllableAssets = ref<ControllableAsset[]>([]);
 const selectedSkins = ref<ExternalSkin[]>([]);
+const skinSelectionsReady = ref(false);
+let skinSelectionsReadyTimer: ReturnType<typeof setTimeout> | null = null;
 const explicitPrefabUrl = ref<string>('');
 const explicitPrefabTargetNodeId = ref<string>('');
 const explicitPrefabTargetNodeName = ref<string>('');
@@ -475,6 +478,9 @@ onLoad((query: Record<string, unknown> | undefined) => {
   }).catch(() => {
     controllableAssets.value = [];
   });
+  skinSelectionsReadyTimer = setTimeout(() => {
+    skinSelectionsReady.value = true;
+  }, 8000);
   void listUserSkinSelections().then((skins) => {
     selectedSkins.value = skins
       .filter((skin) => Boolean(skin.slotKey && skin.prefabUrl))
@@ -489,6 +495,12 @@ onLoad((query: Record<string, unknown> | undefined) => {
       }));
   }).catch(() => {
     selectedSkins.value = [];
+  }).finally(() => {
+    if (skinSelectionsReadyTimer) {
+      clearTimeout(skinSelectionsReadyTimer);
+      skinSelectionsReadyTimer = null;
+    }
+    skinSelectionsReady.value = true;
   });
   void initializeSceneryRuntime();
 
@@ -580,6 +592,10 @@ onShow(() => {
 
 onUnload(() => {
   sceneryRuntimeLoadToken += 1;
+  if (skinSelectionsReadyTimer) {
+    clearTimeout(skinSelectionsReadyTimer);
+    skinSelectionsReadyTimer = null;
+  }
   const dwellMs = enterAt.value > 0 ? Math.max(Date.now() - enterAt.value, 0) : 0;
   clearSceneryShareContext();
   latestWatchSnapshotShareImageUrl.value = '';

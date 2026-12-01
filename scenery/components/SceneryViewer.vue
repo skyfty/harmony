@@ -658,9 +658,18 @@
 </template>
 
 <script setup lang="ts">
-import { effectScope, watchEffect, ref, computed, onMounted, onUnmounted, watch, reactive, nextTick, getCurrentInstance, type EffectScope, type ComponentPublicInstance } from 'vue';
+import { effectScope, watchEffect, ref, computed, onMounted, onUnmounted, watch, reactive, nextTick, getCurrentInstance, withDefaults, type EffectScope, type ComponentPublicInstance } from 'vue';
 import { useRuntimeMemoryGuard } from '../composables/useRuntimeMemoryGuard';
 import { resolveViewerRenderBudget } from '../common/viewerRenderBudget';
+import {
+  prioritizeEntryLargeAssetIds,
+  resolveEntryLargeAssetBudget,
+  selectEntryLargeAssetIds,
+} from '../common/assetPreloadPlan';
+import {
+  SKIN_SELECTION_READY_TIMEOUT_MS,
+  shouldWaitForSkinSelection,
+} from '../common/skinSelectionGate';
 // #ifdef MP-WEIXIN
 import '@minisheep/three-platform-adapter/wechat';
 // #endif
@@ -784,7 +793,10 @@ import { type NodePrefabData } from '@harmony/schema/runtimePrefab';
 import ResourceCache from '@harmony/schema/ResourceCache';
 import { AssetCache, AssetLoader, DEFAULT_ASSET_CACHE_MAX_ENTRIES, configureAssetBlobDownloader, configureAssetDownloadHostMirrors, fetchAssetBlob, type AssetCacheEntry } from '@harmony/schema/assetCache';
 import { createWorkerAssetBlobDownloader } from '@harmony/schema/assetDownloadWorkerPool';
-import { configureGltfParseWorkerFactory } from '@harmony/schema/gltfParse';
+import {
+  configureGltfParseWorkerFactory,
+  resetGltfParseWorkerPool,
+} from '@harmony/schema/gltfParse';
 import { ASSET_DOWNLOAD_HOST_MIRRORS } from '@harmony/schema/assetDownloadMirrors';
 import { isGroundDynamicMesh } from '@harmony/schema/groundHeightfield';
 import { resolveDocumentGroundNode as resolveSharedDocumentGroundNode } from '@harmony/schema/groundNode';
@@ -821,7 +833,11 @@ import {
   syncBodyFromObject as syncSharedBodyFromObject,
 } from '@harmony/schema/physicsBodySync';
 import { VehicleMotionAuthorityController } from '@harmony/schema/vehicleMotionAuthority';
-import { loadAssetObject, loadNodeObject } from '@harmony/schema/modelAssetLoader';
+import {
+  configureModelParseConcurrency,
+  loadAssetObject,
+  loadNodeObject,
+} from '@harmony/schema/modelAssetLoader';
 import { mergeRuntimePrefabAssetRegistry } from '@harmony/schema/runtimePrefabAssetRegistry';
 import { updateAttachedTerrainTextureStreams } from '@harmony/schema/terrainTextureStream';
 
@@ -1013,8 +1029,8 @@ import {
 } from '@harmony/schema/externalAnimationAssetCache';
 import {
   cleanupInactiveSkinAttachments,
-  hasCachedSkinAsset,
-  getMissingSkinAssetIds,
+  getCachedSkinAsset,
+  getUnreadySkinAssetIds,
   getOrLoadSkinAsset,
   resetSkinRuntime,
   SKIN_SLOT_DESCRIPTORS,
@@ -1023,6 +1039,11 @@ import {
   type SkinAssetOverride,
   type SkinSlotKey,
 } from '@harmony/schema/skinRuntime';
+import {
+  collectExternalSkinAssetIds,
+  collectSceneSkinPreloadAssetIds,
+  mergeSkinPreloadAssetIds,
+} from '@harmony/schema/skinPreload';
 
 import {
   CHARACTER_CONTROLLER_COMPONENT_TYPE,
@@ -1504,6 +1525,8 @@ type SceneryProps = {
   actorResolutionMode?: GuideRouteActorResolutionMode;
   controllableAssets?: ExternalControllableAsset[];
   skins?: ExternalSkin[];
+  /** Set to false while the host is still resolving the user's skin selection. */
+  skinsReady?: boolean;
   multiuserIdentity?: MultiuserIdentity | null;
   nominateStateMap?: NominateExternalStateMap;
   physicsInterpolation?: boolean;
@@ -1520,7 +1543,11 @@ type WatchSnapshotSavedPayload = {
   blob?: Blob | null;
 };
 
-const props = defineProps<SceneryProps>();
+const props = withDefaults(defineProps<SceneryProps>(), {
+  // The object must stay inline so Vue emits `default: true` in the compiled
+  // Boolean prop. Viewer callers do not provide this Tour-only gate.
+  skinsReady: true,
+});
 const emit = defineEmits<{
   loaded: [];
   error: [message: string];
@@ -1701,6 +1728,8 @@ const sceneDownload = reactive({
 type SceneInitStage =
   | 'idle'
   | 'preparing'
+  | 'preparingAppearance'
+  | 'preloadingLargeAssets'
   | 'preloadingTextures'
   | 'building'
   | 'mounting'
@@ -1714,12 +1743,14 @@ type SceneInitStage =
   | 'error';
 
 const sceneInitStageWeights: Record<Exclude<SceneInitStage, 'idle' | 'ready' | 'cancelled' | 'error'>, { start: number; span: number }> = {
-  preparing: { start: 0, span: 4 },
-  preloadingTextures: { start: 4, span: 8 },
-  building: { start: 12, span: 42 },
-  mounting: { start: 54, span: 8 },
-  syncingPreviewIndex: { start: 62, span: 6 },
-  initializingLandscape: { start: 68, span: 10 },
+  preparing: { start: 0, span: 3 },
+  preparingAppearance: { start: 3, span: 6 },
+  preloadingLargeAssets: { start: 9, span: 6 },
+  preloadingTextures: { start: 15, span: 5 },
+  building: { start: 20, span: 36 },
+  mounting: { start: 56, span: 8 },
+  syncingPreviewIndex: { start: 64, span: 5 },
+  initializingLandscape: { start: 69, span: 9 },
   syncingPhysics: { start: 78, span: 10 },
   syncingScatter: { start: 88, span: 7 },
   finalizing: { start: 95, span: 5 },
@@ -1942,6 +1973,7 @@ function resolveWeChatMiniProgramRuntime(): boolean {
 }
 
 const isWeChatMiniProgram = resolveWeChatMiniProgramRuntime();
+configureModelParseConcurrency(isWeChatMiniProgram ? 1 : 2);
 const wechatWaypointThumbnailRuntime = isWeChatMiniProgram
   ? resolveWechatWaypointThumbnailRuntime()
   : null;
@@ -2107,7 +2139,11 @@ const sceneSwitchFlashActive = ref(false);
 let hasRenderedSceneOnce = false;
 
 let initializeToken = 0;
+let skinAssetsPrewarmedForInitializationToken = 0;
 let pendingRestartAfterCurrentInit = false;
+let skinSelectionWaitTimer: ReturnType<typeof setTimeout> | null = null;
+let skinSelectionWaitGeneration = 0;
+let skinSelectionGateTimedOut = false;
 
 let sceneSwitchShowTimer: ReturnType<typeof setTimeout> | null = null;
 let sceneSwitchHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -7075,15 +7111,223 @@ async function warmRuntimePrefabAssetsForSceneEntry(
   runtimePrefabPreloadContext: RuntimePrefabPreloadContext | null,
   token: number,
 ): Promise<boolean> {
-  if (!runtimePrefabPreloadContext) {
-    return true;
-  }
-
   const prewarmBuildOptions = createSceneGraphBuildOptions(preparedPayload);
   const resourceCache = ensureResourceCache(preparedPayload.document, prewarmBuildOptions);
   viewerResourceCache = resourceCache;
-  await warmRuntimePrefabAssetsBeforeSceneEntry(resourceCache, runtimePrefabPreloadContext);
+  await warmSceneEntrySkinAssets(preparedPayload, resourceCache, token);
+  if (!isCurrentInitializationToken(token)) {
+    return false;
+  }
+  await warmSceneEntryLargeAssetBytes(preparedPayload, resourceCache, token);
+  if (!isCurrentInitializationToken(token)) {
+    return false;
+  }
+  if (runtimePrefabPreloadContext) {
+    await warmRuntimePrefabAssetsBeforeSceneEntry(resourceCache, runtimePrefabPreloadContext);
+  }
   return isCurrentInitializationToken(token);
+}
+
+async function warmSceneEntrySkinAssets(
+  preparedPayload: ScenePreviewPayload,
+  resourceCache: ResourceCache,
+  token: number,
+): Promise<void> {
+  const assetIds = mergeSkinPreloadAssetIds(
+    preparedPayload.document.assetPreload?.skin?.assetIds,
+    collectSceneSkinPreloadAssetIds(preparedPayload.document.nodes),
+    collectExternalSkinAssetIds(props.skins),
+  );
+  if (!assetIds.length) {
+    return;
+  }
+  skinAssetsPrewarmedForInitializationToken = token;
+  const bytesByAssetId = new Map<string, number>();
+  (preparedPayload.document.resourceSummary?.assets ?? []).forEach((entry) => {
+    if (!entry?.assetId || !Number.isFinite(entry.bytes) || entry.bytes <= 0) {
+      return;
+    }
+    bytesByAssetId.set(entry.assetId.trim(), entry.bytes);
+  });
+  const totalBytes = assetIds.reduce((sum, assetId) => sum + (bytesByAssetId.get(assetId) ?? 0), 0);
+
+  resourcePreload.active = true;
+  resourcePreload.total = assetIds.length;
+  resourcePreload.loaded = 0;
+  resourcePreload.totalBytes = totalBytes;
+  resourcePreload.loadedBytes = 0;
+  resourcePreload.label = '正在准备角色外观...';
+  setSceneInitState({
+    stage: 'preparingAppearance',
+    label: '正在准备角色外观',
+    detail: `正在加载 0 / ${assetIds.length} 个服装资产`,
+    stagePercent: 0,
+    currentIndex: 0,
+    currentTotal: assetIds.length,
+    currentLabel: '',
+    active: true,
+  });
+
+  let loaded = 0;
+  let loadedBytes = 0;
+  const failures: string[] = [];
+  await Promise.all(assetIds.map(async (assetId) => {
+    let completedBytes = bytesByAssetId.get(assetId) ?? 0;
+    const object = await getOrLoadSkinAsset(assetId, async () => {
+      const entry = await resourceCache.acquireAssetEntry(assetId);
+      if (entry && completedBytes <= 0) {
+        completedBytes = entry.size;
+      }
+      return await loadAssetObject(resourceCache, assetId);
+    });
+    if (token !== initializeToken) {
+      return;
+    }
+    loaded += 1;
+    loadedBytes += Math.max(0, completedBytes);
+    if (!object) {
+      failures.push(assetId);
+    }
+    resourcePreload.loaded = loaded;
+    resourcePreload.loadedBytes = loadedBytes;
+    resourcePreload.label = `角色外观 ${loaded} / ${assetIds.length}`;
+    setSceneInitState({
+      stage: 'preparingAppearance',
+      label: '正在准备角色外观',
+      detail: `正在加载 ${loaded} / ${assetIds.length} 个服装资产`,
+      stagePercent: (loaded / Math.max(assetIds.length, 1)) * 100,
+      currentIndex: loaded,
+      currentTotal: assetIds.length,
+      currentLabel: assetIds[Math.min(loaded - 1, assetIds.length - 1)] ?? '',
+      active: true,
+    });
+  }));
+
+  if (token !== initializeToken) {
+    return;
+  }
+
+  const context = renderContext;
+  if (context) {
+    assetIds.forEach((assetId) => {
+      const object = getCachedSkinAsset(assetId);
+      if (!object) {
+        return;
+      }
+      try {
+        context.renderer.compile(object, context.camera);
+      } catch (error) {
+        console.warn('[SceneViewer] Failed to precompile skin asset', assetId, error);
+      }
+    });
+  }
+
+  if (failures.length) {
+    appendSceneInitWarning(
+      `以下角色外观资产预载失败，将使用基础外观或稍后重试：${failures.join(', ')}`,
+    );
+  }
+  resourcePreload.loaded = assetIds.length;
+  resourcePreload.active = false;
+}
+
+async function warmSceneEntryLargeAssetBytes(
+  preparedPayload: ScenePreviewPayload,
+  resourceCache: ResourceCache,
+  token: number,
+): Promise<void> {
+  const document = preparedPayload.document;
+  const allMeshAssetIds = document.assetPreload?.mesh?.all;
+  if (!Array.isArray(allMeshAssetIds) || allMeshAssetIds.length === 0) {
+    return;
+  }
+
+  const essential = new Set(document.assetPreload?.mesh?.essential ?? []);
+  const skinAssetIds = new Set(mergeSkinPreloadAssetIds(
+    document.assetPreload?.skin?.assetIds,
+    collectSceneSkinPreloadAssetIds(document.nodes),
+    collectExternalSkinAssetIds(props.skins),
+  ));
+  const bytesByAssetId = new Map<string, number>();
+  (document.resourceSummary?.assets ?? []).forEach((entry) => {
+    if (!entry?.assetId || !Number.isFinite(entry.bytes) || entry.bytes <= 0) {
+      return;
+    }
+    bytesByAssetId.set(entry.assetId.trim(), entry.bytes);
+  });
+
+  const selected = selectEntryLargeAssetIds({
+    assetIds: prioritizeEntryLargeAssetIds(allMeshAssetIds, document.nodes),
+    excludedAssetIds: new Set([...essential, ...skinAssetIds]),
+    bytesByAssetId,
+    budget: resolveEntryLargeAssetBudget(isWeChatMiniProgram),
+  });
+  const selectedBytes = selected.reduce((sum, assetId) => sum + (bytesByAssetId.get(assetId) ?? 0), 0);
+  if (!selected.length) {
+    return;
+  }
+
+  resourcePreload.active = true;
+  resourcePreload.total = selected.length;
+  resourcePreload.loaded = 0;
+  resourcePreload.totalBytes = selectedBytes;
+  resourcePreload.loadedBytes = 0;
+  resourcePreload.label = '正在缓存场景大资产...';
+  setSceneInitState({
+    stage: 'preloadingLargeAssets',
+    label: '正在缓存场景大资产',
+    detail: `正在准备 0 / ${selected.length} 个场景资产`,
+    stagePercent: 0,
+    currentIndex: 0,
+    currentTotal: selected.length,
+    currentLabel: '',
+    active: true,
+  });
+
+  let loaded = 0;
+  let loadedBytes = 0;
+  const failures: string[] = [];
+  await Promise.all(selected.map(async (assetId) => {
+    let completedBytes = bytesByAssetId.get(assetId) ?? 0;
+    try {
+      const entry = await resourceCache.acquireAssetEntry(assetId);
+      if (!entry) {
+        failures.push(assetId);
+      } else if (completedBytes <= 0) {
+        completedBytes = entry.size;
+      }
+    } catch (error) {
+      failures.push(assetId);
+      console.warn('[SceneViewer] Failed to cache scene asset during entry', assetId, error);
+    }
+    if (token !== initializeToken) {
+      return;
+    }
+    loaded += 1;
+    loadedBytes += Math.max(0, completedBytes);
+    resourcePreload.loaded = loaded;
+    resourcePreload.loadedBytes = loadedBytes;
+    resourcePreload.label = `场景大资产 ${loaded} / ${selected.length}`;
+    setSceneInitState({
+      stage: 'preloadingLargeAssets',
+      label: '正在缓存场景大资产',
+      detail: `正在准备 ${loaded} / ${selected.length} 个场景资产`,
+      stagePercent: (loaded / Math.max(selected.length, 1)) * 100,
+      currentIndex: loaded,
+      currentTotal: selected.length,
+      currentLabel: assetId,
+      active: true,
+    });
+  }));
+
+  if (token !== initializeToken) {
+    return;
+  }
+  if (failures.length) {
+    appendSceneInitWarning(`部分场景大资产缓存失败：${failures.join(', ')}`);
+  }
+  resourcePreload.loaded = selected.length;
+  resourcePreload.active = false;
 }
 
 async function commitSceneEntryRendering(
@@ -18159,18 +18403,22 @@ function applyRemoteMultiuserPeerSkins(entry: RemoteMultiuserPeerEntry, userId: 
   const signature = getMultiuserSkinSignature(skins);
   if (signature !== entry.lastAppliedSkinSignature) {
   }
-  const missingAssetIds = Array.from(new Set(
-    overrides
-      .map((override) => override.assetId)
-      .filter((assetId) => !hasCachedSkinAsset(assetId)),
-  ));
-  syncSkinAssetsForObject(entry.root, overrides, {
-    nodeId: `remote-peer:${userId}`,
-    componentId: 'remote-skins',
-    loadAsset: (assetId) => (
-      viewerResourceCache ? loadAssetObject(viewerResourceCache, assetId) : Promise.resolve(null)
-    ),
+  const remoteProps = clampSkinComponentProps(null);
+  overrides.forEach((override) => {
+    if (override.slotKey in remoteProps && override.assetId) {
+      remoteProps[override.slotKey] = override.assetId;
+    }
   });
+  const missingAssetIds = getUnreadySkinAssetIds(remoteProps);
+  if (isSkinAppearanceReady(remoteProps)) {
+    syncSkinAssetsForObject(entry.root, overrides, {
+      nodeId: `remote-peer:${userId}`,
+      componentId: 'remote-skins',
+      loadAsset: (assetId) => (
+        viewerResourceCache ? loadAssetObject(viewerResourceCache, assetId) : Promise.resolve(null)
+      ),
+    });
+  }
   if (missingAssetIds.length && viewerResourceCache) {
     const resourceCache = viewerResourceCache;
     const requestedIds = missingAssetIds;
@@ -18181,7 +18429,8 @@ function applyRemoteMultiuserPeerSkins(entry: RemoteMultiuserPeerEntry, userId: 
       // 首次应用时资产可能未缓存而跳过挂载，加载完成后重挂；
       // 条目可能已被移除或重建，先校验再应用。
       const latest = remoteMultiuserPeerEntries.get(userId) ?? null;
-      if (latest && latest.root && latest === entry) {
+      if (latest && latest.root && latest === entry
+        && getMultiuserSkinSignature(latest.targetState.skins) === signature) {
         applyRemoteMultiuserPeerSkins(latest, userId);
       }
     })();
@@ -19087,6 +19336,15 @@ function collectSkinSlotOverrides(): Partial<Record<SkinSlotKey, string>> {
   return result;
 }
 
+function isSkinAppearanceReady(props: SkinComponentProps): boolean {
+  return SKIN_SLOT_DESCRIPTORS.every((slot) => {
+    const assetId = props[slot.key];
+    return !assetId || getCachedSkinAsset(assetId) !== undefined;
+  });
+}
+
+let skinRuntimeRefreshGeneration = 0;
+
 function collectCharacterSkinTargetNodeIds(document: SceneJsonExportDocument | null | undefined): Set<string> {
   const result = new Set<string>();
   if (!document || !Array.isArray(document.nodes)) {
@@ -19201,6 +19459,7 @@ function injectMissingCharacterSkinComponents(document: SceneJsonExportDocument 
 }
 
 function refreshSkinRuntime(): void {
+  const generation = ++skinRuntimeRefreshGeneration;
   const activeKeys = new Set<string>();
   const missingAssetIds = new Set<string>();
   const skinOverrides = collectSkinSlotOverrides();
@@ -19224,7 +19483,13 @@ function refreshSkinRuntime(): void {
     const effectiveProps = characterSkinTargetNodeIds.has(nodeId)
       ? clampSkinComponentProps({ ...props, ...skinOverrides })
       : props;
-    getMissingSkinAssetIds(effectiveProps).forEach((assetId) => missingAssetIds.add(assetId));
+    getUnreadySkinAssetIds(effectiveProps).forEach((assetId) => missingAssetIds.add(assetId));
+    if (!isSkinAppearanceReady(effectiveProps)) {
+      // Keep the currently mounted appearance while every new slot loads.
+      // syncSkinRuntimeForNode() detaches old attachments before checking the
+      // cache, which must never be allowed to expose a partially dressed actor.
+      return;
+    }
     syncSkinRuntimeForNode({
       nodeId,
       componentId: component.id,
@@ -19247,7 +19512,7 @@ function refreshSkinRuntime(): void {
         remoteSkinProps[slotKey] = prefabUrl;
       }
     });
-    getMissingSkinAssetIds(remoteSkinProps).forEach((assetId) => missingAssetIds.add(assetId));
+    getUnreadySkinAssetIds(remoteSkinProps).forEach((assetId) => missingAssetIds.add(assetId));
     if (entry.lastAppliedSkinSignature) {
       activeKeys.add(`remote-peer:${userId}\u0001remote-skins`);
     }
@@ -19261,6 +19526,9 @@ function refreshSkinRuntime(): void {
       await Promise.all(requestedIds.map((assetId) => (
         getOrLoadSkinAsset(assetId, () => loadAssetObject(resourceCache, assetId))
       )));
+      if (generation !== skinRuntimeRefreshGeneration) {
+        return;
+      }
       // 外部换装资产加载完成后重新同步，使槽位挂件进入对应角色节点。
       refreshSkinRuntime();
       // 远端角色皮肤资产首次应用时可能未缓存而跳过挂载，加载完成后补挂。
@@ -25567,14 +25835,56 @@ function handlePreviewPayload(payload: ScenePreviewPayload | null) {
     resetScenePreviewRuntimeState();
     return;
   }
+  resetSkinSelectionWaitState();
   prepareScenePreviewPayload(payload);
   startRenderIfReady();
+}
+
+function clearSkinSelectionWaitTimer(): void {
+  skinSelectionWaitGeneration += 1;
+  if (skinSelectionWaitTimer !== null) {
+    clearTimeout(skinSelectionWaitTimer);
+    skinSelectionWaitTimer = null;
+  }
+}
+
+function resetSkinSelectionWaitState(): void {
+  clearSkinSelectionWaitTimer();
+  skinSelectionGateTimedOut = false;
+}
+
+function scheduleSkinSelectionReadyFallback(): void {
+  if (skinSelectionWaitTimer !== null) {
+    return;
+  }
+  const generation = ++skinSelectionWaitGeneration;
+  skinSelectionWaitTimer = setTimeout(() => {
+    if (generation !== skinSelectionWaitGeneration) {
+      return;
+    }
+    skinSelectionWaitTimer = null;
+    skinSelectionGateTimedOut = true;
+    appendSceneInitWarning('等待角色服装选择超时，场景将继续使用当前可用外观。');
+    void startRenderIfReady();
+  }, SKIN_SELECTION_READY_TIMEOUT_MS);
 }
 
 async function startRenderIfReady() {
   const payload = previewPayload.value;
   const canvas = canvasResult;
   if (!payload || !canvas) {
+    return;
+  }
+  if (shouldWaitForSkinSelection(props.skinsReady, skinSelectionGateTimedOut)) {
+    loading.value = true;
+    setSceneInitState({
+      stage: 'preparing',
+      label: '正在读取角色外观',
+      detail: '正在同步当前用户的服装选择...',
+      stagePercent: 0,
+      active: true,
+    });
+    scheduleSkinSelectionReadyFallback();
     return;
   }
 
@@ -25841,6 +26151,7 @@ function teardownRenderer() {
   clearBehaviorSounds();
   resetAnimationControllers();
   resetSkinRuntime();
+  skinAssetsPrewarmedForInitializationToken = 0;
   pendingRuntimePrefabSpawnRequests.length = 0;
   appliedRuntimePrefabSpawnKeys.clear();
   pendingDefaultSteerDriveEvent.value = null;
@@ -26800,6 +27111,7 @@ function startRenderLoop(
   }
 
   let accumulatedDelta = 0;
+
   renderScope.run(() => {
     watchEffect((onCleanup) => {
       const { cancel } = result.useFrame((delta: number) => {
@@ -26822,7 +27134,6 @@ function startRenderLoop(
         if (deltaSeconds > 0) {
           updateDriveInputRelaxation(deltaSeconds);
         }
-
         // Camera tween has priority over user controls.
         if (activeCameraWatchTween && deltaSeconds > 0) {
           applyCameraWatchTween(deltaSeconds);
@@ -27071,6 +27382,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
   if (!renderContext) {
     return;
   }
+  const preservePrewarmedSkinAssets = skinAssetsPrewarmedForInitializationToken === initializeToken;
 
   clearVehicleDriveIntroState();
 
@@ -27105,7 +27417,9 @@ function cleanupForUnrelatedSceneSwitch(): void {
   activeBehaviorDelayTimers.clear();
   clearBehaviorSounds();
   resetAnimationControllers();
-  resetSkinRuntime();
+  if (!preservePrewarmedSkinAssets) {
+    resetSkinRuntime();
+  }
   pendingRuntimePrefabSpawnRequests.length = 0;
   appliedRuntimePrefabSpawnKeys.clear();
   pendingDefaultSteerDriveEvent.value = null;
@@ -27193,12 +27507,16 @@ function cleanupForUnrelatedSceneSwitch(): void {
   setActiveMultiuserRuntimeBridge(null);
   setActiveMultiuserSceneId(null);
   resetExternalAnimationAssetCache();
-  resetSkinRuntime();
+  if (!preservePrewarmedSkinAssets) {
+    resetSkinRuntime();
+  }
+  skinAssetsPrewarmedForInitializationToken = 0;
   disposeMaterialTextureCache();
   resetAssetResolutionCaches();
   // The shared KTX2 loader holds a worker pool and a transcoder binary; drop it
   // with the scene so a scene switch cannot leak it.
   resetSharedKtx2Loader();
+  resetGltfParseWorkerPool();
   sceneAssetCache.evictIfNeeded();
   viewerResourceCache = null;
   overlaySyncForceNextUpdate = true;
@@ -27698,6 +28016,19 @@ watch(
 );
 
 watch(
+  () => props.skinsReady,
+  (ready) => {
+    if (ready !== false) {
+      const timedOutBeforeReady = skinSelectionGateTimedOut;
+      resetSkinSelectionWaitState();
+      if ((timedOutBeforeReady && !initializing) || (!timedOutBeforeReady && !currentDocument)) {
+        startRenderIfReady();
+      }
+    }
+  },
+);
+
+watch(
   () => props.runtimePrefabSpawns,
   (requests: RuntimePrefabSpawnRequest[] | undefined) => {
     if (!Array.isArray(requests) || !requests.length) {
@@ -27724,6 +28055,7 @@ defineExpose({
 });
 
 function cleanupRuntime(): void {
+  resetSkinSelectionWaitState();
   resetAllCameraAvoidanceConstraints();
   cameraBlockerRoots.length = 0;
   runtimeMemoryGuard.stop();
@@ -27745,6 +28077,7 @@ function cleanupRuntime(): void {
   clearBehaviorSounds();
   resetInfoBoardOverlay();
   resetSceneDownloadState();
+  resetGltfParseWorkerPool();
   runtimePrefabSourceCache.clear();
   waterRuntime.reset();
   clearRemoteMultiuserPeers();

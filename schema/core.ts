@@ -1740,6 +1740,14 @@ export interface SceneAssetPreloadMeshInfo {
   essential?: string[];
 }
 
+export interface SceneAssetPreloadSkinInfo {
+  /**
+   * External character assets referenced by enabled scene skin components.
+   * Runtime-selected skins are merged with this list before scene entry.
+   */
+  assetIds: string[];
+}
+
 export interface SceneSlowroadsTexturePreload {
   season: 'spring' | 'summer' | 'autumn' | 'winter';
   textureIds: string[];
@@ -1747,6 +1755,8 @@ export interface SceneSlowroadsTexturePreload {
 
 export interface SceneAssetPreloadInfo {
   mesh: SceneAssetPreloadMeshInfo;
+  /** Character appearance assets that should be ready before the scene is shown. */
+  skin?: SceneAssetPreloadSkinInfo;
   /**
    * Slow Roads seasonal textures consumed by procedural landscape components.
    * These IDs resolve through the shared SlowroadsAssetStore (CDN), not through

@@ -10,7 +10,12 @@ import { attachTerrainTextureStreamFromUrl } from './terrainTextureStream'
 // GLB/FBX parsing (GLTFLoader.parse + geometry/material construction) is CPU
 // bound and runs on the render main thread. Serialize parses so a burst of LOD
 // switches cannot stack several synchronous parses back-to-back in one frame.
-const modelParseSemaphore = new Semaphore(1)
+let modelParseSemaphore = new Semaphore(1)
+
+export function configureModelParseConcurrency(concurrency: number): void {
+  const normalized = Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 1
+  modelParseSemaphore = new Semaphore(normalized)
+}
 
 let assetImportModulePromise: Promise<typeof import('./assetImport')> | null = null
 

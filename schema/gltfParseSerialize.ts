@@ -81,9 +81,21 @@ type GeometryLike = {
   index: BufferAttributeLike | null | undefined
   morphAttributes: { position?: BufferAttributeLike[]; normal?: BufferAttributeLike[] }
 }
+type MatrixLike = {
+  elements: ArrayLike<number>
+}
+type SkeletonLike = {
+  bones: Object3DLike[]
+  boneInverses: MatrixLike[]
+}
 type Object3DLike = {
+  isBone?: boolean
   isSkinnedMesh?: boolean
   isMesh?: boolean
+  bindMode?: string
+  bindMatrix?: MatrixLike
+  bindMatrixInverse?: MatrixLike
+  skeleton?: SkeletonLike | null
   material?: MaterialLike | MaterialLike[] | null
   geometry?: GeometryLike | null
   children: Object3DLike[]
@@ -95,6 +107,11 @@ type Object3DLike = {
   userData?: Record<string, unknown>
   /** Clips attached to the object by GLTFLoader consumers (schema/loader.ts). */
   animations?: unknown
+}
+
+type SerializationContext = {
+  nextObjectId: number
+  objectIds: WeakMap<object, number>
 }
 
 type AnimationClipLike = {
@@ -328,11 +345,21 @@ async function serializeMaterial(material: MaterialLike): Promise<GltfParseMater
   }
 }
 
-async function serializeNode(object: Object3DLike): Promise<GltfParseNodeDescriptor | null> {
-  if (object.isSkinnedMesh === true) {
+function serializeMatrix(matrix: MatrixLike | null | undefined): number[] | null {
+  if (!matrix?.elements || matrix.elements.length !== 16) {
     return null
   }
+  return Array.from(matrix.elements, (value) => Number(value))
+}
 
+async function serializeNode(
+  object: Object3DLike,
+  context: SerializationContext,
+): Promise<GltfParseNodeDescriptor | null> {
+  const objectId = context.objectIds.get(object)
+  if (typeof objectId !== 'number') {
+    return null
+  }
   const isMesh = object.isMesh === true
   let geometry: GltfParseGeometryDescriptor | null = null
   let material: GltfParseMaterialDescriptor | null = null
@@ -353,9 +380,40 @@ async function serializeNode(object: Object3DLike): Promise<GltfParseNodeDescrip
     material = serializedMaterial
   }
 
+  let skin: GltfParseNodeDescriptor['skin'] = null
+  if (object.isSkinnedMesh === true) {
+    const bones = object.skeleton?.bones
+    if (!Array.isArray(bones) || bones.length === 0) {
+      return null
+    }
+    const boneObjectIds = bones.map((bone) => context.objectIds.get(bone))
+    if (boneObjectIds.some((id) => typeof id !== 'number')) {
+      return null
+    }
+    const bindMatrix = serializeMatrix(object.bindMatrix)
+    if (!bindMatrix) {
+      return null
+    }
+    const boneInverses = new Float32Array(bones.length * 16)
+    for (let index = 0; index < bones.length; index += 1) {
+      const serialized = serializeMatrix(object.skeleton?.boneInverses[index])
+      if (!serialized) {
+        return null
+      }
+      boneInverses.set(serialized, index * 16)
+    }
+    skin = {
+      boneObjectIds: boneObjectIds as number[],
+      boneInverses: Array.from(boneInverses),
+      bindMatrix,
+      bindMatrixInverse: serializeMatrix(object.bindMatrixInverse),
+      bindMode: typeof object.bindMode === 'string' ? object.bindMode : 'attached',
+    }
+  }
+
   const children: GltfParseNodeDescriptor[] = []
   for (const child of object.children) {
-    const serializedChild = await serializeNode(child)
+    const serializedChild = await serializeNode(child, context)
     if (!serializedChild) {
       return null
     }
@@ -373,12 +431,16 @@ async function serializeNode(object: Object3DLike): Promise<GltfParseNodeDescrip
   }
 
   return {
+    objectId,
     name: object.name ?? '',
     position: [object.position.x, object.position.y, object.position.z],
     quaternion: [object.quaternion.x, object.quaternion.y, object.quaternion.z, object.quaternion.w],
     scale: [object.scale.x, object.scale.y, object.scale.z],
     visible: object.visible !== false,
+    isBone: object.isBone === true,
     isMesh,
+    isSkinnedMesh: object.isSkinnedMesh === true,
+    skin,
     geometry,
     material,
     userData,
@@ -477,7 +539,24 @@ export async function serializeParsedGltfScene(
   animations: unknown = undefined,
 ): Promise<GltfParseDescriptor | null> {
   try {
-    const root = await serializeNode(scene)
+    const context: SerializationContext = {
+      nextObjectId: 1,
+      objectIds: new WeakMap<object, number>(),
+    }
+    const assignObjectId = (object: Object3DLike): void => {
+      if (context.objectIds.has(object)) {
+        return
+      }
+      context.objectIds.set(object, context.nextObjectId)
+      context.nextObjectId += 1
+      object.children.forEach(assignObjectId)
+      if (object.isSkinnedMesh === true) {
+        object.skeleton?.bones.forEach(assignObjectId)
+      }
+    }
+    assignObjectId(scene)
+
+    const root = await serializeNode(scene, context)
     if (!root) {
       return null
     }

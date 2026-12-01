@@ -78,6 +78,9 @@ const RIGHT_FOOT_PATTERNS = [
 
 const cachedObjects = new Map<string, THREE.Object3D | null>()
 const pendingLoads = new Map<string, Promise<THREE.Object3D | null>>()
+const failedLoads = new Map<string, number>()
+
+const SKIN_ASSET_FAILURE_RETRY_MS = 5000
 
 export function hasCachedSkinAsset(assetId: string): boolean {
   const normalized = typeof assetId === 'string' ? assetId.trim() : ''
@@ -107,14 +110,28 @@ export function getOrLoadSkinAsset(
   if (pending) {
     return pending
   }
+  const failedAt = failedLoads.get(normalized)
+  if (typeof failedAt === 'number' && Date.now() - failedAt < SKIN_ASSET_FAILURE_RETRY_MS) {
+    return Promise.resolve(null)
+  }
+  failedLoads.delete(normalized)
   const promise = (async () => {
     try {
       const object = await loader()
-      cachedObjects.set(normalized, object)
+      if (object) {
+        cachedObjects.set(normalized, object)
+        failedLoads.delete(normalized)
+      } else {
+        cachedObjects.delete(normalized)
+        failedLoads.set(normalized, Date.now())
+      }
       return object
     } catch (error) {
       console.warn('[SkinRuntime] Failed to load skin asset', normalized, error)
-      cachedObjects.set(normalized, null)
+      // Keep failures retryable. A permanent null entry made transient network
+      // errors survive for the whole scene lifetime.
+      cachedObjects.delete(normalized)
+      failedLoads.set(normalized, Date.now())
       return null
     } finally {
       pendingLoads.delete(normalized)
@@ -127,6 +144,20 @@ export function getOrLoadSkinAsset(
 export function resetSkinAssetCache(): void {
   cachedObjects.clear()
   pendingLoads.clear()
+  failedLoads.clear()
+}
+
+export function invalidateSkinAsset(assetId: string): void {
+  const normalized = typeof assetId === 'string' ? assetId.trim() : ''
+  if (!normalized) {
+    return
+  }
+  cachedObjects.delete(normalized)
+  failedLoads.delete(normalized)
+}
+
+export function getFailedSkinAssetIds(): string[] {
+  return Array.from(failedLoads.keys())
 }
 
 export const resetSkinRuntimeCache = resetSkinAssetCache
@@ -142,6 +173,23 @@ export function getMissingSkinAssetIds(props: SkinComponentProps | null | undefi
     missing.push(assetId)
   })
   return missing
+}
+
+/**
+ * Asset IDs whose parsed object is not ready yet. Unlike
+ * getMissingSkinAssetIds(), an in-flight load is included so callers can await
+ * it and commit the full appearance when that promise settles.
+ */
+export function getUnreadySkinAssetIds(props: SkinComponentProps | null | undefined): string[] {
+  const normalized = clampSkinComponentProps(props)
+  const unready: string[] = []
+  SKIN_SLOT_DESCRIPTORS.forEach((slot) => {
+    const assetId = normalized[slot.key]
+    if (assetId && getCachedSkinAsset(assetId) === undefined && !unready.includes(assetId)) {
+      unready.push(assetId)
+    }
+  })
+  return unready
 }
 
 // ---------------------------------------------------------------------------

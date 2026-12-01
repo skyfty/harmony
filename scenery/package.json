@@ -20,6 +20,8 @@
     "test:monotonic-clock": "node --experimental-strip-types --test tests/monotonicClock.test.mts",
     "test:waypoint-carousel": "node --experimental-strip-types --test tests/waypointCarouselScroll.test.mts",
     "test:waypoint-thumbnail": "node --experimental-strip-types --test tests/waypointThumbnailSource.test.mts",
+    "test:asset-preload-plan": "node --experimental-strip-types --test tests/assetPreloadPlan.test.mts",
+    "test:skin-selection-gate": "node --experimental-strip-types --test tests/skinSelectionGate.test.mts",
     "test:wechat-watch-snapshot": "node --experimental-strip-types --test tests/wechatWatchSnapshot.test.mts",
     "lint": "eslint --ext .ts,.vue common components",
     "lint:fix": "eslint --ext .ts,.vue common components --fix",

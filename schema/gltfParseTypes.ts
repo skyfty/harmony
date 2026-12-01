@@ -59,13 +59,25 @@ export type GltfParseGeometryDescriptor = {
   morphNormal: GltfParseAttributeDescriptor[] | null
 }
 
+export type GltfParseSkinDescriptor = {
+  boneObjectIds: number[]
+  boneInverses: number[]
+  bindMatrix: number[]
+  bindMatrixInverse: number[] | null
+  bindMode: string
+}
+
 export type GltfParseNodeDescriptor = {
+  objectId: number
   name: string
   position: [number, number, number]
   quaternion: [number, number, number, number]
   scale: [number, number, number]
   visible: boolean
+  isBone: boolean
   isMesh: boolean
+  isSkinnedMesh: boolean
+  skin: GltfParseSkinDescriptor | null
   geometry: GltfParseGeometryDescriptor | null
   material: GltfParseMaterialDescriptor | null
   userData: string | null

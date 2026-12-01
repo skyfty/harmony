@@ -6,6 +6,7 @@ import type { SceneExportEventReporter, SceneExportOptions } from '@/types/scene
 import type { SceneAssetValidationReport } from '@/utils/sceneAssetDiagnostics'
 import { findObjectByPath } from '@schema/modelAssetLoader'
 import { isIdentityNodeTransform, isLightweightImportNode } from '@schema/core'
+import { collectSceneSkinPreloadAssetIds } from '@schema/skinPreload'
 import { collectReferencedNodeIds, pruneUntouchedImportChildNodes } from '@/utils/importChildPrune'
 import { getCachedModelObject, getOrLoadModelObject } from '@schema/modelObjectCache'
 import { loadObjectFromFile } from '@schema/assetImport'
@@ -938,7 +939,7 @@ function collectEssentialAssetIdsFromNodeIds(
   return assetIds
 }
 
-function buildSceneAssetPreloadInfo(
+export function buildSceneAssetPreloadInfo(
   document: SceneJsonExportDocument,
   options: SceneExportOptions,
 ): SceneAssetPreloadInfo | undefined {
@@ -972,6 +973,7 @@ function buildSceneAssetPreloadInfo(
   const meshAssetIds = collectSourceAssetIds(nodeList)
   const scatterAssetIds = collectScatterAssetIds(nodeList)
   scatterAssetIds.forEach((assetId) => meshAssetIds.add(assetId))
+  const skinAssetIds = collectSceneSkinPreloadAssetIds(nodeList)
 
   // Build essential node ids from multiple sources, then resolve to asset ids in one place.
   // - Preloadable nodes and their subtrees
@@ -988,7 +990,7 @@ function buildSceneAssetPreloadInfo(
   const essentialAssetIds = collectEssentialAssetIdsFromNodeIds(essentialNodeIds, nodeLookup)
   essentialAssetIds.forEach((assetId) => meshAssetIds.add(assetId))
 
-  if (!meshAssetIds.size && !slowroadsTextures) {
+  if (!meshAssetIds.size && !skinAssetIds.length && !slowroadsTextures) {
     return undefined
   }
   const lazyLoad = options.lazyLoadMeshes ?? true
@@ -1009,9 +1011,11 @@ function buildSceneAssetPreloadInfo(
     meshInfo.essential = Array.from(essentialSet).sort()
   }
 
-  return slowroadsTextures
-    ? { mesh: meshInfo, slowroadsTextures }
-    : { mesh: meshInfo }
+  return {
+    mesh: meshInfo,
+    ...(skinAssetIds.length ? { skin: { assetIds: [...skinAssetIds].sort() } } : {}),
+    ...(slowroadsTextures ? { slowroadsTextures } : {}),
+  }
 }
 
 function collectSourceAssetIds(nodes: SceneNode[]): Set<string> {

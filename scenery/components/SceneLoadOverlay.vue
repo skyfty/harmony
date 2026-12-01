@@ -80,6 +80,8 @@ type SceneDownloadState = {
 type SceneInitStage =
   | 'idle'
   | 'preparing'
+  | 'preparingAppearance'
+  | 'preloadingLargeAssets'
   | 'preloadingTextures'
   | 'building'
   | 'mounting'
@@ -164,6 +166,10 @@ function resolveSceneInitTitle(stage: SceneInitStage): string {
   switch (stage) {
     case 'preparing':
       return '正在预热运行时资源';
+    case 'preparingAppearance':
+      return '正在准备角色外观';
+    case 'preloadingLargeAssets':
+      return '正在缓存场景大资产';
     case 'preloadingTextures':
       return '正在预下载景观纹理';
     case 'building':
