@@ -2220,9 +2220,6 @@ async function handleAutoFitRepeatInstanceStep(): Promise<void> {
                         @click.stop="(e) => openWallTextureDialog('body', e)"
                       />
                     </div>
-                    <p class="hint-text">
-                      Height 0 fills the Body zone. Stretch fits one image per bay/continuous wall chain; Repeat tiles continuously along the wall.
-                    </p>
                   </div>
                   <div class="wall-body-layout-grid">
                     <v-select
