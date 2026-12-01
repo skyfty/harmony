@@ -86,9 +86,6 @@ const CARD_MIN_WIDTH = 280
 const CARD_MAX_WIDTH = 460
 const WORLD_HEIGHT = 1.16
 const BILLBOARD_WORLD_Y_OFFSET = 0.55
-const BEACON_AREA_WIDTH = 24
-const BEACON_CORE_RADIUS = 3.2
-const BEACON_HALO_RADIUS = 11
 const PUNCH_BADGE_DIAMETER = 24
 const PUNCH_BADGE_GAP = 10
 const PUNCH_BADGE_TEXT = '✓'
@@ -124,34 +121,6 @@ function resolveStyle(appearance?: Partial<SignboardBillboardStyle>): SignboardB
     ...DEFAULT_SIGNBOARD_BILLBOARD_STYLE,
     ...(appearance ?? {}),
   }
-}
-
-function drawSignboardBeacon(
-  context: SignboardCanvasContext,
-  centerX: number,
-  centerY: number,
-  style: SignboardBillboardStyle,
-): void {
-  const halo = context.createRadialGradient(
-    centerX,
-    centerY,
-    0,
-    centerX,
-    centerY,
-    BEACON_HALO_RADIUS,
-  )
-  halo.addColorStop(0, style.labelColor)
-  halo.addColorStop(0.22, style.glowColor)
-  halo.addColorStop(1, 'rgba(0, 0, 0, 0)')
-  context.fillStyle = halo
-  context.beginPath()
-  context.arc(centerX, centerY, BEACON_HALO_RADIUS, 0, Math.PI * 2)
-  context.fill()
-
-  context.fillStyle = style.labelColor
-  context.beginPath()
-  context.arc(centerX, centerY, BEACON_CORE_RADIUS, 0, Math.PI * 2)
-  context.fill()
 }
 
 function measureTextWidth(context: SignboardCanvasContext, text: string): number {
@@ -241,8 +210,8 @@ function drawSignboardTexture(entry: SignboardRuntimeEntry, style: SignboardBill
   context.scale(TEXTURE_DPR, TEXTURE_DPR)
 
   if (!showText && !showPunchBadge) {
-    const cardWidth = BEACON_AREA_WIDTH + CARD_PADDING_X * 2
-    const cardHeight = Math.ceil(CARD_PADDING_Y * 2 + BEACON_HALO_RADIUS * 2)
+    const cardWidth = CARD_PADDING_X * 2
+    const cardHeight = Math.ceil(CARD_PADDING_Y * 2 + 8)
     if (entry.canvas.width !== cardWidth * TEXTURE_DPR) {
       entry.canvas.width = cardWidth * TEXTURE_DPR
     }
@@ -251,14 +220,13 @@ function drawSignboardTexture(entry: SignboardRuntimeEntry, style: SignboardBill
     }
     context.resetTransform?.()
     context.scale(TEXTURE_DPR, TEXTURE_DPR)
-    drawSignboardBeacon(context, cardWidth / 2, cardHeight / 2, style)
     entry.texture.needsUpdate = true
     entry.worldWidth = Math.max(0.9, (cardWidth / cardHeight) * WORLD_HEIGHT)
     entry.worldHeight = WORLD_HEIGHT
     return
   }
 
-  const maxTextWidth = CARD_MAX_WIDTH - CARD_PADDING_X * 2 - CONTENT_GAP - 88
+  const maxTextWidth = CARD_MAX_WIDTH - CARD_PADDING_X * 2 - CONTENT_GAP - 64
   const labelFontSize = showLabel ? fitLabelFontSize(context, label, maxTextWidth) : 24
   const distanceFontSize = showLabel ? labelFontSize : 24
   const punchBadgeFontSize = showLabel ? labelFontSize : 24
@@ -274,7 +242,7 @@ function drawSignboardTexture(entry: SignboardRuntimeEntry, style: SignboardBill
   const distanceAreaWidth = showDistance ? Math.min(Math.max(distanceWidth + 24, 72), 108) : 0
   const badgeAreaWidth = showPunchBadge ? punchBadgeDiameter + punchBadgeGap : 0
   const textGap = showLabel && showDistance ? CONTENT_GAP : 0
-  const contentWidth = BEACON_AREA_WIDTH + labelAreaWidth + textGap + distanceAreaWidth + badgeAreaWidth
+  const contentWidth = labelAreaWidth + textGap + distanceAreaWidth + badgeAreaWidth
   const minimumCardWidth = showLabel && showDistance ? CARD_MIN_WIDTH : 0
   const cardWidth = Math.min(
     CARD_MAX_WIDTH,
@@ -305,11 +273,9 @@ function drawSignboardTexture(entry: SignboardRuntimeEntry, style: SignboardBill
   context.shadowOffsetY = style.shadowOffsetY
 
   const baselineY = cardHeight / 2 + 1
-  const beaconX = CARD_PADDING_X + 8
-  const leftTextX = CARD_PADDING_X + BEACON_AREA_WIDTH + 4
+  const leftTextX = CARD_PADDING_X
   const labelRightLimit = leftTextX + labelAreaWidth
   const labelText = label.length ? label : ' '
-  drawSignboardBeacon(context, beaconX, baselineY, style)
   if (showLabel) {
     context.textAlign = 'left'
     drawOutlinedCanvasText(

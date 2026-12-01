@@ -581,6 +581,7 @@ import {
 	dispatchPerformBehaviorEvent,
 } from '@schema/behaviors/eventHelpers'
 import { resolvePerformSequenceLabel } from '@schema/behaviors/sequenceOptions'
+import { removePurposeControlButton } from '@schema/behaviors/purposeControls'
 import {
 	loadStoredPunchedNodeIds,
 	mergeStoredPunchedNodeId,
@@ -10759,6 +10760,15 @@ function handlePurposeButtonClick(entry: PurposeControlRecord, button: ShowPurpo
 			},
 		},
 		{ sequenceId: targetSequenceId },
+	)
+	if (!results.length) {
+		console.warn('[ScenePreview] Purpose button target sequence produced no events')
+		return
+	}
+	purposeControlEntries.value = removePurposeControlButton(
+		purposeControlEntries.value,
+		entry.nodeId,
+		button.id,
 	)
 	processBehaviorEvents(results)
 }

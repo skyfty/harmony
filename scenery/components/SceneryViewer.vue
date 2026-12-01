@@ -1464,6 +1464,7 @@ import {
   dispatchPerformBehaviorEvent,
 } from '@harmony/schema/behaviors/eventHelpers';
 import { resolvePerformSequenceLabel } from '@harmony/schema/behaviors/sequenceOptions';
+import { removePurposeControlButton } from '@harmony/schema/behaviors/purposeControls';
 import {
   loadStoredPunchedNodeIds,
   mergeStoredPunchedNodeId,
@@ -20519,6 +20520,16 @@ function handlePurposeButtonTap(entry: PurposeControlRecord, button: ShowPurpose
     },
     { sequenceId: targetSequenceId },
   );
+  if (!results.length) {
+    uni.showToast({ title: '目标脚本没有可执行步骤', icon: 'none' });
+    return;
+  }
+  purposeControlEntries.value = removePurposeControlButton(
+    purposeControlEntries.value,
+    entry.nodeId,
+    button.id,
+  );
+  markOverlayRuntimeDirty();
   processBehaviorEvents(results);
 }
 
