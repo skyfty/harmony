@@ -2345,6 +2345,13 @@ const behaviorSoundDistanceScratch = new THREE.Vector3()
 const nodeAnimationRuntime = new SceneAnimationRuntimeManager()
 const characterControllerAnimationRuntime = new CharacterControllerAnimationRuntimeManager()
 const characterPoseLockRuntime = new CharacterPoseLockRuntime()
+type CharacterBehaviorPoseExitState = {
+	ownerNodeId: string
+	bodyId: number | null
+}
+const characterBehaviorPoseExitStates = new Map<string, CharacterBehaviorPoseExitState>()
+const characterBehaviorCollisionTokensByBodyId = new Map<number, Set<string>>()
+const characterBehaviorCollisionQueues = new Map<number, Promise<void>>()
 const characterAutoTourRuntime = new CharacterAutoTourRuntimeManager()
 const behaviorProximityCandidates = new Map<string, BehaviorProximityCandidate>()
 const behaviorProximityState = new Map<string, BehaviorProximityState>()
@@ -8098,6 +8105,7 @@ function stopBehaviorAnimation(token: string) {
 	const cancel = activeBehaviorAnimations.get(token)
 	if (!cancel) {
 		releaseCharacterControllerBehaviorOverride(token)
+		releaseCharacterBehaviorPoseLock(token)
 		return
 	}
 	try {
@@ -8416,6 +8424,7 @@ function resetAnimationControllers(): void {
 			activeBehaviorAnimations.delete(token)
 		}
 	})
+	clearCharacterBehaviorPoseExitStates()
 	characterPoseLockRuntime.clear()
 	characterControllerAnimationRuntime.clear()
 	characterAutoTourRuntime.clear()
@@ -9845,6 +9854,7 @@ function acquireCharacterBehaviorPoseLock(
 	token: string,
 	anchorNodeId: string | null,
 	poseOffset: { x: number; y: number; z: number },
+	exitAnchorNodeId: string | null,
 ): boolean {
 	const ownerNodeId = characterControllerAnimationRuntime
 		.getControllerNodeIdsForAnimationNode(animationNodeId)[0] ?? null
@@ -9859,13 +9869,20 @@ function acquireCharacterBehaviorPoseLock(
 	if (anchorNodeId && !anchorObject) {
 		return false
 	}
+	const exitAnchorObject = exitAnchorNodeId ? nodeObjectMap.get(exitAnchorNodeId) ?? null : null
+	if (exitAnchorNodeId && !exitAnchorObject) {
+		console.warn('[ScenePreview] Character pose exit anchor is unavailable; using safe automatic exit.', {
+			exitAnchorNodeId,
+		})
+	}
 	object.updateWorldMatrix(true, false)
 	const fallbackPosition = object.getWorldPosition(new THREE.Vector3())
 	const fallbackQuaternion = object.getWorldQuaternion(new THREE.Quaternion()).normalize()
-	return characterPoseLockRuntime.acquire({
+	const acquired = characterPoseLockRuntime.acquire({
 		token,
 		nodeId: ownerNodeId,
 		anchorObject,
+		exitAnchorObject,
 		fallbackPosition,
 		fallbackQuaternion,
 		poseOffset,
@@ -9873,10 +9890,118 @@ function acquireCharacterBehaviorPoseLock(
 			applyMoveToSubjectWorldPose(ownerNodeId, position, quaternion, { log: false })
 		},
 	})
+	if (!acquired) {
+		return false
+	}
+
+	const bridgeNodeId = resolveMoveToSubjectBridgeNodeId(ownerNodeId)
+	const bodyId = bridgeNodeId ? physicsBridgeBodyIdByNodeId.get(bridgeNodeId) ?? null : null
+	const state: CharacterBehaviorPoseExitState = {
+		ownerNodeId,
+		bodyId,
+	}
+	characterBehaviorPoseExitStates.set(token, state)
+	if (typeof bodyId === 'number') {
+		acquireCharacterBehaviorCollisionLock(token, bodyId)
+	}
+	return true
 }
 
-function releaseCharacterBehaviorPoseLock(token: string): void {
+function enqueueCharacterBehaviorCollisionState(bodyId: number, enabled: boolean): void {
+	const bridge = physicsBridge
+	if (!bridge) {
+		return
+	}
+	const previous = characterBehaviorCollisionQueues.get(bodyId) ?? Promise.resolve()
+	const next = previous
+		.catch(() => undefined)
+		.then(() => bridge.setBodyCollisionEnabled({ bodyId, enabled }))
+		.then(() => undefined)
+		.catch((error) => {
+			console.warn('[ScenePreview] Failed to update seated character collision', error)
+		})
+	characterBehaviorCollisionQueues.set(bodyId, next)
+	void next.finally(() => {
+		if (characterBehaviorCollisionQueues.get(bodyId) === next) {
+			characterBehaviorCollisionQueues.delete(bodyId)
+		}
+	})
+}
+
+function acquireCharacterBehaviorCollisionLock(token: string, bodyId: number): void {
+	let tokens = characterBehaviorCollisionTokensByBodyId.get(bodyId)
+	if (!tokens) {
+		tokens = new Set<string>()
+		characterBehaviorCollisionTokensByBodyId.set(bodyId, tokens)
+	}
+	tokens.add(token)
+	enqueueCharacterBehaviorCollisionState(bodyId, false)
+}
+
+function releaseCharacterBehaviorCollisionLock(token: string, bodyId: number): void {
+	const tokens = characterBehaviorCollisionTokensByBodyId.get(bodyId)
+	if (!tokens) {
+		return
+	}
+	tokens.delete(token)
+	if (tokens.size > 0) {
+		return
+	}
+	characterBehaviorCollisionTokensByBodyId.delete(bodyId)
+	enqueueCharacterBehaviorCollisionState(bodyId, true)
+}
+
+function releaseCharacterBehaviorPoseLock(token: string, restorePosition = true): void {
+	const exitState = characterBehaviorPoseExitStates.get(token)
+	if (exitState) {
+		if (restorePosition) {
+			const controller = resolveCharacterControllerComponent(resolveNodeById(exitState.ownerNodeId))
+			const collider = clampCharacterControllerComponentProps(controller?.props ?? null)
+			const desiredDirection = typeof characterDesiredInputYaw === 'number'
+				&& Number.isFinite(characterDesiredInputYaw)
+				? {
+					x: Math.sin(characterDesiredInputYaw),
+					y: 0,
+					z: Math.cos(characterDesiredInputYaw),
+				}
+				: null
+			const exitPose = characterPoseLockRuntime.resolveExitPose(token, {
+				colliderRadius: collider.colliderRadius,
+				colliderHeight: collider.colliderHeight,
+				desiredDirection,
+			})
+			if (exitPose) {
+				const bindingKind = resolveMoveToSubjectBinding(exitState.ownerNodeId)?.bindingKind ?? null
+				const forwardAxis = resolveMoveToSubjectForwardAxis(exitState.ownerNodeId, bindingKind)
+				const alignedQuaternion = resolveMoveToAlignedQuaternionForLocalForwardAxis(
+					exitPose.quaternion,
+					forwardAxis,
+				)
+				applyMoveToSubjectWorldPose(
+					exitState.ownerNodeId,
+					exitPose.position,
+					alignedQuaternion,
+					{ log: false },
+				)
+			} else {
+				console.warn('[ScenePreview] Character pose exit could not resolve a safe standing pose.', {
+					token,
+					ownerNodeId: exitState.ownerNodeId,
+				})
+			}
+		}
+		characterBehaviorPoseExitStates.delete(token)
+		if (typeof exitState.bodyId === 'number') {
+			releaseCharacterBehaviorCollisionLock(token, exitState.bodyId)
+		}
+	}
 	characterPoseLockRuntime.release(token)
+}
+
+function clearCharacterBehaviorPoseExitStates(): void {
+	Array.from(characterBehaviorPoseExitStates.keys()).forEach((token) => {
+		releaseCharacterBehaviorPoseLock(token, false)
+	})
 }
 
 function resolveMoveToSubjectForwardAxis(subjectNodeId: string, bindingKind: string | null): THREE.Vector3 {
@@ -18355,6 +18480,7 @@ onBeforeUnmount(() => {
 		}
 	})
 	activeBehaviorAnimations.clear()
+	clearCharacterBehaviorPoseExitStates()
 	characterPoseLockRuntime.clear()
 	characterControllerAnimationRuntime.clear()
 	characterAutoTourRuntime.clear()

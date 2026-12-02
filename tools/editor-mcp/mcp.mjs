@@ -428,7 +428,7 @@ async function main() {
     HARMONY_AGENT_TOOLS.behavior,
     'behavior',
     'Edit Harmony behaviors',
-    'Replace or validate behavior event and action sequences without writing runtime internals.',
+    'Replace or validate behavior event and action sequences without writing runtime internals. Use configure_pose_exit to create or reuse a held character pose exit anchor and bind it to one playAnimation step atomically.',
   )
   domainTool(
     HARMONY_AGENT_TOOLS.guideRoute,
@@ -544,6 +544,17 @@ async function main() {
       },
     },
     async () => executeTool(() => call('scene.save', {})),
+  )
+
+  server.registerTool(
+    HARMONY_AGENT_TOOLS.previewRefresh,
+    {
+      title: 'Refresh Harmony preview',
+      description: 'Broadcast the current Editor scene to open Preview and SceneViewer tabs without changing the scene revision.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async () => executeTool(() => call('preview.refresh', {})),
   )
 
   server.registerTool(

@@ -72,6 +72,7 @@ Generic writes:
 - `harmony_asset_delete`
 - `harmony_history`
 - `harmony_save_scene`
+- `harmony_preview_refresh`
 
 `harmony_asset_reference_repair` runs in `preview` mode by default and lists safe derived-reference repairs without changing the scene. `apply` requires `expectedRevision` and atomically updates stale Surface Image albedo references or instanced-node source references in one undoable revision. References with no resolved authoritative asset remain listed as unresolved instead of being guessed.
 
@@ -84,11 +85,18 @@ Domain writes:
 - `harmony_actor_edit`
 - `harmony_house_rig_edit`
 
+`harmony_behavior_edit` action `configure_pose_exit` atomically creates or
+reuses a floor anchor and binds it to a `playAnimation` step with
+`holdCharacterPose=true`. The character is moved to this anchor before movement
+resumes, preventing its collision capsule from being released inside a seat.
+
 Component schemas report whether a component uses generic or domain editing. Generic writes reject protected complex fields with `FIELD_REQUIRES_DOMAIN_TOOL`.
 
 `harmony_asset_import_local` imports absolute local file paths into the current scene AssetsPanel catalog. It supports images, textures, models, and generic files, reuses the Editor's local cache and thumbnail pipeline, de-duplicates by content hash, and records a successful batch as one undoable asset-catalog revision. The limits are 20 files, 16 MB per file, and 32 MB decoded per batch. This imports scene-local assets only; it does not upload them to the resource server.
 
 `harmony_asset_delete` atomically removes up to 20 unreferenced local assets from the current scene catalog. It rejects stale revisions, internal assets, and assets still referenced by nodes, components, materials, or registry paths. Cache data is retained so scene-history undo can restore the catalog entry, and callers must invoke `harmony_save_scene` explicitly after verification.
+
+`harmony_preview_refresh` broadcasts the current in-memory scene to open Preview and SceneViewer tabs without changing the scene revision. Use it before runtime-only interaction checks when the browser cannot enter Preview through the Editor button.
 
 `harmony_camera_control` can read the live Three.js camera or set position, target, FOV, distance, orbit angles, projection, navigation mode, and named presets. `harmony_tool_control` reads and activates the same transform and viewport build tools exposed by the Editor UI.
 

@@ -36,6 +36,7 @@ try {
     'harmony_apply_operations',
     'harmony_history',
     'harmony_save_scene',
+    'harmony_preview_refresh',
     'harmony_viewport_screenshot',
     'harmony_camera_control',
     'harmony_tool_control',

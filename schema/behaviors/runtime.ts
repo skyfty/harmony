@@ -274,6 +274,7 @@ export type BehaviorRuntimeEvent =
       waitForCompletion: boolean
       holdCharacterPose?: boolean
       poseAnchorNodeId?: string | null
+      poseExitAnchorNodeId?: string | null
       poseOffset?: { x: number; y: number; z: number }
       token?: string
     }
@@ -961,6 +962,7 @@ function createAnimationEvent(
     waitForCompletion,
     holdCharacterPose: Boolean(params?.holdCharacterPose),
     poseAnchorNodeId: params?.poseAnchorNodeId?.trim() || null,
+    poseExitAnchorNodeId: params?.poseExitAnchorNodeId?.trim() || null,
     poseOffset: {
       x: typeof poseOffset?.x === 'number' && Number.isFinite(poseOffset.x) ? poseOffset.x : 0,
       y: typeof poseOffset?.y === 'number' && Number.isFinite(poseOffset.y) ? poseOffset.y : 0,

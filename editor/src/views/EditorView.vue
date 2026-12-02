@@ -1108,7 +1108,10 @@ async function captureViewportScreenshot(): Promise<Blob | null> {
   }
 }
 
-useEditorAgentBridgeLifecycle({ captureScreenshot: captureViewportScreenshot })
+useEditorAgentBridgeLifecycle({
+  captureScreenshot: captureViewportScreenshot,
+  refreshPreview: broadcastCurrentScenePreview,
+})
 
 
 function openPublishDialog() {
@@ -1638,6 +1641,15 @@ async function broadcastScenePreview(document: StoredSceneDocument, isStale?: ()
   } catch (error) {
     console.warn('[SceneStore] Failed to broadcast preview update', error)
   }
+}
+
+async function broadcastCurrentScenePreview(): Promise<void> {
+  const sceneId = sceneStore.currentSceneId
+  if (!sceneId) {
+    throw new Error('No active scene to broadcast')
+  }
+  const snapshot = sceneStore.createSceneDocumentSnapshot()
+  await broadcastScenePreview(snapshot)
 }
  
 

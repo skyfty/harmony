@@ -1125,6 +1125,12 @@ export interface PlayAnimationBehaviorParams {
   holdCharacterPose?: boolean
   /** Optional node used as the pose anchor. Null captures the current character pose. */
   poseAnchorNodeId?: string | null
+  /**
+   * Optional floor anchor used when the held pose is released. The character is
+   * moved here before control is returned so the controller never resumes
+   * movement inside the seat collider.
+   */
+  poseExitAnchorNodeId?: string | null
   /** Local-space offset applied relative to the pose anchor. */
   poseOffset?: Vector3Like | null
 }

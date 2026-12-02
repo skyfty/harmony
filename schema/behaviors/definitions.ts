@@ -671,6 +671,7 @@ const scriptDefinitions: BehaviorScriptDefinition[] = [
         waitForCompletion: false,
         holdCharacterPose: false,
         poseAnchorNodeId: null,
+        poseExitAnchorNodeId: null,
         poseOffset: { x: 0, y: 0, z: 0 },
       }
     },
@@ -1336,6 +1337,7 @@ function cloneScriptBinding(binding: SceneBehaviorScriptBinding): SceneBehaviorS
           waitForCompletion: loop ? false : Boolean(params?.waitForCompletion),
           holdCharacterPose: Boolean(params?.holdCharacterPose),
           poseAnchorNodeId: normalizeTargetNodeId(params?.poseAnchorNodeId),
+          poseExitAnchorNodeId: normalizeTargetNodeId(params?.poseExitAnchorNodeId),
           poseOffset: normalizeVector3Like(params?.poseOffset) ?? { x: 0, y: 0, z: 0 },
         },
       }
@@ -1835,6 +1837,7 @@ export function ensureBehaviorParams(
             waitForCompletion: loop ? false : Boolean(params?.waitForCompletion),
             holdCharacterPose: Boolean(params?.holdCharacterPose),
             poseAnchorNodeId: normalizeTargetNodeId(params?.poseAnchorNodeId),
+            poseExitAnchorNodeId: normalizeTargetNodeId(params?.poseExitAnchorNodeId),
             poseOffset: normalizeVector3Like(params?.poseOffset) ?? { x: 0, y: 0, z: 0 },
           },
         }

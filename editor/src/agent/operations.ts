@@ -8,6 +8,8 @@ import {
   type SceneMaterialTextureSlot,
   type SceneMaterialType,
   type SceneAssetRegistryEntry,
+  type BehaviorComponentProps,
+  type SceneBehavior,
   type SceneNode,
   type SceneNodeComponentState,
   type SceneNodeMaterial,
@@ -1788,6 +1790,121 @@ async function executeDomainOperation(
     }
     case 'behavior': {
       const nodeId = readString(args, 'nodeId')
+      if (operation.action === 'configure_pose_exit') {
+        const behaviorId = readString(args, 'behaviorId')
+        const node = findNodeOrThrow(store, nodeId)
+        const component = resolveComponent(
+          node,
+          typeof args.componentId === 'string' ? args.componentId : undefined,
+          'behavior',
+        )
+        const props = component.props as unknown as BehaviorComponentProps
+        const behaviors = Array.isArray(props.behaviors) ? props.behaviors : []
+        const behaviorIndex = behaviors.findIndex((step) => step.id === behaviorId)
+        if (behaviorIndex < 0) {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            `Behavior step ${behaviorId} was not found`,
+          )
+        }
+        const behavior = behaviors[behaviorIndex]!
+        if (behavior.script.type !== 'playAnimation') {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            `Behavior step ${behaviorId} must use playAnimation`,
+          )
+        }
+        const playParams = behavior.script.params
+        if (playParams.holdCharacterPose !== true) {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            `Behavior step ${behaviorId} must hold the character pose`,
+          )
+        }
+        if (!isRecord(args.exitAnchor)) {
+          throw new AgentBridgeError('VALIDATION_FAILED', 'exitAnchor must be an object')
+        }
+
+        let exitAnchorNodeId: string
+        const requestedExitAnchorNodeId = typeof args.exitAnchor.nodeId === 'string'
+          ? args.exitAnchor.nodeId.trim()
+          : ''
+        if (requestedExitAnchorNodeId) {
+          exitAnchorNodeId = findNodeOrThrow(store, requestedExitAnchorNodeId).id
+        } else {
+          const name = typeof args.exitAnchor.name === 'string'
+            ? args.exitAnchor.name.trim()
+            : ''
+          if (!name) {
+            throw new AgentBridgeError(
+              'VALIDATION_FAILED',
+              'exitAnchor.name is required when exitAnchor.nodeId is omitted',
+            )
+          }
+          if (!isRecord(args.exitAnchor.local)) {
+            throw new AgentBridgeError(
+              'VALIDATION_FAILED',
+              'exitAnchor.local must be an object',
+            )
+          }
+          const parentId = typeof args.exitAnchor.parentId === 'string'
+            ? args.exitAnchor.parentId.trim() || null
+            : null
+          if (parentId) {
+            findNodeOrThrow(store, parentId)
+          }
+          const object = new THREE.Object3D()
+          object.name = name
+          const position = asVector3(args.exitAnchor.local.position, 'exitAnchor.local.position')
+          const rotation = args.exitAnchor.local.rotation === undefined
+            ? undefined
+            : asVector3(args.exitAnchor.local.rotation, 'exitAnchor.local.rotation')
+          const scale = args.exitAnchor.local.scale === undefined
+            ? undefined
+            : asVector3(args.exitAnchor.local.scale, 'exitAnchor.local.scale')
+          const anchorNode = store.addSceneNode({
+            nodeType: 'Empty',
+            object,
+            name,
+            parentId: parentId ?? undefined,
+            position,
+            ...(rotation ? { rotation } : {}),
+            ...(scale ? { scale } : {}),
+          })
+          exitAnchorNodeId = anchorNode.id
+        }
+
+        if (exitAnchorNodeId === playParams.poseAnchorNodeId) {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            'poseExitAnchorNodeId must differ from poseAnchorNodeId',
+          )
+        }
+        const nextBehaviors: SceneBehavior[] = behaviors.map((step, index) => (
+          index === behaviorIndex
+            ? {
+                ...step,
+                script: ensureBehaviorParams({
+                  type: 'playAnimation',
+                  params: {
+                    ...playParams,
+                    poseExitAnchorNodeId: exitAnchorNodeId,
+                  },
+                }),
+              }
+            : step
+        ))
+        const changed = store.updateNodeComponentProps(nodeId, component.id, {
+          behaviors: nextBehaviors,
+        })
+        return {
+          changed,
+          nodeId,
+          componentId: component.id,
+          behaviorId,
+          exitAnchorNodeId,
+        }
+      }
       if (operation.action === 'replace') {
         const behaviors = args.behaviors
         if (!Array.isArray(behaviors)) {

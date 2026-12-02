@@ -32,6 +32,7 @@ const params = computed<PlayAnimationBehaviorParams>(() => ({
   waitForCompletion: props.modelValue?.waitForCompletion ?? false,
   holdCharacterPose: props.modelValue?.holdCharacterPose ?? false,
   poseAnchorNodeId: props.modelValue?.poseAnchorNodeId ?? null,
+  poseExitAnchorNodeId: props.modelValue?.poseExitAnchorNodeId ?? null,
   poseOffset: {
     x: props.modelValue?.poseOffset?.x ?? 0,
     y: props.modelValue?.poseOffset?.y ?? 0,
@@ -57,6 +58,7 @@ function updateTarget(nodeId: string | null) {
     waitForCompletion: nodeId ? params.value.waitForCompletion : false,
     holdCharacterPose: nodeId ? params.value.holdCharacterPose : false,
     poseAnchorNodeId: nodeId ? params.value.poseAnchorNodeId : null,
+    poseExitAnchorNodeId: nodeId ? params.value.poseExitAnchorNodeId : null,
     poseOffset: params.value.poseOffset,
   })
 }
@@ -69,6 +71,7 @@ function updateClip(clipName: string | null) {
     waitForCompletion: params.value.waitForCompletion,
     holdCharacterPose: params.value.holdCharacterPose,
     poseAnchorNodeId: params.value.poseAnchorNodeId,
+    poseExitAnchorNodeId: params.value.poseExitAnchorNodeId,
     poseOffset: params.value.poseOffset,
   })
 }
@@ -81,6 +84,7 @@ function updateLoop(loop: boolean) {
     waitForCompletion: loop ? false : params.value.waitForCompletion,
     holdCharacterPose: params.value.holdCharacterPose,
     poseAnchorNodeId: params.value.poseAnchorNodeId,
+    poseExitAnchorNodeId: params.value.poseExitAnchorNodeId,
     poseOffset: params.value.poseOffset,
   })
 }
@@ -93,6 +97,7 @@ function updateWait(wait: boolean) {
     waitForCompletion: wait,
     holdCharacterPose: params.value.holdCharacterPose,
     poseAnchorNodeId: params.value.poseAnchorNodeId,
+    poseExitAnchorNodeId: params.value.poseExitAnchorNodeId,
     poseOffset: params.value.poseOffset,
   })
 }
@@ -105,6 +110,7 @@ function updateHoldCharacterPose(holdCharacterPose: boolean) {
     waitForCompletion: params.value.waitForCompletion,
     holdCharacterPose,
     poseAnchorNodeId: holdCharacterPose ? params.value.poseAnchorNodeId : null,
+    poseExitAnchorNodeId: holdCharacterPose ? params.value.poseExitAnchorNodeId : null,
     poseOffset: holdCharacterPose ? params.value.poseOffset : { x: 0, y: 0, z: 0 },
   })
 }
@@ -117,6 +123,20 @@ function updatePoseAnchor(poseAnchorNodeId: string | null) {
     waitForCompletion: params.value.waitForCompletion,
     holdCharacterPose: params.value.holdCharacterPose,
     poseAnchorNodeId,
+    poseExitAnchorNodeId: params.value.poseExitAnchorNodeId,
+    poseOffset: params.value.poseOffset,
+  })
+}
+
+function updatePoseExitAnchor(poseExitAnchorNodeId: string | null) {
+  updateParams({
+    targetNodeId: params.value.targetNodeId,
+    clipName: params.value.clipName,
+    loop: params.value.loop,
+    waitForCompletion: params.value.waitForCompletion,
+    holdCharacterPose: params.value.holdCharacterPose,
+    poseAnchorNodeId: params.value.poseAnchorNodeId,
+    poseExitAnchorNodeId,
     poseOffset: params.value.poseOffset,
   })
 }
@@ -133,6 +153,7 @@ function updatePoseOffset(axis: 'x' | 'y' | 'z', value: string | number) {
     waitForCompletion: params.value.waitForCompletion,
     holdCharacterPose: params.value.holdCharacterPose,
     poseAnchorNodeId: params.value.poseAnchorNodeId,
+    poseExitAnchorNodeId: params.value.poseExitAnchorNodeId,
     poseOffset: {
       x: params.value.poseOffset?.x ?? 0,
       y: params.value.poseOffset?.y ?? 0,
@@ -330,6 +351,14 @@ onBeforeUnmount(() => {
           @update:modelValue="updatePoseAnchor"
           @pick-state-change="handlePickStateChange"
         />
+        <NodePicker
+          :model-value="params.poseExitAnchorNodeId"
+          pick-hint="Select an optional floor anchor used when movement releases the pose."
+          placeholder="Automatic safe exit"
+          selection-hint="The character is moved to this anchor before movement resumes."
+          @update:modelValue="updatePoseExitAnchor"
+          @pick-state-change="handlePickStateChange"
+        />
         <div class="play-animation-params__offset-grid">
           <v-text-field
             :model-value="params.poseOffset?.x ?? 0"
@@ -360,7 +389,7 @@ onBeforeUnmount(() => {
           />
         </div>
         <div class="play-animation-params__hint">
-          The offset is applied in anchor-local space. Local movement releases the pose lock.
+          The offset is applied in anchor-local space. Local movement exits through the pose exit anchor before control resumes.
         </div>
       </div>
     </div>

@@ -132,4 +132,50 @@ describe('CharacterPoseLockRuntime', () => {
     applyPhysicsFrame(3.8)
     expect(target.position.y).toBeCloseTo(3.8, 5)
   })
+
+  it('resolves an explicit exit anchor to a grounded character body pose', () => {
+    const runtime = new CharacterPoseLockRuntime()
+    const anchor = new THREE.Object3D()
+    const exitAnchor = new THREE.Object3D()
+    anchor.position.set(0, 3, 0)
+    exitAnchor.position.set(2, 1, 4)
+
+    expect(runtime.acquire({
+      token: 'seat-lock',
+      nodeId: 'character',
+      anchorObject: anchor,
+      exitAnchorObject: exitAnchor,
+      fallbackPosition: new THREE.Vector3(0, 3, 0),
+      fallbackQuaternion: new THREE.Quaternion(),
+      applyWorldPose: () => {},
+    })).toBe(true)
+
+    const exitPose = runtime.resolveExitPose('seat-lock', {
+      colliderRadius: 0.35,
+      colliderHeight: 1.7,
+    })
+    expect(exitPose?.position.toArray()).toEqual([2, 1.85, 4])
+    expect(exitPose?.usedExitAnchor).toBe(true)
+  })
+
+  it('shifts the pre-lock pose outside the seat when no explicit exit anchor exists', () => {
+    const runtime = new CharacterPoseLockRuntime()
+    const fallbackQuaternion = new THREE.Quaternion()
+    runtime.acquire({
+      token: 'seat-lock',
+      nodeId: 'character',
+      fallbackPosition: new THREE.Vector3(3, 4, 5),
+      fallbackQuaternion,
+      applyWorldPose: () => {},
+    })
+
+    const exitPose = runtime.resolveExitPose('seat-lock', {
+      colliderRadius: 0.35,
+      colliderHeight: 1.7,
+      desiredDirection: { x: 1, y: 0, z: 0 },
+    })
+    expect(exitPose?.position.toArray()).toEqual([3.9, 4, 5])
+    expect(exitPose?.quaternion.angleTo(fallbackQuaternion)).toBeCloseTo(0, 6)
+    expect(exitPose?.usedExitAnchor).toBe(false)
+  })
 })

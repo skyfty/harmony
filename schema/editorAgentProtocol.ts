@@ -79,6 +79,7 @@ export interface HarmonyAgentCapabilities {
   tools: string[]
   componentProfiles: HarmonyAgentComponentProfile[]
   screenshots: boolean
+  previewRefresh: boolean
   maxOperations: number
   maxRequestBytes: number
   maxAssetImportBytes: number
@@ -581,6 +582,13 @@ export interface HarmonySaveResult {
   updatedAt: string | null
 }
 
+export interface HarmonyPreviewRefreshResult {
+  broadcast: boolean
+  sceneId: string | null
+  sceneRevision: number
+  timestamp: string
+}
+
 export interface HarmonyScreenshotResult {
   mimeType: 'image/png' | 'image/jpeg'
   base64: string
@@ -676,6 +684,7 @@ export const HARMONY_AGENT_METHODS = {
   sceneApply: 'scene.apply',
   history: 'history.apply',
   save: 'scene.save',
+  previewRefresh: 'preview.refresh',
   screenshot: 'viewport.screenshot',
   cameraGet: 'camera.get',
   cameraSet: 'camera.set',
@@ -697,6 +706,7 @@ export const HARMONY_AGENT_TOOLS = {
   apply: 'harmony_apply_operations',
   history: 'harmony_history',
   save: 'harmony_save_scene',
+  previewRefresh: 'harmony_preview_refresh',
   screenshot: 'harmony_viewport_screenshot',
   camera: 'harmony_camera_control',
   tool: 'harmony_tool_control',

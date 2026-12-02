@@ -136,6 +136,7 @@ export type HandleBehaviorPlayAnimationEventDeps<TRetryHandle = ReturnType<typeo
 		token: string,
 		anchorNodeId: string | null,
 		poseOffset: { x: number; y: number; z: number },
+		exitAnchorNodeId: string | null,
 	) => boolean
 	releaseCharacterPoseLock?: (token: string) => void
 	restartDefaultAnimation: (nodeId: string) => void
@@ -200,6 +201,7 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 			playbackToken,
 			event.poseAnchorNodeId ?? null,
 			event.poseOffset ?? { x: 0, y: 0, z: 0 },
+			event.poseExitAnchorNodeId ?? null,
 		) === true
 		if (!poseLocked) {
 			deps.releaseCharacterControllerBehaviorOverride(playbackToken)
