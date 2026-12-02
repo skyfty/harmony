@@ -9155,8 +9155,12 @@ function scheduleCharacterControllerAnimationResync(nodeId: string): void {
 	characterControllerAnimationRuntime.scheduleResync(nodeId)
 }
 
-function acquireCharacterControllerBehaviorOverride(nodeId: string, token: string | null | undefined): void {
-	characterControllerAnimationRuntime.acquireBehaviorOverride(nodeId, token)
+function acquireCharacterControllerBehaviorOverride(
+	nodeId: string,
+	token: string | null | undefined,
+	options?: { deferMovementInterruptUntilNeutral?: boolean },
+): void {
+	characterControllerAnimationRuntime.acquireBehaviorOverride(nodeId, token, options)
 }
 
 function releaseCharacterControllerBehaviorOverride(token: string | null | undefined): void {

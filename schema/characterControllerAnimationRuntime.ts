@@ -30,6 +30,7 @@ export type CharacterControllerAnimationRuntimeEntry = {
 	animationNodeId: string
 	props: CharacterControllerComponentProps
 	behaviorOverrideTokens: Set<string>
+	behaviorOverrideAwaitingNeutralInput: Set<string>
 	lastAutoClipName: string | null
 	lastAutoLoop: boolean | null
 	lastLocomotionSlot: CharacterLocomotionSlot | null
@@ -40,6 +41,14 @@ export type CharacterControllerAnimationRuntimeEntry = {
 	jumpStartAtMs: number | null
 	landAtMs: number | null
 	forceResync: boolean
+}
+
+export type AcquireBehaviorOverrideOptions = {
+	/**
+	 * Ignore movement input that was already held when the behavior acquired
+	 * control. The next movement after input returns to neutral interrupts it.
+	 */
+	deferMovementInterruptUntilNeutral?: boolean
 }
 
 export type CharacterControllerAnimationInputState = {
@@ -191,7 +200,11 @@ export class CharacterControllerAnimationRuntimeManager {
 		this.overrideNodeIdsByToken.clear()
 	}
 
-	acquireBehaviorOverride(nodeId: string, token: string | null | undefined): void {
+	acquireBehaviorOverride(
+		nodeId: string,
+		token: string | null | undefined,
+		options: AcquireBehaviorOverrideOptions = {},
+	): void {
 		if (!token) {
 			return
 		}
@@ -201,7 +214,16 @@ export class CharacterControllerAnimationRuntimeManager {
 			return
 		}
 		ownerNodeIds.forEach((ownerNodeId) => {
-			this.entries.get(ownerNodeId)?.behaviorOverrideTokens.add(token)
+			const entry = this.entries.get(ownerNodeId)
+			if (!entry) {
+				return
+			}
+			entry.behaviorOverrideTokens.add(token)
+			if (options.deferMovementInterruptUntilNeutral === true) {
+				entry.behaviorOverrideAwaitingNeutralInput.add(token)
+			} else {
+				entry.behaviorOverrideAwaitingNeutralInput.delete(token)
+			}
 		})
 		this.overrideNodeIdsByToken.set(token, new Set(ownerNodeIds))
 	}
@@ -217,6 +239,7 @@ export class CharacterControllerAnimationRuntimeManager {
 		}
 		ownerNodeIds.forEach((ownerNodeId) => {
 			const entry = this.entries.get(ownerNodeId)
+			entry?.behaviorOverrideAwaitingNeutralInput.delete(token)
 			if (entry?.behaviorOverrideTokens.delete(token)) {
 				this.scheduleResync(ownerNodeId)
 			}
@@ -248,6 +271,8 @@ export class CharacterControllerAnimationRuntimeManager {
 				animationNodeId: normalizeNodeId(component.props?.targetNodeId) ?? nodeId,
 				props: clampCharacterControllerComponentProps(component.props),
 				behaviorOverrideTokens: previous?.behaviorOverrideTokens ?? new Set<string>(),
+				behaviorOverrideAwaitingNeutralInput:
+					previous?.behaviorOverrideAwaitingNeutralInput ?? new Set<string>(),
 				lastAutoClipName: previous?.lastAutoClipName ?? null,
 				lastAutoLoop: previous?.lastAutoLoop ?? null,
 				lastLocomotionSlot: previous?.lastLocomotionSlot ?? null,
@@ -288,10 +313,18 @@ export class CharacterControllerAnimationRuntimeManager {
 			const movementMagnitude = resolveCharacterControlMovementMagnitude(moveX, moveZ)
 			if (entry.behaviorOverrideTokens.size > 0) {
 				if (input.locallyControlled !== false && movementMagnitude > 0.05) {
-					host.interruptBehaviorAnimations?.(
-						nodeId,
-						Array.from(entry.behaviorOverrideTokens),
-					)
+					const interruptibleTokens = Array.from(entry.behaviorOverrideTokens)
+						.filter((token) => !entry.behaviorOverrideAwaitingNeutralInput.has(token))
+					if (interruptibleTokens.length > 0) {
+						host.interruptBehaviorAnimations?.(nodeId, interruptibleTokens)
+					}
+				} else {
+					/**
+					 * A behavior can start while the movement key that triggered it
+					 * is still held. Once that input is released, re-arm normal
+					 * movement interruption for any subsequent input.
+					 */
+					entry.behaviorOverrideAwaitingNeutralInput.clear()
 				}
 				if (entry.behaviorOverrideTokens.size > 0) {
 					return

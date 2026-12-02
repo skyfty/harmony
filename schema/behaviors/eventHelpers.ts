@@ -125,7 +125,11 @@ export type HandleBehaviorPlayAnimationEventDeps<TRetryHandle = ReturnType<typeo
 	) => THREE.AnimationAction | null
 	stopBehaviorAnimation: (token: string) => void
 	isCharacterControllerAnimationNode: (nodeId: string) => boolean
-	acquireCharacterControllerBehaviorOverride: (nodeId: string, token: string | undefined) => void
+	acquireCharacterControllerBehaviorOverride: (
+		nodeId: string,
+		token: string | undefined,
+		options?: { deferMovementInterruptUntilNeutral?: boolean },
+	) => void
 	releaseCharacterControllerBehaviorOverride: (token: string) => void
 	acquireCharacterPoseLock?: (
 		nodeId: string,
@@ -184,10 +188,12 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 	const playbackToken = buildBehaviorAnimationPlaybackToken(targetNodeId)
 	deps.stopBehaviorAnimation(playbackToken)
 	const isCharacterControlledTarget = deps.isCharacterControllerAnimationNode(targetNodeId)
-	if (isCharacterControlledTarget) {
-		deps.acquireCharacterControllerBehaviorOverride(targetNodeId, playbackToken)
-	}
 	const shouldLockCharacterPose = Boolean(event.holdCharacterPose) && isCharacterControlledTarget
+	if (isCharacterControlledTarget) {
+		deps.acquireCharacterControllerBehaviorOverride(targetNodeId, playbackToken, {
+			deferMovementInterruptUntilNeutral: shouldLockCharacterPose,
+		})
+	}
 	if (shouldLockCharacterPose) {
 		const poseLocked = deps.acquireCharacterPoseLock?.(
 			targetNodeId,
