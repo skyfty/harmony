@@ -68,9 +68,12 @@ Generic writes:
 
 - `harmony_apply_operations`
 - `harmony_asset_import_local`
+- `harmony_asset_reference_repair`
 - `harmony_asset_delete`
 - `harmony_history`
 - `harmony_save_scene`
+
+`harmony_asset_reference_repair` runs in `preview` mode by default and lists safe derived-reference repairs without changing the scene. `apply` requires `expectedRevision` and atomically updates stale Surface Image albedo references or instanced-node source references in one undoable revision. References with no resolved authoritative asset remain listed as unresolved instead of being guessed.
 
 Domain writes:
 

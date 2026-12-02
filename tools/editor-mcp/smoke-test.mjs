@@ -30,6 +30,7 @@ try {
     'harmony_scene_query',
     'harmony_asset_diagnostics',
     'harmony_asset_registry_edit',
+    'harmony_asset_reference_repair',
     'harmony_catalog_search',
     'harmony_component_schema',
     'harmony_apply_operations',

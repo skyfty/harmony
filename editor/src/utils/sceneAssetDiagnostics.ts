@@ -639,6 +639,7 @@ export function inspectSceneAssetResolution(
   scene: AssetLookupScene,
   assetId: string,
   assetRegistry: Record<string, SceneAssetRegistryEntry> = scene.assetRegistry ?? {},
+  options: { includeReferences?: boolean } = {},
 ): {
   requestedAssetId: string
   canonicalAssetId: string
@@ -656,11 +657,13 @@ export function inspectSceneAssetResolution(
   const canonicalAssetId = resolution.canonicalAssetId ?? requestedAssetId
   const { entry, origin } = resolveEffectiveRegistryEntryWithOrigin(scene, assetRegistry, requestedAssetId)
   const runtimeValid = isValidRegistryEntry(entry)
-  const references = collectSceneAssetReferenceRecords(scene).filter((reference) => (
-    reference.assetId === requestedAssetId
-    || reference.assetId === canonicalAssetId
-    || (normalizeDiagnosticAssetId(reference.assetId, assetRegistry) ?? reference.assetId) === canonicalAssetId
-  ))
+  const references = options.includeReferences === false
+    ? []
+    : collectSceneAssetReferenceRecords(scene).filter((reference) => (
+      reference.assetId === requestedAssetId
+      || reference.assetId === canonicalAssetId
+      || (normalizeDiagnosticAssetId(reference.assetId, assetRegistry) ?? reference.assetId) === canonicalAssetId
+    ))
   const diagnosticCode = entry
     ? (runtimeValid ? null : 'invalid-registry-entry')
     : 'missing-registry-entry'

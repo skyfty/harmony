@@ -384,6 +384,53 @@ export interface HarmonyAssetDeleteResult {
   saved: false
 }
 
+export interface HarmonyAssetReferenceRepairRequest {
+  mode: 'preview' | 'apply'
+  expectedRevision?: number
+  nodeIds?: string[]
+}
+
+export interface HarmonyAssetReferenceRepairChange {
+  nodeId: string
+  nodeName: string | null
+  field: 'userData.__surfaceImage.assetId' | 'userData.instancedAssetId'
+  fromAssetId: string
+  toAssetId: string
+}
+
+export interface HarmonyAssetReferenceRepairUnresolved {
+  nodeId: string
+  nodeName: string | null
+  assetId: string
+  reason:
+    | 'missing-albedo-reference'
+    | 'albedo-reference-unresolved'
+    | 'source-asset-reference-unresolved'
+    | 'legacy-reference-still-required'
+}
+
+export interface HarmonyAssetReferenceRepairIssue {
+  severity: 'error' | 'warning'
+  code: string
+  message: string
+  assetId?: string
+  locations: string[]
+}
+
+export interface HarmonyAssetReferenceRepairResult {
+  mode: 'preview' | 'apply'
+  changed: boolean
+  beforeRevision: number
+  afterRevision: number
+  changes: HarmonyAssetReferenceRepairChange[]
+  unresolved: HarmonyAssetReferenceRepairUnresolved[]
+  blockingIssueCountBefore: number
+  blockingIssueCountAfter: number
+  issuesBefore: HarmonyAssetReferenceRepairIssue[]
+  issuesAfter: HarmonyAssetReferenceRepairIssue[]
+  saved: false
+}
+
 export interface HarmonyApplyRequest {
   expectedRevision?: number
   operations: HarmonyOperation[]
@@ -623,6 +670,7 @@ export const HARMONY_AGENT_METHODS = {
   sceneQuery: 'scene.query',
   assetDiagnostics: 'asset.diagnostics',
   assetRegistryEdit: 'asset.registry_edit',
+  assetReferenceRepair: 'asset.reference_repair',
   catalogSearch: 'catalog.search',
   componentSchema: 'component.schema',
   sceneApply: 'scene.apply',
@@ -643,6 +691,7 @@ export const HARMONY_AGENT_TOOLS = {
   sceneQuery: 'harmony_scene_query',
   assetDiagnostics: 'harmony_asset_diagnostics',
   assetRegistryEdit: 'harmony_asset_registry_edit',
+  assetReferenceRepair: 'harmony_asset_reference_repair',
   catalogSearch: 'harmony_catalog_search',
   componentSchema: 'harmony_component_schema',
   apply: 'harmony_apply_operations',

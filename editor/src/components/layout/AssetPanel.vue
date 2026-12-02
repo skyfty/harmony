@@ -48,6 +48,7 @@ import { readTerrainPackAssetMetadata } from '@schema/terrainPack'
 import { normalizeAssetIdWithRegistry } from '@/utils/assetRegistryIdNormalization'
 import { isServerBackedProviderId, SERVER_ASSET_PROVIDER_ID } from '@/utils/serverAssetSource'
 import { exportProjectAssetFile } from '@/utils/assetExport'
+import { extractSurfaceImageMetadataFromUserData } from '@/utils/surfaceImageDecal'
 
 import UploadAssetsDialog from './UploadAssetsDialog.vue'
 import AssetFilterControl from './AssetFilterControl.vue'
@@ -3543,6 +3544,26 @@ const isSelectAllIndeterminate = computed(() => {
 const isToolbarDeleteVisible = computed(() => selectedSelectableCount.value > 0)
 const deletionDialogTitle = computed(() => (isBatchDeletion.value ? 'Delete Selected Assets' : 'Delete Asset'))
 const deletionConfirmLabel = computed(() => (isBatchDeletion.value ? 'Delete Assets' : 'Delete'))
+const pendingSurfaceImageDeletionCount = computed(() => {
+  const assetIds = new Set(pendingDeleteAssets.value.map((asset) => asset.id))
+  if (!assetIds.size) {
+    return 0
+  }
+  let count = 0
+  const visit = (nodes: SceneNode[]) => {
+    nodes.forEach((node) => {
+      const surfaceImage = extractSurfaceImageMetadataFromUserData(node.userData)
+      if (surfaceImage && assetIds.has(surfaceImage.assetId)) {
+        count += 1
+      }
+      if (node.children?.length) {
+        visit(node.children)
+      }
+    })
+  }
+  visit(sceneStore.nodes)
+  return count
+})
 const deletionSummary = computed(() => {
   if (!pendingDeleteAssets.value.length) {
     return ''
@@ -3568,6 +3589,11 @@ const deletionSummary = computed(() => {
   }
   if (hasTexture) {
     warningParts.push('reset the node material texture slots that reference it in the scene')
+  }
+  if (pendingSurfaceImageDeletionCount.value > 0) {
+    warningParts.push(
+      `remove ${pendingSurfaceImageDeletionCount.value} Surface Image object${pendingSurfaceImageDeletionCount.value === 1 ? '' : 's'} that use it`,
+    )
   }
   if (hasOtherAsset) {
     warningParts.push('remove the asset, its placeholders, and all objects referencing it in the scene')

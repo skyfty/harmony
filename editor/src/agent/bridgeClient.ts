@@ -6,6 +6,7 @@ import type {
   HarmonyAgentError,
   HarmonyAssetDeleteRequest,
   HarmonyAssetImportLocalRequest,
+  HarmonyAssetReferenceRepairRequest,
   HarmonyCameraSetRequest,
   HarmonyEditorSessionHello,
   HarmonyHistoryRequest,
@@ -306,6 +307,26 @@ async function executeRequest(
         captureScreenshot: screenshotProvider ?? undefined,
       })
       return { ...result, assetId, sessionId: getSessionId() }
+    }
+    case 'asset.reference_repair': {
+      const request = params as Partial<HarmonyAssetReferenceRepairRequest>
+      const mode = request.mode === 'apply' ? 'apply' : 'preview'
+      if (mode === 'apply') {
+        if (state.paused) {
+          throw new AgentBridgeError('WRITE_LEASE_DENIED', 'Agent writes are paused in the editor')
+        }
+        if (
+          typeof request.expectedRevision !== 'number'
+          || request.expectedRevision !== store.sceneRevision
+        ) {
+          throw new AgentBridgeError('STALE_REVISION', 'Scene revision changed before asset reference repair')
+        }
+      }
+      return store.repairAssetReferences({
+        mode,
+        expectedRevision: request.expectedRevision,
+        nodeIds: Array.isArray(request.nodeIds) ? request.nodeIds : null,
+      })
     }
     case 'asset.import_local': {
       if (state.paused) {

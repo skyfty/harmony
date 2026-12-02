@@ -20,6 +20,7 @@ const WRITE_METHODS = new Set([
   'asset.import_local',
   'asset.delete',
   'asset.registry_edit',
+  'asset.reference_repair',
 ])
 const REQUEST_TIMEOUT_MS = 120_000
 

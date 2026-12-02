@@ -260,6 +260,25 @@ async function main() {
   )
 
   server.registerTool(
+    HARMONY_AGENT_TOOLS.assetReferenceRepair,
+    {
+      title: 'Repair Harmony asset references',
+      description: 'Preview or atomically repair stale derived asset ids from authoritative Surface Image albedo or node source references. Apply mode requires the current scene revision.',
+      inputSchema: z.object({
+        mode: z.enum(['preview', 'apply']).default('preview'),
+        expectedRevision: z.number().int().nonnegative().optional(),
+        nodeIds: z.array(z.string().min(1)).max(100).optional(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+    },
+    async (args) => executeTool(() => call('asset.reference_repair', args)),
+  )
+
+  server.registerTool(
     HARMONY_AGENT_TOOLS.catalogSearch,
     {
       title: 'Search Harmony asset catalog',

@@ -270,6 +270,12 @@ import {
   clearDeletedTextureAssetsFromNodeMaterial,
   nodeMaterialMatchesMaterialAsset,
 } from '@/utils/nodeMaterialAssetReset'
+import { rewriteAssetReferenceIds } from '@/utils/assetReferenceRewrite'
+import { scanDerivedAssetReferenceRepairs } from '@/utils/sceneAssetReferenceRepair'
+import {
+  type SceneAssetValidationReport,
+  validateSceneAssetReferences,
+} from '@/utils/sceneAssetDiagnostics'
 import {
   type LodPresetData,
 } from '@/utils/lodPreset'
@@ -5941,7 +5947,6 @@ function applyInstancedRuntimeToNode(node: SceneNode, group: ModelInstanceGroup)
 // restoreRuntimeFromSnapshot removed (unused)
 
 function collectNodesByAssetId(nodes: SceneNode[]): Map<string, SceneNode[]> {
-  // Keep this collector sourceAssetId-only for delete-asset behavior.
   const map = new Map<string, SceneNode[]>()
 
   const ensureNodeAssetId = (assetId: string, node: SceneNode) => {
@@ -5959,6 +5964,10 @@ function collectNodesByAssetId(nodes: SceneNode[]): Map<string, SceneNode[]> {
       if (node.sourceAssetId) {
         ensureNodeAssetId(node.sourceAssetId, node)
       }
+      const surfaceImage = extractSurfaceImageMetadataFromUserData(node.userData)
+      if (surfaceImage) {
+        ensureNodeAssetId(surfaceImage.assetId, node)
+      }
 
       if (node.children?.length) {
         traverse(node.children)
@@ -5968,6 +5977,36 @@ function collectNodesByAssetId(nodes: SceneNode[]): Map<string, SceneNode[]> {
 
   traverse(nodes)
   return map
+}
+
+function collectSurfaceImageNodeIdsByAssetId(
+  nodes: SceneNode[],
+  assetIds: ReadonlySet<string>,
+): string[] {
+  const nodeIds: string[] = []
+  const visit = (list: SceneNode[]) => {
+    list.forEach((node) => {
+      const surfaceImage = extractSurfaceImageMetadataFromUserData(node.userData)
+      if (surfaceImage && assetIds.has(surfaceImage.assetId)) {
+        nodeIds.push(node.id)
+      }
+      if (node.children?.length) {
+        visit(node.children)
+      }
+    })
+  }
+  visit(nodes)
+  return nodeIds
+}
+
+function summarizeSceneAssetIssues(report: SceneAssetValidationReport) {
+  return report.issues.map((issue) => ({
+    severity: issue.severity,
+    code: issue.code,
+    message: issue.message,
+    ...(issue.assetId ? { assetId: issue.assetId } : {}),
+    locations: issue.references.slice(0, 3).map((reference) => reference.path),
+  }))
 }
 
 function buildParentMap(
@@ -6885,25 +6924,31 @@ function replaceMaterialTextureReferences(
   textures: Partial<Record<SceneMaterialTextureSlot, SceneMaterialTextureRef | null>> | undefined,
   previousId: string,
   nextId: string,
-) {
+): boolean {
   if (!textures) {
-    return
+    return false
   }
+  let changed = false
   MATERIAL_TEXTURE_SLOTS.forEach((slot) => {
     const reference = textures[slot]
     if (reference?.assetId === previousId) {
       textures[slot] = { ...reference, assetId: nextId }
+      changed = true
     }
   })
+  return changed
 }
 
-function replaceAssetIdInMaterials(materials: SceneMaterial[], previousId: string, nextId: string) {
+function replaceAssetIdInMaterials(materials: SceneMaterial[], previousId: string, nextId: string): boolean {
+  let changed = false
   materials.forEach((material) => {
     if (material.id === previousId) {
       material.id = nextId
+      changed = true
     }
-    replaceMaterialTextureReferences(material.textures, previousId, nextId)
+    changed = replaceMaterialTextureReferences(material.textures, previousId, nextId) || changed
   })
+  return changed
 }
 
 function parseExplicitReferencePath(path: string): Array<string | number> {
@@ -6991,10 +7036,11 @@ function replaceAssetIdInNodes(
     }
     if (node.materials?.length) {
       node.materials.forEach((material) => {
-        replaceMaterialTextureReferences(material.textures, previousId, nextId)
+        changed = replaceMaterialTextureReferences(material.textures, previousId, nextId) || changed
       })
-      changed = true
     }
+    changed = rewriteAssetReferenceIds(node.userData, previousId, nextId) || changed
+    changed = rewriteAssetReferenceIds(node.dynamicMesh, previousId, nextId) || changed
     if (replaceAssetIdInComponentReferences(node, previousId, nextId)) {
       changed = true
       componentReferencesChanged = true
@@ -14746,10 +14792,17 @@ export const useSceneStore = defineStore('scene', {
       // catalog entry disappears, so the scene stops rendering deleted
       // materials / textures.
       await this.applyAssetDeletionToNodeMaterials({ materialAssetIds, textureAssetIds })
+      const surfaceImageNodeIds = collectSurfaceImageNodeIdsByAssetId(
+        this.nodes,
+        new Set(assetIdsToRemove),
+      )
 
       materialAssetIds.forEach((materialId) => {
         this.deleteMaterial(materialId)
       })
+      if (surfaceImageNodeIds.length) {
+        this.removeSceneNodes(surfaceImageNodeIds)
+      }
 
       const nextCatalog = buildAssetCatalogFromManifest(cleanupManifestDirectoryReferences(manifest), this.assetCatalog)
 
@@ -15311,6 +15364,101 @@ export const useSceneStore = defineStore('scene', {
         commitOptions: options.commitOptions ?? { updateNodes: false },
         autoSave: options.autoSave,
       })
+    },
+    async repairAssetReferences(payload: {
+      mode: 'preview' | 'apply'
+      expectedRevision?: number
+      nodeIds?: string[] | null
+    }) {
+      const beforeScene = buildSceneDocumentFromState(this)
+      const beforeReport = validateSceneAssetReferences(beforeScene, this.assetRegistry)
+      const scan = scanDerivedAssetReferenceRepairs(beforeScene, {
+        nodeIds: payload.nodeIds,
+        assetRegistry: this.assetRegistry,
+      })
+      const beforeRevision = this.sceneRevision
+
+      if (payload.mode === 'preview') {
+        return {
+          mode: payload.mode,
+          changed: false,
+          beforeRevision,
+          afterRevision: beforeRevision,
+          changes: scan.repairs,
+          unresolved: scan.unresolved,
+          blockingIssueCountBefore: beforeReport.blockingIssueCount,
+          blockingIssueCountAfter: beforeReport.blockingIssueCount,
+          issuesBefore: summarizeSceneAssetIssues(beforeReport),
+          issuesAfter: summarizeSceneAssetIssues(beforeReport),
+          saved: false as const,
+        }
+      }
+
+      if (typeof payload.expectedRevision !== 'number' || payload.expectedRevision !== beforeRevision) {
+        throw new Error(`Scene revision changed before asset reference repair (${beforeRevision})`)
+      }
+
+      const appliedChanges: typeof scan.repairs = []
+      if (scan.repairs.length) {
+        await this.runAgentTransaction(() => {
+          scan.repairs.forEach((repair) => {
+            const node = findNodeById(this.nodes, repair.nodeId)
+            const surfaceImage = extractSurfaceImageMetadataFromUserData(node?.userData)
+            if (!node) {
+              return
+            }
+            let nextUserData: Record<string, unknown> | null = null
+            if (repair.field === 'userData.__surfaceImage.assetId') {
+              if (!surfaceImage || surfaceImage.assetId !== repair.fromAssetId) {
+                return
+              }
+              const nextSurfaceImage: SurfaceImageMetadataV1 = {
+                ...surfaceImage,
+                assetId: repair.toAssetId,
+              }
+              nextUserData = {
+                ...(node.userData ?? {}),
+                [SURFACE_IMAGE_USERDATA_KEY]: nextSurfaceImage,
+              }
+            } else if (node.userData?.instancedAssetId === repair.fromAssetId) {
+              nextUserData = {
+                ...node.userData,
+                instancedAssetId: repair.toAssetId,
+              }
+            } else {
+              return
+            }
+            node.userData = nextUserData
+            const runtimeObject = getRuntimeObject(node.id)
+            if (runtimeObject?.userData) {
+              runtimeObject.userData = {
+                ...runtimeObject.userData,
+                ...nextUserData,
+              }
+            }
+            this.queueSceneNodePatch(node.id, ['userData'])
+            appliedChanges.push(repair)
+          })
+        })
+      }
+
+      const afterScene = appliedChanges.length ? buildSceneDocumentFromState(this) : beforeScene
+      const afterReport = appliedChanges.length
+        ? validateSceneAssetReferences(afterScene, this.assetRegistry)
+        : beforeReport
+      return {
+        mode: payload.mode,
+        changed: appliedChanges.length > 0,
+        beforeRevision,
+        afterRevision: this.sceneRevision,
+        changes: appliedChanges,
+        unresolved: scan.unresolved,
+        blockingIssueCountBefore: beforeReport.blockingIssueCount,
+        blockingIssueCountAfter: afterReport.blockingIssueCount,
+        issuesBefore: summarizeSceneAssetIssues(beforeReport),
+        issuesAfter: summarizeSceneAssetIssues(afterReport),
+        saved: false as const,
+      }
     },
     async cleanUnusedAssets(): Promise<{ removedAssetIds: string[] }> {
       if (!this.currentSceneId) {

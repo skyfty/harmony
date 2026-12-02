@@ -18,6 +18,7 @@ import {
   createSurfaceImageRuntimeMesh,
   extractSurfaceImageMetadataFromUserData,
 } from '@/utils/surfaceImageDecal'
+import type { ProjectAsset } from '@/types/project-asset'
 
 const geometry: CompiledStaticMeshMetadata = {
   version: 3,
@@ -222,6 +223,139 @@ describe('scene store surface images', () => {
     expect(pastedSurface!.scale.x).toBeCloseTo(originalTransform.scale.x, 8)
     expect(pastedSurface!.scale.y).toBeCloseTo(originalTransform.scale.y, 8)
     expect(pastedSurface!.scale.z).toBeCloseTo(originalTransform.scale.z, 8)
+  })
+
+  it('rewrites Surface Image asset metadata when replacing a local asset with a server asset', () => {
+    const store = useSceneStore()
+    store.currentSceneId = 'scene-store-surface-replace'
+    store.currentSceneMeta = {
+      name: 'Scene Store Surface Replace',
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+      projectId: 'scene-store-test',
+    }
+    store.isSceneReady = true
+    const localAsset = {
+      id: 'local-image',
+      name: 'local.png',
+      type: 'image',
+      downloadUrl: 'local-image',
+      previewColor: '#ffffff',
+      gleaned: true,
+      source: { type: 'local' },
+    } as ProjectAsset
+    const serverAsset = {
+      id: 'server-image',
+      name: 'server.png',
+      type: 'image',
+      downloadUrl: 'https://assets.example.test/server.png',
+      fileKey: 'server.png',
+      previewColor: '#ffffff',
+      gleaned: false,
+      source: { type: 'server', serverAssetId: 'server-image' },
+    } as ProjectAsset
+    store.assetCatalog = { images: [localAsset] }
+    store.assetRegistry = {
+      'local-image': {
+        sourceType: 'package',
+        zipPath: 'local::local-image',
+        assetType: 'image',
+      },
+    }
+    store.nodes = [
+      makeNode({
+        id: 'replace-target',
+        name: 'Wall',
+        nodeType: 'Mesh',
+      }),
+      makeNode({
+        id: 'replace-instance',
+        name: 'Instanced local model',
+        nodeType: 'Group',
+        sourceAssetId: localAsset.id,
+        userData: {
+          instanced: true,
+          instancedAssetId: localAsset.id,
+        },
+      }),
+    ]
+
+    const created = store.createSurfaceImageNode({
+      assetId: localAsset.id,
+      assetName: localAsset.name,
+      targetNodeId: 'replace-target',
+      geometry,
+      worldCenter: new THREE.Vector3(0, 0, 0.01),
+      worldQuaternion: new THREE.Quaternion(),
+      widthMeters: 1,
+      heightMeters: 0.5,
+    })
+    expect(created).not.toBeNull()
+
+    const replaced = store.replaceLocalAssetWithServerAsset(localAsset.id, serverAsset)
+
+    expect(replaced?.id).toBe(serverAsset.id)
+    const repairedNode = store.getNodeById(created!.node.id)
+    expect(extractSurfaceImageMetadataFromUserData(repairedNode?.userData)?.assetId).toBe(serverAsset.id)
+    expect(repairedNode?.materials?.[0]?.textures?.albedo?.assetId).toBe(serverAsset.id)
+    expect(store.nodes.find((node) => node.id === 'replace-instance')).toMatchObject({
+      sourceAssetId: serverAsset.id,
+      userData: {
+        instancedAssetId: serverAsset.id,
+      },
+    })
+    expect(store.assetRegistry['server-image']).toMatchObject({
+      sourceType: 'server',
+      serverAssetId: 'server-image',
+    })
+    expect(store.assetRegistry['local-image']).toBeUndefined()
+  })
+
+  it('removes a Surface Image when its backing image asset is deleted', async () => {
+    const store = useSceneStore()
+    store.currentSceneId = 'scene-store-surface-delete'
+    store.currentSceneMeta = {
+      name: 'Scene Store Surface Delete',
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+      projectId: 'scene-store-test',
+    }
+    store.isSceneReady = true
+    store.nodes = [
+      makeNode({
+        id: 'delete-target',
+        name: 'Wall',
+        nodeType: 'Mesh',
+      }),
+    ]
+    const created = store.createSurfaceImageNode({
+      assetId: 'delete-image',
+      assetName: 'delete.png',
+      targetNodeId: 'delete-target',
+      geometry,
+      worldCenter: new THREE.Vector3(0, 0, 0.01),
+      worldQuaternion: new THREE.Quaternion(),
+      widthMeters: 1,
+      heightMeters: 0.5,
+    })
+    expect(created).not.toBeNull()
+    store.assetCatalog = {
+      images: [{
+        id: 'delete-image',
+        name: 'delete.png',
+        type: 'image',
+        downloadUrl: 'delete-image',
+        previewColor: '#ffffff',
+        gleaned: true,
+        source: { type: 'local' },
+      } as ProjectAsset],
+    }
+
+    const removed = await store.deleteProjectAssets(['delete-image'])
+
+    expect(removed).toEqual(['delete-image'])
+    expect(store.getNodeById(created!.node.id)).toBeNull()
+    expect(store.getNodeById('delete-target')).not.toBeNull()
   })
 
   it('moves a Surface Image and rebuilds its geometry in one undoable operation', async () => {
