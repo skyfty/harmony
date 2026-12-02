@@ -703,9 +703,12 @@ import {
   applyMoveToObjectWorldPose,
   applyMoveToPhysicsBodyWorldPose,
   buildMoveToCharacterTargetPose,
+  buildMoveToCharacterTargetPoseOnSurface,
+  buildMoveToGroundProbe,
   buildMoveToTargetPose,
   buildMoveToCameraPlacement,
   resolveBindingByNodeId as resolveMoveToBindingByNodeId,
+  resolveMoveToGroundSurfaceY,
   resolveMoveToSubjectType,
   createMoveToRuntimeSession,
   resetMoveToRuntimeSession,
@@ -726,6 +729,7 @@ import {
   consumeWatchRestorePose,
   createWatchRestorePoseStore,
   recordWatchRestorePose,
+  shouldLockWatchSubjectControls,
 } from '@harmony/schema/behaviors/watchRestoreRuntime';
 import type { WatchRestorePositionSource } from '@harmony/schema/core';
 import {
@@ -4165,9 +4169,10 @@ const cameraViewState = reactive<{ mode: CameraViewMode; targetNodeId: string | 
   mode: 'level',
   targetNodeId: null,
 });
-const watchLeaveVisible = computed(() =>
-  cameraViewState.mode === 'watching' && activeWatchRestoreSnapshot.value !== null,
-);
+const watchLeaveVisible = computed(() => shouldLockWatchSubjectControls({
+  viewMode: cameraViewState.mode,
+  hasRestoreSnapshot: activeWatchRestoreSnapshot.value !== null,
+}));
 const watchExclusiveUiActive = computed(() => watchLeaveVisible.value);
 const watchSnapshotBusy = ref(false);
 // Watch 进入/离开的过渡动画进行中，此时不允许拍照，避免保存过渡中间帧。
@@ -4257,6 +4262,7 @@ const characterKeyState = reactive({
 });
 let characterInputJumpLatch = false;
 const moveToRuntimeSession = createMoveToRuntimeSession();
+let moveToTargetResolutionVersion = 0;
 // Move To 执行前保存的主体位姿快照，供 Watch 的“恢复位置”选项消费。
 const watchRestorePoseStore = createWatchRestorePoseStore();
 let characterActionJumpReleaseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -5470,6 +5476,8 @@ watch(watchExclusiveUiActive, (active) => {
     closeGuideWaypointMenu();
     endVehiclePad();
     endCharacterPad();
+    resetCharacterControlInputs();
+    resetVehicleDriveInputs();
   }
 });
 
@@ -20087,34 +20095,41 @@ function updateMoveToSessionForFrame(deltaSeconds: number): void {
   characterAuthorityInput.interact = false;
 }
 
-function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>): void {
-  const targetNodeId = event.targetNodeId || event.nodeId;
-  const targetObject = targetNodeId ? nodeObjectMap.get(targetNodeId) ?? null : null;
-  if (!targetObject) {
-    resolveBehaviorToken(event.token, { type: 'fail', message: '未找到目标节点' });
-    return;
+function resolveMoveToCharacterTargetPoseForEvent(
+  subjectNodeId: string,
+  targetPose: ReturnType<typeof buildMoveToTargetPose>,
+): Promise<ReturnType<typeof buildMoveToCharacterTargetPose>> {
+  const collider = clampCharacterControllerComponentProps(
+    resolveCharacterControllerComponent(resolveNodeById(subjectNodeId))?.props ?? null,
+  );
+  const fallbackPose = buildMoveToCharacterTargetPose(targetPose, collider);
+  const bridge = physicsBridge;
+  if (!bridge || !physicsBridgeSceneLoaded) {
+    return Promise.resolve(fallbackPose);
   }
-  const targetPose = resolveMoveToTargetPoseFromObject(targetObject);
-  const subjectType = resolveMoveToSubjectType({
-    vehicleActive: vehicleDriveStateBridge.active,
-    hasControlledCharacter: Boolean(resolveDefaultControlledCharacterNodeId()),
-  });
-  const subjectNodeId = subjectType === 'camera' ? null : resolveMoveToSubjectNodeId();
-  if (subjectType !== 'camera' && !subjectNodeId) {
-    resolveBehaviorToken(event.token, { type: 'fail', message: '没有可移动的主控对象' });
-    return;
-  }
+  const bodyNodeId = physicsBridgeCharacterBodyNodeIdByControllerNodeId.get(subjectNodeId) ?? subjectNodeId;
+  const subjectBodyId = physicsBridgeBodyIdByNodeId.get(bodyNodeId) ?? null;
+  const probe = buildMoveToGroundProbe(targetPose.position);
+  return bridge.raycast({
+    origin: [probe.origin.x, probe.origin.y, probe.origin.z],
+    target: [probe.target.x, probe.target.y, probe.target.z],
+  }).then((hit) => {
+    const surfaceY = resolveMoveToGroundSurfaceY(hit, targetPose.position.y, subjectBodyId);
+    return surfaceY === null
+      ? fallbackPose
+      : buildMoveToCharacterTargetPoseOnSurface(targetPose, collider, surfaceY);
+  }).catch(() => fallbackPose);
+}
+
+function beginMoveToEvent(
+  event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>,
+  targetNodeId: string,
+  targetPose: ReturnType<typeof buildMoveToTargetPose>,
+  subjectType: ReturnType<typeof resolveMoveToSubjectType>,
+  subjectNodeId: string | null,
+  subjectTargetPose: ReturnType<typeof buildMoveToTargetPose>,
+): void {
   const resolvedSubjectNodeId = subjectNodeId ?? '';
-  const subjectTargetPose = subjectType === 'character' && subjectNodeId
-    ? buildMoveToCharacterTargetPose(
-        targetPose,
-        clampCharacterControllerComponentProps(
-          resolveCharacterControllerComponent(resolveNodeById(subjectNodeId))?.props ?? null,
-        ),
-      )
-    : targetPose;
-  // 位移生效前先记录当前位置，供 Watch 的“恢复位置”选项使用。
-  captureMoveToSubjectRestorePose(subjectType, subjectNodeId);
   resetMoveToRuntimeSession(moveToRuntimeSession);
   moveToRuntimeSession.active = true;
   moveToRuntimeSession.token = event.token;
@@ -20156,6 +20171,38 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
     }
     finalizeMoveToSession({ type: 'continue' });
   }
+}
+
+function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>): void {
+  const targetNodeId = event.targetNodeId || event.nodeId;
+  const targetObject = targetNodeId ? nodeObjectMap.get(targetNodeId) ?? null : null;
+  if (!targetObject) {
+    resolveBehaviorToken(event.token, { type: 'fail', message: '未找到目标节点' });
+    return;
+  }
+  const targetPose = resolveMoveToTargetPoseFromObject(targetObject);
+  const subjectType = resolveMoveToSubjectType({
+    vehicleActive: vehicleDriveStateBridge.active,
+    hasControlledCharacter: Boolean(resolveDefaultControlledCharacterNodeId()),
+  });
+  const subjectNodeId = subjectType === 'camera' ? null : resolveMoveToSubjectNodeId();
+  if (subjectType !== 'camera' && !subjectNodeId) {
+    resolveBehaviorToken(event.token, { type: 'fail', message: '没有可移动的主控对象' });
+    return;
+  }
+  // 位移生效前先记录当前位置；角色表面探测是异步的，快照必须早于探测。
+  captureMoveToSubjectRestorePose(subjectType, subjectNodeId);
+  const resolutionVersion = ++moveToTargetResolutionVersion;
+  if (subjectType !== 'character' || !subjectNodeId) {
+    beginMoveToEvent(event, targetNodeId, targetPose, subjectType, subjectNodeId, targetPose);
+    return;
+  }
+  void resolveMoveToCharacterTargetPoseForEvent(subjectNodeId, targetPose).then((subjectTargetPose) => {
+    if (resolutionVersion !== moveToTargetResolutionVersion) {
+      return;
+    }
+    beginMoveToEvent(event, targetNodeId, targetPose, subjectType, subjectNodeId, subjectTargetPose);
+  });
 }
 
 function handleSetVisibilityEvent(event: Extract<BehaviorRuntimeEvent, { type: 'set-visibility' }>) {
@@ -21107,6 +21154,18 @@ function resolveJoystickCharacterInput(x: number = characterPadInput.rawX, y: nu
 }
 
 function updateCharacterAuthorityInputFromKeys(): void {
+  if (watchExclusiveUiActive.value) {
+    characterDesiredInputYaw = null;
+    characterAuthorityInput.moveX = 0;
+    characterAuthorityInput.moveZ = 0;
+    characterAuthorityInput.turn = 0;
+    characterAuthorityInput.jump = false;
+    characterAuthorityInput.gait = 'analog';
+    characterAuthorityInput.crouch = false;
+    characterAuthorityInput.interact = false;
+    characterInputJumpLatch = false;
+    return;
+  }
   const joystickInput = resolveJoystickCharacterInput();
   // Keyboard maps W/A/S/D to camera-relative directions, matching the mobile
   // joystick so the character never walks backward.
@@ -21198,6 +21257,9 @@ function applyCharacterHoldActionState(slot: CharacterAnimationSlot, pressed: bo
 }
 
 function triggerCharacterJumpAction(): void {
+  if (watchExclusiveUiActive.value) {
+    return;
+  }
   clearCharacterActionJumpReleaseTimer();
   characterKeyState.jump = true;
   updateCharacterAuthorityInputFromKeys();
@@ -21209,6 +21271,9 @@ function triggerCharacterJumpAction(): void {
 }
 
 function triggerCharacterSlotAnimation(slot: CharacterAnimationSlot): void {
+  if (watchExclusiveUiActive.value) {
+    return;
+  }
   const controlledNodeId = resolveDefaultControlledCharacterNodeId();
   const props = resolveDefaultControlledCharacterComponentProps();
   if (!controlledNodeId || !props) {
@@ -21262,6 +21327,9 @@ function resetCharacterActionButtonState(): void {
 }
 
 function handleCharacterActionButtonPressStart(slot: CharacterAnimationSlot): void {
+  if (watchExclusiveUiActive.value) {
+    return;
+  }
   const activeTourNodeId = activeCharacterAutoTourNodeIds.values().next().value;
   if (activeTourNodeId) {
     stopCharacterAutoTourAndResumePlayerControl(activeTourNodeId, { preserveInput: true });
@@ -21278,6 +21346,9 @@ function handleCharacterActionButtonPressEnd(slot: CharacterAnimationSlot): void
 }
 
 function handleCharacterActionButtonTap(slot: CharacterAnimationSlot): void {
+  if (watchExclusiveUiActive.value) {
+    return;
+  }
   const activeTourNodeId = activeCharacterAutoTourNodeIds.values().next().value;
   if (activeTourNodeId) {
     stopCharacterAutoTourAndResumePlayerControl(activeTourNodeId, { preserveInput: true });
@@ -21293,6 +21364,9 @@ function handleCharacterActionButtonTap(slot: CharacterAnimationSlot): void {
 }
 
 function setCharacterKeyState(key: string, pressed: boolean): void {
+  if (watchExclusiveUiActive.value) {
+    return;
+  }
   const normalized = key.toLowerCase();
   if (normalized === 'w' || normalized === 'arrowup') {
     characterKeyState.forward = pressed;

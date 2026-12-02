@@ -21,8 +21,23 @@ export type WatchRestorePoseStore = {
   snapshots: Map<string, WatchRestorePoseSnapshot>
 }
 
+export type WatchSubjectControlLockState = {
+  viewMode: 'level' | 'watching'
+  hasRestoreSnapshot: boolean
+}
+
 /** Key used for camera snapshots, which have no owning node id. */
 export const WATCH_RESTORE_CAMERA_SUBJECT_KEY = '__camera__'
+
+/**
+ * User control stays disabled for the whole Watch session, including the
+ * leave transition, and resumes only after the restore snapshot is cleared.
+ */
+export function shouldLockWatchSubjectControls(
+  state: WatchSubjectControlLockState,
+): boolean {
+  return state.viewMode === 'watching' && state.hasRestoreSnapshot
+}
 
 export function resolveWatchRestorePoseKey(
   subjectType: MoveToSubjectType,

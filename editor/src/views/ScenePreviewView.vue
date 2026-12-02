@@ -34,9 +34,12 @@ import {
 	applyMoveToObjectWorldPose,
 	applyMoveToPhysicsBodyWorldPose,
 	buildMoveToCharacterTargetPose,
+	buildMoveToCharacterTargetPoseOnSurface,
+	buildMoveToGroundProbe,
 	buildMoveToTargetPose,
 	buildMoveToCameraPlacement,
 	resolveMoveToAlignedQuaternionForLocalForwardAxis,
+	resolveMoveToGroundSurfaceY,
 	resolveBindingByNodeId as resolveMoveToBindingByNodeId,
 	resolveMoveToSubjectType,
 	createMoveToRuntimeSession,
@@ -57,6 +60,7 @@ import {
 	consumeWatchRestorePose,
 	createWatchRestorePoseStore,
 	recordWatchRestorePose,
+	shouldLockWatchSubjectControls,
 } from '@schema/behaviors/watchRestoreRuntime'
 import type { WatchRestorePositionSource } from '@schema/core'
 import {
@@ -1021,9 +1025,10 @@ const cameraViewState = reactive<{ mode: CameraViewMode; watchTargetId: string |
 const activeWatchRestoreSnapshot = ref<SceneViewControlSnapshot | null>(null)
 // How the controlled character pose is restored when leaving the watch state.
 const activeWatchRestorePositionSource = ref<WatchRestorePositionSource>('none')
-const watchLeaveVisible = computed(
-	() => cameraViewState.mode === 'watching' && activeWatchRestoreSnapshot.value !== null,
-)
+const watchLeaveVisible = computed(() => shouldLockWatchSubjectControls({
+	viewMode: cameraViewState.mode,
+	hasRestoreSnapshot: activeWatchRestoreSnapshot.value !== null,
+}))
 const watchExclusiveUiActive = computed(() => watchLeaveVisible.value)
 
 const resourceProgress = reactive({
@@ -9352,6 +9357,18 @@ function resolveCharacterCameraChaseHeadingSpeed(activeCamera: THREE.Perspective
 }
 
 function updateCharacterAuthorityInputFromKeys(): void {
+	if (watchExclusiveUiActive.value) {
+		characterDesiredInputYaw = null
+		characterAuthorityInput.moveX = 0
+		characterAuthorityInput.moveZ = 0
+		characterAuthorityInput.turn = 0
+		characterAuthorityInput.jump = false
+		characterAuthorityInput.gait = 'analog'
+		characterAuthorityInput.crouch = false
+		characterAuthorityInput.interact = false
+		characterInputJumpLatch = false
+		return
+	}
 	// Keyboard maps W/A/S/D to camera-relative directions, matching the mobile
 	// joystick so the character never walks backward.
 	const keyboardX = (characterKeyState.right ? 1 : 0) - (characterKeyState.left ? 1 : 0)
@@ -9798,6 +9815,7 @@ const moveToTransitionStartQuaternion = new THREE.Quaternion()
 const moveToSubjectForwardAxisScratch = new THREE.Vector3()
 const moveToTransitionCurrentForward = new THREE.Vector3()
 let moveToTransitionFrameHandle: number | null = null
+let moveToTargetResolutionVersion = 0
 
 function cancelMoveToTransition(): void {
 	if (moveToTransitionFrameHandle !== null) {
@@ -9917,6 +9935,7 @@ function syncMoveToSubjectTargetToPhysicsBridge(
 				targetPose.quaternion.w,
 			],
 		},
+		resetVelocity: true,
 	})
 }
 
@@ -10311,34 +10330,41 @@ function updateMoveToSessionForFrame(deltaSeconds: number): void {
 	characterAuthorityInput.interact = false
 }
 
-function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>): void {
-	const targetNodeId = event.targetNodeId || event.nodeId
-	const targetObject = targetNodeId ? nodeObjectMap.get(targetNodeId) ?? null : null
-	if (!targetObject) {
-		resolveBehaviorToken(event.token, { type: 'fail', message: 'Behavior target object not found.' })
-		return
+function resolveMoveToCharacterTargetPoseForEvent(
+	subjectNodeId: string,
+	targetPose: ReturnType<typeof buildMoveToTargetPose>,
+): Promise<ReturnType<typeof buildMoveToCharacterTargetPose>> {
+	const collider = clampCharacterControllerComponentProps(
+		resolveCharacterControllerComponent(resolveNodeById(subjectNodeId))?.props ?? null,
+	)
+	const fallbackPose = buildMoveToCharacterTargetPose(targetPose, collider)
+	const bridge = physicsBridge
+	if (!bridge || !physicsBridgeSceneLoaded) {
+		return Promise.resolve(fallbackPose)
 	}
-	const targetPose = resolveMoveToTargetPoseFromObject(targetObject)
-	const subjectType = resolveMoveToSubjectType({
-		vehicleActive: vehicleDriveState.active,
-		hasControlledCharacter: Boolean(resolveDefaultControlledCharacterNodeId()),
-	})
-	const subjectNodeId = subjectType === 'camera' ? null : resolveMoveToSubjectNodeId()
-	if (subjectType !== 'camera' && !subjectNodeId) {
-		resolveBehaviorToken(event.token, { type: 'fail', message: 'No movable subject available.' })
-		return
-	}
+	const bodyNodeId = physicsBridgeCharacterBodyNodeIdByControllerNodeId.get(subjectNodeId) ?? subjectNodeId
+	const subjectBodyId = physicsBridgeBodyIdByNodeId.get(bodyNodeId) ?? null
+	const probe = buildMoveToGroundProbe(targetPose.position)
+	return bridge.raycast({
+		origin: [probe.origin.x, probe.origin.y, probe.origin.z],
+		target: [probe.target.x, probe.target.y, probe.target.z],
+	}).then((hit) => {
+		const surfaceY = resolveMoveToGroundSurfaceY(hit, targetPose.position.y, subjectBodyId)
+		return surfaceY === null
+			? fallbackPose
+			: buildMoveToCharacterTargetPoseOnSurface(targetPose, collider, surfaceY)
+	}).catch(() => fallbackPose)
+}
+
+function beginMoveToEvent(
+	event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>,
+	targetNodeId: string,
+	targetPose: ReturnType<typeof buildMoveToTargetPose>,
+	subjectType: ReturnType<typeof resolveMoveToSubjectType>,
+	subjectNodeId: string | null,
+	subjectTargetPose: ReturnType<typeof buildMoveToTargetPose>,
+): void {
 	const resolvedSubjectNodeId = subjectNodeId ?? ''
-	const subjectTargetPose = subjectType === 'character' && subjectNodeId
-		? buildMoveToCharacterTargetPose(
-			targetPose,
-			clampCharacterControllerComponentProps(
-				resolveCharacterControllerComponent(resolveNodeById(subjectNodeId))?.props ?? null,
-			),
-		)
-		: targetPose
-	// Capture the pre-move pose before any displacement is applied.
-	captureMoveToSubjectRestorePose(subjectType, subjectNodeId)
 	resetMoveToRuntimeSession(moveToRuntimeSession)
 	moveToRuntimeSession.active = true
 	moveToRuntimeSession.token = event.token
@@ -10376,6 +10402,38 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
 		finalizeMoveToSession({ type: 'continue' })
 		return
 	}
+}
+
+function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>): void {
+	const targetNodeId = event.targetNodeId || event.nodeId
+	const targetObject = targetNodeId ? nodeObjectMap.get(targetNodeId) ?? null : null
+	if (!targetObject) {
+		resolveBehaviorToken(event.token, { type: 'fail', message: 'Behavior target object not found.' })
+		return
+	}
+	const targetPose = resolveMoveToTargetPoseFromObject(targetObject)
+	const subjectType = resolveMoveToSubjectType({
+		vehicleActive: vehicleDriveState.active,
+		hasControlledCharacter: Boolean(resolveDefaultControlledCharacterNodeId()),
+	})
+	const subjectNodeId = subjectType === 'camera' ? null : resolveMoveToSubjectNodeId()
+	if (subjectType !== 'camera' && !subjectNodeId) {
+		resolveBehaviorToken(event.token, { type: 'fail', message: 'No movable subject available.' })
+		return
+	}
+	// Capture the pre-move pose before asynchronous surface resolution.
+	captureMoveToSubjectRestorePose(subjectType, subjectNodeId)
+	const resolutionVersion = ++moveToTargetResolutionVersion
+	if (subjectType !== 'character' || !subjectNodeId) {
+		beginMoveToEvent(event, targetNodeId, targetPose, subjectType, subjectNodeId, targetPose)
+		return
+	}
+	void resolveMoveToCharacterTargetPoseForEvent(subjectNodeId, targetPose).then((subjectTargetPose) => {
+		if (resolutionVersion !== moveToTargetResolutionVersion) {
+			return
+		}
+		beginMoveToEvent(event, targetNodeId, targetPose, subjectType, subjectNodeId, subjectTargetPose)
+	})
 }
 
 function handleSetVisibilityEvent(event: Extract<BehaviorRuntimeEvent, { type: 'set-visibility' }>) {
@@ -11358,7 +11416,7 @@ function resetVehicleDriveInputs(): void {
 }
 
 function setVehicleDriveControlFlag(action: DriveControlAction, pressed: boolean): void {
-	if (!vehicleDriveState.active) {
+	if (watchExclusiveUiActive.value || !vehicleDriveState.active) {
 		return
 	}
 	if (
@@ -11384,6 +11442,9 @@ function handleVehicleDriveControlPointer(
 	if (event) {
 		event.preventDefault()
 	}
+	if (watchExclusiveUiActive.value) {
+		return
+	}
 	if (pressed && !vehicleDriveState.active) {
 		const activeTourNodeId = activeAutoTourNodeIds.values().next().value
 		if (!activeTourNodeId || !takeOverVehicleAutoTourForManualInput(activeTourNodeId)) {
@@ -11394,7 +11455,7 @@ function handleVehicleDriveControlPointer(
 }
 
 function handleVehicleDriveKeyboardInput(event: KeyboardEvent, pressed: boolean): boolean {
-	if (!vehicleDriveState.active) {
+	if (watchExclusiveUiActive.value || !vehicleDriveState.active) {
 		return false
 	}
 	const action = vehicleDriveKeyboardMap[event.code]
@@ -11407,6 +11468,9 @@ function handleVehicleDriveKeyboardInput(event: KeyboardEvent, pressed: boolean)
 }
 
 function setCharacterControlFlag(action: CharacterControlAction, pressed: boolean): void {
+	if (watchExclusiveUiActive.value) {
+		return
+	}
 	if (pressed) {
 		const activeTourNodeId = activeCharacterAutoTourNodeIds.values().next().value
 		if (activeTourNodeId) {
@@ -13192,6 +13256,13 @@ function handleKeyDown(event: KeyboardEvent) {
 		return
 	}
 	if (isInputLikeElement(event.target)) {
+		return
+	}
+	if (
+		watchExclusiveUiActive.value
+		&& (vehicleDriveKeyboardMap[event.code] || characterControlKeyboardMap[event.code])
+	) {
+		event.preventDefault()
 		return
 	}
 	if (!event.repeat) {
@@ -18361,6 +18432,8 @@ watch(guideWaypointMenuRouteNodeId, () => {
 watch(watchExclusiveUiActive, (active) => {
 	if (active) {
 		closeGuideWaypointMenu()
+		resetCharacterControlInputs()
+		resetVehicleDriveInputs()
 	}
 })
 </script>

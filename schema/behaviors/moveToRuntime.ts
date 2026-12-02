@@ -52,6 +52,26 @@ export const MOVE_TO_CHARACTER_SLOW_DISTANCE = 2.0
 export const MOVE_TO_VEHICLE_STOP_DISTANCE = 1.2
 export const MOVE_TO_VEHICLE_SLOW_DISTANCE = 6.0
 export const MOVE_TO_CAMERA_LERP_SPEED = 6
+export const MOVE_TO_GROUND_PROBE_RISE = 0.25
+export const MOVE_TO_GROUND_PROBE_DROP = 1.0
+export const MOVE_TO_GROUND_SNAP_CLEARANCE = 0.02
+export const MOVE_TO_GROUND_MIN_NORMAL_Y = 0.5
+
+export type MoveToGroundProbe = {
+  origin: THREE.Vector3
+  target: THREE.Vector3
+}
+
+export type MoveToGroundVectorLike =
+  | { x: number; y: number; z: number }
+  | readonly [number, number, number]
+
+export type MoveToGroundRaycastHit = {
+  bodyId: number
+  point: MoveToGroundVectorLike
+  normal: MoveToGroundVectorLike
+  distance?: number
+}
 
 const targetForwardScratch = new THREE.Vector3()
 const targetUpScratch = new THREE.Vector3()
@@ -172,6 +192,98 @@ export function buildMoveToCharacterTargetPose(
     forward: targetPose.forward.clone(),
     up,
     quaternion: targetPose.quaternion.clone(),
+  }
+}
+
+/**
+ * Resolves a character feet anchor to a body-center pose on a detected
+ * ground surface while retaining the target's authored orientation.
+ */
+export function buildMoveToCharacterTargetPoseOnSurface(
+  targetPose: MoveToTargetPose,
+  collider: {
+    colliderRadius: number
+    colliderHeight: number
+  },
+  surfaceY: number,
+  clearanceMeters = MOVE_TO_GROUND_SNAP_CLEARANCE,
+): MoveToTargetPose {
+  const groundedTargetPose = {
+    ...targetPose,
+    position: targetPose.position.clone(),
+  }
+  if (Number.isFinite(surfaceY)) {
+    const clearance = Number.isFinite(clearanceMeters)
+      ? Math.max(0, clearanceMeters)
+      : MOVE_TO_GROUND_SNAP_CLEARANCE
+    groundedTargetPose.position.y = surfaceY + clearance
+  }
+  return buildMoveToCharacterTargetPose(groundedTargetPose, collider)
+}
+
+export function buildMoveToGroundProbe(
+  feetPosition: THREE.Vector3,
+  target = new THREE.Vector3(),
+  origin = new THREE.Vector3(),
+): MoveToGroundProbe {
+  origin.copy(feetPosition)
+  origin.y += MOVE_TO_GROUND_PROBE_RISE
+  target.copy(feetPosition)
+  target.y -= MOVE_TO_GROUND_PROBE_DROP
+  return { origin, target }
+}
+
+/**
+ * Accepts only nearby, upward-facing collision surfaces. The subject body is
+ * excluded because its previous pose can intersect the probe when Move To is
+ * retriggered close to the destination.
+ */
+export function resolveMoveToGroundSurfaceY(
+  hit: MoveToGroundRaycastHit | null | undefined,
+  targetY: number,
+  subjectBodyId: number | null = null,
+): number | null {
+  if (!hit || !Number.isFinite(targetY)) {
+    return null
+  }
+  if (subjectBodyId !== null && hit.bodyId === subjectBodyId) {
+    return null
+  }
+  const point = readMoveToGroundVector(hit.point)
+  const normal = readMoveToGroundVector(hit.normal)
+  if (!point || !normal) {
+    return null
+  }
+  const { x, y, z } = point
+  const { x: normalX, y: normalY, z: normalZ } = normal
+  if (![x, y, z, normalX, normalY, normalZ].every(Number.isFinite)) {
+    return null
+  }
+  if (normalY < MOVE_TO_GROUND_MIN_NORMAL_Y) {
+    return null
+  }
+  const verticalDelta = targetY - y
+  if (verticalDelta > MOVE_TO_GROUND_PROBE_DROP || verticalDelta < -MOVE_TO_GROUND_PROBE_RISE) {
+    return null
+  }
+  return y
+}
+
+function readMoveToGroundVector(
+  value: MoveToGroundVectorLike,
+): { x: number; y: number; z: number } | null {
+  if (Array.isArray(value)) {
+    return {
+      x: value[0] ?? Number.NaN,
+      y: value[1] ?? Number.NaN,
+      z: value[2] ?? Number.NaN,
+    }
+  }
+  const vector = value as { x: number; y: number; z: number }
+  return {
+    x: vector.x,
+    y: vector.y,
+    z: vector.z,
   }
 }
 
