@@ -18,6 +18,7 @@ describe('Signboard component display props', () => {
       showDistance: true,
       showPunchBadge: true,
       showDirectionGuidance: true,
+      hideWhenNotVisible: true,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     })
   })
@@ -29,6 +30,7 @@ describe('Signboard component display props', () => {
       showDistance: false,
       showPunchBadge: false,
       showDirectionGuidance: false,
+      hideWhenNotVisible: false,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     })).toEqual({
       label: 'Lookout',
@@ -36,6 +38,7 @@ describe('Signboard component display props', () => {
       showDistance: false,
       showPunchBadge: false,
       showDirectionGuidance: false,
+      hideWhenNotVisible: false,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     })
   })

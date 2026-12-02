@@ -11,9 +11,13 @@ import {
   SIGNBOARD_NEAR_FADE_RANGE,
   SIGNBOARD_NEAR_HIDE_DISTANCE,
   SIGNBOARD_NEAR_SCREEN_SIZE_DISTANCE,
+  SIGNBOARD_VISIBILITY_SETTLE_MS,
   computeSignboardDistancePresentation,
   computeSignboardGuidanceEntries,
+  createSignboardVisibilitySchedulingState,
+  evaluateSignboardNodeVisibility,
   isSignboardAnchorInView,
+  updateSignboardVisibilitySchedulingState,
   type SignboardGuidanceCandidate,
 } from '@schema/signboardOverlay'
 
@@ -62,6 +66,31 @@ function candidateAtNdcX(nodeId: string, ndcX: number): SignboardGuidanceCandida
   const halfHeight = Math.tan(THREE.MathUtils.degToRad(30)) * depth
   const x = ndcX * halfHeight * (VIEWPORT.width / VIEWPORT.height)
   return candidate(nodeId, x, 2, -depth, 200)
+}
+
+function createVisibilityTarget(nodeId = 'target'): THREE.Group {
+  const target = new THREE.Group()
+  target.name = nodeId
+  target.userData.nodeId = nodeId
+  target.position.set(0, 2, -10)
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 2, 2),
+    new THREE.MeshBasicMaterial(),
+  )
+  mesh.userData.nodeId = `${nodeId}-mesh`
+  target.add(mesh)
+  target.updateMatrixWorld(true)
+  return target
+}
+
+function createOccluder(material = new THREE.MeshBasicMaterial()): THREE.Mesh {
+  const occluder = new THREE.Mesh(
+    new THREE.BoxGeometry(8, 8, 0.2),
+    material,
+  )
+  occluder.position.set(0, 2, -5)
+  occluder.updateMatrixWorld(true)
+  return occluder
 }
 
 describe('Signboard distance presentation', () => {
@@ -150,6 +179,197 @@ describe('Signboard distance presentation', () => {
       scale: 0.82,
     })
     expect(computeSignboardDistancePresentation(5000)).toEqual(computeSignboardDistancePresentation(2000))
+  })
+})
+
+describe('Signboard node visibility', () => {
+  it('keeps an unoccluded node visible and ignores its own mesh', () => {
+    const target = createVisibilityTarget()
+    const camera = createCamera()
+    const result = evaluateSignboardNodeVisibility(
+      target,
+      new THREE.Vector3(0, 2, -10),
+      camera,
+      { occlusionRoots: [target] },
+    )
+
+    expect(result).toEqual({
+      visible: true,
+      inFrustum: true,
+      occlusionChecked: true,
+    })
+  })
+
+  it('hides nodes outside the camera frustum', () => {
+    const target = createVisibilityTarget()
+    target.position.x = 1000
+    target.updateMatrixWorld(true)
+
+    expect(evaluateSignboardNodeVisibility(
+      target,
+      new THREE.Vector3(1000, 2, -10),
+      createCamera(),
+    )).toEqual({
+      visible: false,
+      inFrustum: false,
+      occlusionChecked: false,
+    })
+  })
+
+  it('hides nodes below an invisible ancestor', () => {
+    const target = createVisibilityTarget()
+    const parent = new THREE.Group()
+    parent.visible = false
+    parent.add(target)
+    parent.updateMatrixWorld(true)
+
+    expect(evaluateSignboardNodeVisibility(
+      target,
+      new THREE.Vector3(0, 2, -10),
+      createCamera(),
+    ).visible).toBe(false)
+  })
+
+  it('treats opaque scene meshes as occluders', () => {
+    const target = createVisibilityTarget()
+    const occluder = createOccluder()
+    occluder.updateMatrixWorld(true)
+
+    expect(evaluateSignboardNodeVisibility(
+      target,
+      new THREE.Vector3(0, 2, -10),
+      createCamera(),
+      { occlusionRoots: [target, occluder] },
+    ).visible).toBe(false)
+  })
+
+  it('ignores transparent, non-depth-writing, and invisible occluders', () => {
+    const target = createVisibilityTarget()
+    const camera = createCamera()
+    const transparent = createOccluder(new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0.1,
+    }))
+    const noDepth = createOccluder(new THREE.MeshBasicMaterial({ depthWrite: false }))
+    const invisible = createOccluder()
+    invisible.visible = false
+    ;[transparent, noDepth, invisible].forEach((occluder) => occluder.updateMatrixWorld(true))
+
+    for (const occluder of [transparent, noDepth, invisible]) {
+      expect(evaluateSignboardNodeVisibility(
+        target,
+        new THREE.Vector3(0, 2, -10),
+        camera,
+        { occlusionRoots: [occluder] },
+      ).visible).toBe(true)
+    }
+  })
+
+  it('keeps a partially visible node when the label anchor has line of sight', () => {
+    const target = createVisibilityTarget()
+    const occluder = createOccluder()
+    occluder.scale.y = 0.4
+    occluder.updateMatrixWorld(true)
+
+    expect(evaluateSignboardNodeVisibility(
+      target,
+      new THREE.Vector3(0, 7, -10),
+      createCamera(),
+      { occlusionRoots: [occluder] },
+    ).visible).toBe(true)
+  })
+})
+
+describe('Signboard visibility scheduling', () => {
+  it('waits for the camera to remain settled before refreshing visibility', () => {
+    const state = createSignboardVisibilitySchedulingState()
+    const cameraPosition = new THREE.Vector3(10, 4, 20)
+    const cameraQuaternion = new THREE.Quaternion()
+
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition,
+      cameraQuaternion,
+      nowMs: 0,
+    })).toEqual({
+      moving: true,
+      settled: false,
+      generation: 1,
+    })
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition,
+      cameraQuaternion,
+      nowMs: SIGNBOARD_VISIBILITY_SETTLE_MS - 1,
+    }).settled).toBe(false)
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition,
+      cameraQuaternion,
+      nowMs: SIGNBOARD_VISIBILITY_SETTLE_MS,
+    })).toEqual({
+      moving: false,
+      settled: true,
+      generation: 1,
+    })
+  })
+
+  it('accumulates small camera movement and restarts the settle window', () => {
+    const state = createSignboardVisibilitySchedulingState()
+    const cameraQuaternion = new THREE.Quaternion()
+    updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition: new THREE.Vector3(0, 0, 0),
+      cameraQuaternion,
+      nowMs: 0,
+    })
+
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition: new THREE.Vector3(0.05, 0, 0),
+      cameraQuaternion,
+      nowMs: 700,
+    }).settled).toBe(true)
+
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition: new THREE.Vector3(0.11, 0, 0),
+      cameraQuaternion,
+      nowMs: 800,
+    })).toEqual({
+      moving: true,
+      settled: false,
+      generation: 2,
+    })
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition: new THREE.Vector3(0.11, 0, 0),
+      cameraQuaternion,
+      nowMs: 800 + SIGNBOARD_VISIBILITY_SETTLE_MS - 1,
+    }).settled).toBe(false)
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition: new THREE.Vector3(0.11, 0, 0),
+      cameraQuaternion,
+      nowMs: 800 + SIGNBOARD_VISIBILITY_SETTLE_MS,
+    }).settled).toBe(true)
+  })
+
+  it('treats significant rotation as camera movement', () => {
+    const state = createSignboardVisibilitySchedulingState()
+    const cameraPosition = new THREE.Vector3()
+    const initialQuaternion = new THREE.Quaternion()
+    updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition,
+      cameraQuaternion: initialQuaternion,
+      nowMs: 0,
+    })
+    const rotatedQuaternion = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      THREE.MathUtils.degToRad(0.5),
+    )
+
+    expect(updateSignboardVisibilitySchedulingState(state, {
+      cameraPosition,
+      cameraQuaternion: rotatedQuaternion,
+      nowMs: 700,
+    })).toEqual({
+      moving: true,
+      settled: false,
+      generation: 2,
+    })
   })
 })
 

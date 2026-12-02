@@ -15,6 +15,27 @@ export type WatchRestorePoseSnapshot = {
   subjectNodeId: string | null
   position: THREE.Vector3
   quaternion: THREE.Quaternion
+  /**
+   * Camera view captured before Move To. When Watch leaves with
+   * `moveToPreviousPose`, this is the final view the camera should reach,
+   * avoiding a second snap after the restored subject is synchronized.
+   */
+  camera?: WatchRestoreCameraPoseSnapshot
+}
+
+export type WatchRestoreCameraProjection = {
+  fov: number
+  near: number
+  far: number
+  zoom: number
+}
+
+export type WatchRestoreCameraPoseSnapshot = {
+  position: THREE.Vector3
+  quaternion: THREE.Quaternion
+  up: THREE.Vector3
+  target: THREE.Vector3
+  projection: WatchRestoreCameraProjection
 }
 
 export type WatchRestorePoseStore = {
@@ -67,6 +88,34 @@ function isFiniteQuaternion(value: THREE.Quaternion): boolean {
     && Number.isFinite(value.w)
 }
 
+function cloneCameraPose(
+  value: WatchRestoreCameraPoseSnapshot | undefined,
+): WatchRestoreCameraPoseSnapshot | undefined {
+  if (!value) {
+    return undefined
+  }
+  const { position, quaternion, up, target, projection } = value
+  if (
+    !isFiniteVector3(position)
+    || !isFiniteQuaternion(quaternion)
+    || !isFiniteVector3(up)
+    || !isFiniteVector3(target)
+    || !Number.isFinite(projection.fov)
+    || !Number.isFinite(projection.near)
+    || !Number.isFinite(projection.far)
+    || !Number.isFinite(projection.zoom)
+  ) {
+    return undefined
+  }
+  return {
+    position: position.clone(),
+    quaternion: quaternion.clone(),
+    up: up.clone(),
+    target: target.clone(),
+    projection: { ...projection },
+  }
+}
+
 /**
  * Record (overwrite) the restore pose for a subject. Snapshots without a
  * resolvable key or with non-finite values are ignored so a failed capture can
@@ -84,11 +133,13 @@ export function recordWatchRestorePose(
   if (!isFiniteVector3(position) || !isFiniteQuaternion(quaternion)) {
     return false
   }
+  const camera = cloneCameraPose(snapshot.camera)
   store.snapshots.set(key, {
     subjectType: snapshot.subjectType,
     subjectNodeId: snapshot.subjectNodeId,
     position: position.clone(),
     quaternion: quaternion.clone(),
+    ...(camera ? { camera } : {}),
   })
   return true
 }

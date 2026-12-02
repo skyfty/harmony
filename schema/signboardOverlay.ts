@@ -37,6 +37,7 @@ export interface SignboardDisplayOptions {
   showDistance: boolean
   showPunchBadge: boolean
   showDirectionGuidance: boolean
+  hideWhenNotVisible: boolean
 }
 
 export interface SignboardPresentationOptions extends SignboardDisplayOptions {
@@ -48,6 +49,7 @@ export const DEFAULT_SIGNBOARD_DISPLAY_OPTIONS: Readonly<SignboardDisplayOptions
   showDistance: true,
   showPunchBadge: true,
   showDirectionGuidance: true,
+  hideWhenNotVisible: true,
 })
 
 export const DEFAULT_SIGNBOARD_PRESENTATION_OPTIONS: Readonly<SignboardPresentationOptions> = Object.freeze({
@@ -151,6 +153,18 @@ const anchorCenter = new THREE.Vector3()
 const smoothedReferenceTarget = new THREE.Vector3()
 const guidanceCameraSpace = new THREE.Vector3()
 const guidanceProjected = new THREE.Vector3()
+const signboardVisibilityBox = new THREE.Box3()
+const signboardVisibilitySphere = new THREE.Sphere()
+const signboardVisibilityFrustum = new THREE.Frustum()
+const signboardVisibilityViewProjection = new THREE.Matrix4()
+const signboardVisibilityCameraSpace = new THREE.Vector3()
+const signboardVisibilityCameraPosition = new THREE.Vector3()
+const signboardVisibilityCenter = new THREE.Vector3()
+const signboardVisibilityAnchor = new THREE.Vector3()
+const signboardVisibilityDirection = new THREE.Vector3()
+const signboardVisibilityRaycaster = new THREE.Raycaster()
+const SIGNBOARD_OCCLUSION_DISTANCE_BIAS = 0.15
+const SIGNBOARD_OCCLUSION_MIN_OPACITY = 0.5
 
 function copyVector3(target: THREE.Vector3, source: THREE.Vector3 | Vector3Like): THREE.Vector3 {
   target.set(source.x, source.y, source.z)
@@ -778,6 +792,296 @@ export function isSignboardAnchorInView(
     && guidanceProjected.z >= -1
     && guidanceProjected.z <= 1
   )
+}
+
+export interface SignboardNodeVisibilityOptions {
+  occlusionRoots?: readonly (THREE.Object3D | null | undefined)[]
+  occlusionDistanceBias?: number
+}
+
+export interface SignboardNodeVisibilityResult {
+  visible: boolean
+  inFrustum: boolean
+  occlusionChecked: boolean
+}
+
+export interface SignboardVisibilitySchedulingState {
+  initialized: boolean
+  generation: number
+  lastSignificantMotionAtMs: number
+  referenceCameraPosition: THREE.Vector3
+  referenceCameraQuaternion: THREE.Quaternion
+}
+
+export interface SignboardVisibilitySchedulingResult {
+  moving: boolean
+  settled: boolean
+  generation: number
+}
+
+export const SIGNBOARD_VISIBILITY_SETTLE_MS = 500
+export const SIGNBOARD_VISIBILITY_MOVE_THRESHOLD_M = 0.1
+export const SIGNBOARD_VISIBILITY_ROTATION_THRESHOLD_DEG = 0.35
+
+export function createSignboardVisibilitySchedulingState(): SignboardVisibilitySchedulingState {
+  return {
+    initialized: false,
+    generation: 0,
+    lastSignificantMotionAtMs: 0,
+    referenceCameraPosition: new THREE.Vector3(),
+    referenceCameraQuaternion: new THREE.Quaternion(),
+  }
+}
+
+export function resetSignboardVisibilitySchedulingState(
+  state: SignboardVisibilitySchedulingState,
+): void {
+  state.initialized = false
+  state.generation = 0
+  state.lastSignificantMotionAtMs = 0
+  state.referenceCameraPosition.set(0, 0, 0)
+  state.referenceCameraQuaternion.identity()
+}
+
+export function updateSignboardVisibilitySchedulingState(
+  state: SignboardVisibilitySchedulingState,
+  params: {
+    cameraPosition: THREE.Vector3
+    cameraQuaternion: THREE.Quaternion
+    nowMs: number
+    settleMs?: number
+    moveThresholdM?: number
+    rotationThresholdDeg?: number
+  },
+): SignboardVisibilitySchedulingResult {
+  if (!state.initialized) {
+    state.initialized = true
+    state.generation = 1
+    state.lastSignificantMotionAtMs = params.nowMs
+    state.referenceCameraPosition.copy(params.cameraPosition)
+    state.referenceCameraQuaternion.copy(params.cameraQuaternion)
+    return {
+      moving: true,
+      settled: false,
+      generation: state.generation,
+    }
+  }
+
+  const moveThresholdM = Math.max(0, params.moveThresholdM ?? SIGNBOARD_VISIBILITY_MOVE_THRESHOLD_M)
+  const rotationThresholdRad = THREE.MathUtils.degToRad(
+    Math.max(0, params.rotationThresholdDeg ?? SIGNBOARD_VISIBILITY_ROTATION_THRESHOLD_DEG),
+  )
+  const moved = (
+    state.referenceCameraPosition.distanceToSquared(params.cameraPosition)
+      >= moveThresholdM * moveThresholdM
+    || state.referenceCameraQuaternion.angleTo(params.cameraQuaternion) >= rotationThresholdRad
+  )
+  if (moved) {
+    state.generation += 1
+    state.lastSignificantMotionAtMs = params.nowMs
+    state.referenceCameraPosition.copy(params.cameraPosition)
+    state.referenceCameraQuaternion.copy(params.cameraQuaternion)
+  }
+
+  const settleMs = Math.max(0, params.settleMs ?? SIGNBOARD_VISIBILITY_SETTLE_MS)
+  return {
+    moving: moved,
+    settled: !moved && params.nowMs - state.lastSignificantMotionAtMs >= settleMs,
+    generation: state.generation,
+  }
+}
+
+export function isSignboardObjectEffectivelyVisible(
+  object: THREE.Object3D | null | undefined,
+): boolean {
+  let current = object
+  while (current) {
+    if (current.visible === false) {
+      return false
+    }
+    current = current.parent
+  }
+  return true
+}
+
+function resolveSignboardCameraNear(camera: THREE.Camera): number {
+  const near = (camera as THREE.Camera & { near?: unknown }).near
+  return typeof near === 'number' && Number.isFinite(near) && near > 0
+    ? near
+    : 0.1
+}
+
+function isSignboardSampleInFrontOfCamera(
+  sampleWorld: THREE.Vector3,
+  camera: THREE.Camera,
+): boolean {
+  const cameraNear = resolveSignboardCameraNear(camera)
+  signboardVisibilityCameraSpace
+    .copy(sampleWorld)
+    .applyMatrix4(camera.matrixWorldInverse)
+  return (
+    Number.isFinite(signboardVisibilityCameraSpace.x)
+    && Number.isFinite(signboardVisibilityCameraSpace.y)
+    && Number.isFinite(signboardVisibilityCameraSpace.z)
+    && signboardVisibilityCameraSpace.z < -cameraNear
+  )
+}
+
+function isSignboardVisibilityMaterialOpaque(material: THREE.Material | null | undefined): boolean {
+  if (!material || material.visible === false || material.colorWrite === false || material.depthWrite === false) {
+    return false
+  }
+  const opacity = Number.isFinite(material.opacity) ? material.opacity : 1
+  return material.transparent !== true || opacity >= SIGNBOARD_OCCLUSION_MIN_OPACITY
+}
+
+function isSignboardIntersectionOccluder(intersection: THREE.Intersection): boolean {
+  const object = intersection.object as THREE.Mesh
+  if (object?.isMesh !== true || !isSignboardObjectEffectivelyVisible(object)) {
+    return false
+  }
+  const materials = Array.isArray(object.material) ? object.material : [object.material]
+  return materials.some(isSignboardVisibilityMaterialOpaque)
+}
+
+function isSignboardIntersectionOwnedByNode(
+  intersection: THREE.Intersection,
+  targetObject: THREE.Object3D,
+): boolean {
+  const targetNodeId = typeof targetObject.userData?.nodeId === 'string'
+    ? targetObject.userData.nodeId
+    : ''
+  let current: THREE.Object3D | null = intersection.object
+  while (current) {
+    if (current === targetObject) {
+      return true
+    }
+    if (targetNodeId && current.userData?.nodeId === targetNodeId) {
+      return true
+    }
+    current = current.parent
+  }
+  return false
+}
+
+function isSignboardSampleOccluded(params: {
+  sampleWorld: THREE.Vector3
+  targetObject: THREE.Object3D
+  camera: THREE.Camera
+  occlusionRoots: readonly THREE.Object3D[]
+  distanceBias: number
+}): boolean {
+  signboardVisibilityCameraPosition.setFromMatrixPosition(params.camera.matrixWorld)
+  signboardVisibilityDirection
+    .copy(params.sampleWorld)
+    .sub(signboardVisibilityCameraPosition)
+  const distance = signboardVisibilityDirection.length()
+  const cameraNear = resolveSignboardCameraNear(params.camera)
+  if (!Number.isFinite(distance) || distance <= cameraNear) {
+    return false
+  }
+
+  const far = distance - Math.max(params.distanceBias, 0)
+  if (far <= cameraNear) {
+    return false
+  }
+  signboardVisibilityDirection.multiplyScalar(1 / distance)
+  signboardVisibilityRaycaster.set(
+    signboardVisibilityCameraPosition,
+    signboardVisibilityDirection,
+  )
+  signboardVisibilityRaycaster.near = Math.max(0, cameraNear)
+  signboardVisibilityRaycaster.far = far
+  signboardVisibilityRaycaster.layers.mask = params.camera.layers.mask
+
+  const intersections = signboardVisibilityRaycaster.intersectObjects(
+    params.occlusionRoots as THREE.Object3D[],
+    true,
+  )
+  for (const intersection of intersections) {
+    if (!isSignboardIntersectionOccluder(intersection)) {
+      continue
+    }
+    if (isSignboardIntersectionOwnedByNode(intersection, params.targetObject)) {
+      continue
+    }
+    return true
+  }
+  return false
+}
+
+export function isSignboardNodeInCameraFrustum(
+  object: THREE.Object3D | null | undefined,
+  anchorWorld: THREE.Vector3 | Vector3Like,
+  camera: THREE.Camera,
+): boolean {
+  if (!object || !isSignboardObjectEffectivelyVisible(object)) {
+    return false
+  }
+  camera.updateWorldMatrix(true, false)
+  signboardVisibilityViewProjection.multiplyMatrices(
+    camera.projectionMatrix,
+    camera.matrixWorldInverse,
+  )
+  signboardVisibilityFrustum.setFromProjectionMatrix(signboardVisibilityViewProjection)
+
+  signboardVisibilityBox.setFromObject(object)
+  if (signboardVisibilityBox.isEmpty()) {
+    copyVector3(signboardVisibilityAnchor, anchorWorld)
+    return signboardVisibilityFrustum.containsPoint(signboardVisibilityAnchor)
+  }
+  signboardVisibilityBox.getBoundingSphere(signboardVisibilitySphere)
+  return signboardVisibilityFrustum.intersectsSphere(signboardVisibilitySphere)
+}
+
+export function evaluateSignboardNodeVisibility(
+  object: THREE.Object3D | null | undefined,
+  anchorWorld: THREE.Vector3 | Vector3Like,
+  camera: THREE.Camera,
+  options: SignboardNodeVisibilityOptions = {},
+): SignboardNodeVisibilityResult {
+  if (!object || !isSignboardObjectEffectivelyVisible(object)) {
+    return { visible: false, inFrustum: false, occlusionChecked: false }
+  }
+  if (!isSignboardNodeInCameraFrustum(object, anchorWorld, camera)) {
+    return { visible: false, inFrustum: false, occlusionChecked: false }
+  }
+
+  const occlusionRoots = (options.occlusionRoots ?? [])
+    .filter((root): root is THREE.Object3D => Boolean(root))
+  if (!occlusionRoots.length) {
+    return { visible: true, inFrustum: true, occlusionChecked: false }
+  }
+
+  copyVector3(signboardVisibilityAnchor, anchorWorld)
+  signboardVisibilityBox.getCenter(signboardVisibilityCenter)
+  const samples = [signboardVisibilityAnchor]
+  if (signboardVisibilityCenter.distanceToSquared(signboardVisibilityAnchor) > 1e-6) {
+    samples.push(signboardVisibilityCenter)
+  }
+
+  let sampleCount = 0
+  for (const sample of samples) {
+    if (!isSignboardSampleInFrontOfCamera(sample, camera)) {
+      continue
+    }
+    sampleCount += 1
+    if (!isSignboardSampleOccluded({
+      sampleWorld: sample,
+      targetObject: object,
+      camera,
+      occlusionRoots,
+      distanceBias: options.occlusionDistanceBias ?? SIGNBOARD_OCCLUSION_DISTANCE_BIAS,
+    })) {
+      return { visible: true, inFrustum: true, occlusionChecked: true }
+    }
+  }
+
+  return {
+    visible: false,
+    inFrustum: true,
+    occlusionChecked: sampleCount > 0,
+  }
 }
 
 export function computeSignboardGuidanceEntries(params: {

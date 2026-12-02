@@ -60,8 +60,10 @@ import {
 	consumeWatchRestorePose,
 	createWatchRestorePoseStore,
 	recordWatchRestorePose,
+	resolveWatchRestorePose,
 	shouldLockWatchSubjectControls,
 } from '@schema/behaviors/watchRestoreRuntime'
+import type { WatchRestoreCameraPoseSnapshot } from '@schema/behaviors/watchRestoreRuntime'
 import type { WatchRestorePositionSource } from '@schema/core'
 import {
 	GUIDE_ROUTE_COMPONENT_TYPE,
@@ -2472,6 +2474,7 @@ const SKY_ENVIRONMENT_INTENSITY = 0.35
 const DEFAULT_BACKGROUND_COLOR = 0x0d0d12
 const DEFAULT_TONE_MAPPING_EXPOSURE = 1
 const CAMERA_WATCH_TWEEN_DURATION = 0.45
+const CAMERA_WATCH_LEAVE_TWEEN_DURATION = 0.3
 const CAMERA_LEVEL_TWEEN_DURATION = 0.35
 type CameraLookTweenMode = 'orbit'
 type CameraProjectionState = {
@@ -3643,6 +3646,7 @@ function resolveSceneSignboardPresentationOptions(nodeId: string): SignboardPres
 		showDistance: signboardState?.props?.showDistance !== false,
 		showPunchBadge: signboardState?.props?.showPunchBadge !== false,
 		showDirectionGuidance: signboardState?.props?.showDirectionGuidance !== false,
+		hideWhenNotVisible: signboardState?.props?.hideWhenNotVisible !== false,
 		nearHideDistance: resolveSignboardNearHideDistance(signboardState?.props?.nearHideDistance),
 	}
 }
@@ -3698,6 +3702,7 @@ function syncSceneSignboards(activeScene: THREE.Scene | null, activeCamera: THRE
 		isPunched: (nodeId: string) => punchedNodeIds.value.has(nodeId),
 		resolveDisplayOptions: resolveSceneSignboardPresentationOptions,
 		appearance: SCENE_PREVIEW_SIGNBOARD_BILLBOARD_STYLE,
+		occlusionRoots: [rootGroup, instancedMeshGroup],
 		viewportWidth: lanternViewportSize.width,
 		viewportHeight: lanternViewportSize.height,
 		safeArea: {
@@ -10220,6 +10225,61 @@ function logWatchRestore(message: string): void {
 	console.log(`[WatchRestore] ${message}`)
 }
 
+function captureActiveWatchRestoreCameraPose(): WatchRestoreCameraPoseSnapshot | null {
+	const activeCamera = camera
+	if (!activeCamera) {
+		return null
+	}
+	return {
+		position: activeCamera.position.clone(),
+		quaternion: activeCamera.quaternion.clone(),
+		up: activeCamera.up.clone(),
+		target: (mapControls?.target ?? lastOrbitState.target).clone(),
+		projection: {
+			fov: activeCamera.fov,
+			near: activeCamera.near,
+			far: activeCamera.far,
+			zoom: activeCamera.zoom,
+		},
+	}
+}
+
+function applyActiveWatchRestoreCameraPose(pose: WatchRestoreCameraPoseSnapshot): boolean {
+	const activeCamera = camera
+	if (!activeCamera) {
+		return false
+	}
+	activeCameraLookTween = null
+	activeCamera.position.copy(pose.position)
+	activeCamera.quaternion.copy(pose.quaternion)
+	activeCamera.up.copy(pose.up)
+	activeCamera.fov = pose.projection.fov
+	activeCamera.near = pose.projection.near
+	activeCamera.far = Math.max(pose.projection.near + 1e-3, pose.projection.far)
+	activeCamera.zoom = pose.projection.zoom
+	activeCamera.updateProjectionMatrix()
+	if (mapControls) {
+		mapControls.target.copy(pose.target)
+		activeCamera.lookAt(pose.target)
+		mapControls.update()
+	}
+	lastOrbitState.position.copy(activeCamera.position)
+	lastOrbitState.target.copy(pose.target)
+	activeCamera.updateMatrixWorld(true)
+	return true
+}
+
+function resolveActiveWatchRestoreCameraPose(): WatchRestoreCameraPoseSnapshot | null {
+	if (activeWatchRestorePositionSource.value !== 'moveToPreviousPose' || vehicleDriveState.active) {
+		return null
+	}
+	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+	if (!controlledNodeId) {
+		return null
+	}
+	return resolveWatchRestorePose(watchRestorePoseStore, 'character', controlledNodeId)?.camera ?? null
+}
+
 /**
  * Captures the subject pose before a Move To mutates it. Watch can consume the
  * snapshot when the viewer leaves the watch state.
@@ -10253,13 +10313,15 @@ function captureMoveToSubjectRestorePose(
 		logWatchRestore(`moveTo.capture.skip reason=subject-pose-unavailable subjectNodeId=${subjectNodeId}`)
 		return
 	}
+	const cameraPose = captureActiveWatchRestoreCameraPose()
 	const recorded = recordWatchRestorePose(watchRestorePoseStore, {
 		subjectType,
 		subjectNodeId,
 		position: pose.position,
 		quaternion: pose.quaternion,
+		...(cameraPose ? { camera: cameraPose } : {}),
 	})
-	logWatchRestore(`moveTo.capture.done subjectType=${subjectType} subjectNodeId=${subjectNodeId} recorded=${recorded} pos=${formatWatchRestoreVec3(pose.position)} quat=${formatWatchRestoreQuat(pose.quaternion)} storeKeys=${formatWatchRestoreStoreKeys()}`)
+	logWatchRestore(`moveTo.capture.done subjectType=${subjectType} subjectNodeId=${subjectNodeId} recorded=${recorded} pos=${formatWatchRestoreVec3(pose.position)} quat=${formatWatchRestoreQuat(pose.quaternion)} camera=${cameraPose ? formatWatchRestoreVec3(cameraPose.position) : '-'} storeKeys=${formatWatchRestoreStoreKeys()}`)
 }
 
 /**
@@ -10741,23 +10803,26 @@ function startCameraLookTween(params: {
 function leaveActiveWatchView(): void {
 	const snapshot = activeWatchRestoreSnapshot.value
 	const activeCamera = camera
+	const restoreCameraPose = resolveActiveWatchRestoreCameraPose()
 	logWatchRestore(`leave.click mode=${cameraViewState.mode} hasSnapshot=${snapshot !== null} hasCamera=${activeCamera !== null} source=${activeWatchRestorePositionSource.value} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	if (!snapshot || !activeCamera) {
 		logWatchRestore(`leave.skip reason=${!snapshot ? 'no-snapshot' : 'no-camera'}`)
 		return
 	}
 	startCameraLookTween({
-		toPosition: new THREE.Vector3(...snapshot.camera.position),
-		toTarget: snapshot.mapTarget
-			? new THREE.Vector3(...snapshot.mapTarget)
-			: new THREE.Vector3(...snapshot.lastOrbit.target),
-		toProjection: {
+		toPosition: restoreCameraPose?.position.clone() ?? new THREE.Vector3(...snapshot.camera.position),
+		toTarget: restoreCameraPose?.target.clone() ?? (
+			snapshot.mapTarget
+				? new THREE.Vector3(...snapshot.mapTarget)
+				: new THREE.Vector3(...snapshot.lastOrbit.target)
+		),
+		toProjection: restoreCameraPose?.projection ?? {
 			fov: snapshot.camera.fov,
 			near: snapshot.camera.near,
 			far: snapshot.camera.far,
 			zoom: snapshot.camera.zoom,
 		},
-		duration: CAMERA_WATCH_TWEEN_DURATION,
+		duration: CAMERA_WATCH_LEAVE_TWEEN_DURATION,
 		onComplete: () => {
 			logWatchRestore('leave.tween.complete')
 			// Read before clearActiveWatchState(): clearing resets the source to 'none'.
@@ -10766,6 +10831,10 @@ function leaveActiveWatchView(): void {
 			restoreWatchUiState()
 			clearActiveWatchState()
 			restoreControlledSubjectPoseAfterWatch(restorePositionSource)
+			if (restoreCameraPose) {
+				const applied = applyActiveWatchRestoreCameraPose(restoreCameraPose)
+				logWatchRestore(`leave.camera.final applied=${applied} pos=${formatWatchRestoreVec3(restoreCameraPose.position)} target=${formatWatchRestoreVec3(restoreCameraPose.target)}`)
+			}
 			scenePreviewPerf.markInstancedCullingDirty()
 		},
 	})

@@ -24,6 +24,7 @@ export function clampSignboardComponentProps(
     showDistance: props?.showDistance !== false,
     showPunchBadge: props?.showPunchBadge !== false,
     showDirectionGuidance: props?.showDirectionGuidance !== false,
+    hideWhenNotVisible: props?.hideWhenNotVisible !== false,
     nearHideDistance: resolveSignboardNearHideDistance(props?.nearHideDistance),
   }
 }
@@ -35,6 +36,7 @@ export function cloneSignboardComponentProps(props: SignboardComponentProps): Si
     showDistance: props.showDistance !== false,
     showPunchBadge: props.showPunchBadge !== false,
     showDirectionGuidance: props.showDirectionGuidance !== false,
+    hideWhenNotVisible: props.hideWhenNotVisible !== false,
     nearHideDistance: resolveSignboardNearHideDistance(props.nearHideDistance),
   }
 }
@@ -98,6 +100,7 @@ const signboardComponentDefinition: ComponentDefinition<SignboardComponentProps>
         { kind: 'boolean', key: 'showDistance', label: 'Show Distance' },
         { kind: 'boolean', key: 'showPunchBadge', label: 'Show Completion Badge' },
         { kind: 'boolean', key: 'showDirectionGuidance', label: 'Show Direction Guidance' },
+        { kind: 'boolean', key: 'hideWhenNotVisible', label: 'Hide When Not Visible' },
         {
           kind: 'number',
           key: 'nearHideDistance',
@@ -119,6 +122,7 @@ const signboardComponentDefinition: ComponentDefinition<SignboardComponentProps>
       showDistance: true,
       showPunchBadge: true,
       showDirectionGuidance: true,
+      hideWhenNotVisible: true,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     }
   },
@@ -141,6 +145,7 @@ export function createSignboardComponentState(
     showDistance: overrides?.showDistance ?? defaults.showDistance,
     showPunchBadge: overrides?.showPunchBadge ?? defaults.showPunchBadge,
     showDirectionGuidance: overrides?.showDirectionGuidance ?? defaults.showDirectionGuidance,
+    hideWhenNotVisible: overrides?.hideWhenNotVisible ?? defaults.hideWhenNotVisible,
     nearHideDistance: overrides?.nearHideDistance ?? defaults.nearHideDistance,
   })
   return {

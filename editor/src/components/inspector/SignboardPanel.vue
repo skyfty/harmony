@@ -211,6 +211,16 @@ function handleNearHideSubmit() {
             :disabled="!signboardComponent?.enabled"
             @update:model-value="handleDisplayToggle('showDirectionGuidance', $event)"
           />
+          <v-switch
+            :model-value="signboardComponent?.props.hideWhenNotVisible !== false"
+            label="Hide When Not Visible"
+            messages="Hides all signboard content when the node leaves the view or is occluded."
+            persistent-hint
+            color="primary"
+            density="compact"
+            :disabled="!signboardComponent?.enabled"
+            @update:model-value="handleDisplayToggle('hideWhenNotVisible', $event)"
+          />
         </div>
       </div>
     </v-expansion-panel-text>

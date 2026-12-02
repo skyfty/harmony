@@ -729,8 +729,10 @@ import {
   consumeWatchRestorePose,
   createWatchRestorePoseStore,
   recordWatchRestorePose,
+  resolveWatchRestorePose,
   shouldLockWatchSubjectControls,
 } from '@harmony/schema/behaviors/watchRestoreRuntime';
+import type { WatchRestoreCameraPoseSnapshot } from '@harmony/schema/behaviors/watchRestoreRuntime';
 import type { WatchRestorePositionSource } from '@harmony/schema/core';
 import {
   type PhysicsBackendPreference,
@@ -2314,6 +2316,7 @@ const SCENE_CAMERA_FAR_FOG_MARGIN = 1.25;
  */
 const GROUND_TILING_RADIUS_CAP_CHUNKS = 32;
 const CAMERA_WATCH_DURATION = 2.0;
+const CAMERA_WATCH_LEAVE_DURATION = 0.3;
 const CAMERA_LEVEL_DURATION = 2.5;
 // Watch 拍照状态下允许的取景微调包络：围绕观察目标做小范围旋转与推拉。
 const WATCH_FRAMING_YAW_LIMIT = THREE.MathUtils.degToRad(35);
@@ -8984,6 +8987,7 @@ function resolveSceneSignboardPresentationOptions(nodeId: string): SignboardPres
     showDistance: signboardState?.props?.showDistance !== false,
     showPunchBadge: signboardState?.props?.showPunchBadge !== false,
     showDirectionGuidance: signboardState?.props?.showDirectionGuidance !== false,
+    hideWhenNotVisible: signboardState?.props?.hideWhenNotVisible !== false,
     nearHideDistance: resolveSignboardNearHideDistance(signboardState?.props?.nearHideDistance),
   };
 }
@@ -9043,6 +9047,7 @@ function syncSceneSignboardsWithReference(
     resolveDisplayOptions: resolveSceneSignboardPresentationOptions,
     appearance: SCENERY_SIGNBOARD_BILLBOARD_STYLE,
     distanceReferenceWorld: distanceReference?.position ?? null,
+    occlusionRoots: [sceneGraphRoot, instancedMeshGroup],
     viewportWidth: lanternViewportSize.width,
     viewportHeight: lanternViewportSize.height,
     safeArea: signboardGuidanceSafeArea,
@@ -20030,6 +20035,60 @@ function applyMoveToCameraTargetPose(targetPose: ReturnType<typeof buildMoveToTa
   context.controls.update();
 }
 
+function captureActiveWatchRestoreCameraPose(): WatchRestoreCameraPoseSnapshot | null {
+  const context = renderContext;
+  if (!context) {
+    return null;
+  }
+  const { camera, controls } = context;
+  return {
+    position: camera.position.clone(),
+    quaternion: camera.quaternion.clone(),
+    up: camera.up.clone(),
+    target: controls.target.clone(),
+    projection: captureCameraProjectionState(camera),
+  };
+}
+
+function applyActiveWatchRestoreCameraPose(pose: WatchRestoreCameraPoseSnapshot): boolean {
+  const context = renderContext;
+  if (!context) {
+    return false;
+  }
+  const { camera, controls } = context;
+  runWithProgrammaticCameraMutationAndAnchor(() => {
+    withControlsVerticalFreedom(controls, () => {
+      camera.position.copy(pose.position);
+      camera.quaternion.copy(pose.quaternion);
+      camera.up.copy(pose.up);
+      camera.fov = pose.projection.fov;
+      camera.near = pose.projection.near;
+      camera.far = Math.max(pose.projection.near + 1e-3, pose.projection.far);
+      camera.zoom = pose.projection.zoom;
+      camera.updateProjectionMatrix();
+      controls.target.copy(pose.target);
+      camera.lookAt(pose.target);
+      controls.update();
+    });
+  });
+  lockControlsPitchToCurrent(controls, camera);
+  return true;
+}
+
+function resolveActiveWatchRestoreCameraPose(): WatchRestoreCameraPoseSnapshot | null {
+  if (
+    activeWatchRestorePositionSource.value !== 'moveToPreviousPose'
+    || vehicleDriveStateBridge.active
+  ) {
+    return null;
+  }
+  const controlledNodeId = resolveDefaultControlledCharacterNodeId();
+  if (!controlledNodeId) {
+    return null;
+  }
+  return resolveWatchRestorePose(watchRestorePoseStore, 'character', controlledNodeId)?.camera ?? null;
+}
+
 /**
  * Move To 生效之前保存当前主体位姿。Watch 的“恢复位置”选项会在离开拍照
  * 状态时读取该快照，把角色放回这里。
@@ -20058,11 +20117,13 @@ function captureMoveToSubjectRestorePose(
   if (!pose) {
     return;
   }
+  const cameraPose = captureActiveWatchRestoreCameraPose();
   recordWatchRestorePose(watchRestorePoseStore, {
     subjectType,
     subjectNodeId,
     position: pose.position,
     quaternion: pose.quaternion,
+    ...(cameraPose ? { camera: cameraPose } : {}),
   });
 }
 
@@ -20749,21 +20810,27 @@ function leaveActiveWatchView(): void {
   const snapshot = activeWatchRestoreSnapshot.value;
   if (snapshot) {
     const transitionPlan = activeWatchTransitionPlan;
-    const restorePosition = transitionPlan ? transitionPlan.fromPosition.clone() : new THREE.Vector3(...snapshot.camera.position);
-    const restoreQuaternion = transitionPlan ? transitionPlan.fromQuaternion.clone() : null;
-    const restoreTargetDistance = transitionPlan ? transitionPlan.fromTargetDistance : null;
+    const restoreCameraPose = resolveActiveWatchRestoreCameraPose();
+    const restorePosition = restoreCameraPose?.position.clone()
+      ?? (transitionPlan ? transitionPlan.fromPosition.clone() : new THREE.Vector3(...snapshot.camera.position));
+    const restoreQuaternion = restoreCameraPose?.quaternion.clone()
+      ?? (transitionPlan ? transitionPlan.fromQuaternion.clone() : null);
+    const restoreTarget = restoreCameraPose?.target.clone() ?? new THREE.Vector3(...snapshot.orbitTarget);
+    const restoreTargetDistance = restoreCameraPose
+      ? restoreCameraPose.position.distanceTo(restoreCameraPose.target)
+      : (transitionPlan ? transitionPlan.fromTargetDistance : null);
     startCameraWatchTween({
       toPosition: restorePosition,
-      toTarget: new THREE.Vector3(...snapshot.orbitTarget),
+      toTarget: restoreTarget,
       toQuaternion: restoreQuaternion,
       toTargetDistance: restoreTargetDistance,
-      toProjection: {
+      toProjection: restoreCameraPose?.projection ?? {
         fov: snapshot.camera.fov,
         near: snapshot.camera.near,
         far: snapshot.camera.far,
         zoom: snapshot.camera.zoom,
       },
-      duration: CAMERA_WATCH_DURATION,
+      duration: CAMERA_WATCH_LEAVE_DURATION,
       purpose: 'watch-leave',
       onComplete: () => {
         // 必须在 clearActiveWatchState() 之前读取，清理会把来源重置为 'none'。
@@ -20772,6 +20839,9 @@ function leaveActiveWatchView(): void {
         restoreWatchUiState();
         clearActiveWatchState();
         restoreControlledSubjectPoseAfterWatch(restorePositionSource);
+        if (restoreCameraPose) {
+          applyActiveWatchRestoreCameraPose(restoreCameraPose);
+        }
         markInstancedCullingDirty();
       },
     });
