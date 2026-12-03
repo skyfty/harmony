@@ -389,6 +389,7 @@ import {
 import { characterControllerComponentDefinition } from '@schema/components/definitions/characterControllerComponent'
 import { CharacterControllerAnimationRuntimeManager } from '@schema/characterControllerAnimationRuntime'
 import { CharacterPoseLockRuntime } from '@schema/behaviors/characterPoseLockRuntime'
+import { InputBlockRuntime } from '@schema/inputBlockBehaviorRuntime'
 import { resolveKeyboardCharacterGait } from '@schema/characterControlRuntime'
 import {
 	collectCachedExternalAnimationClips,
@@ -1489,6 +1490,42 @@ function clearBehaviorDelayTimers(): void {
 	activeBehaviorDelayTimers.clear()
 }
 
+function syncGameplayInputBlockState(nowMs = getVehicleSpeedDisplayNowMs()): void {
+	const nextBlocked = gameplayInputBlockRuntime.isBlocked(nowMs)
+	if (gameplayInputBlocked.value === nextBlocked) {
+		return
+	}
+	gameplayInputBlocked.value = nextBlocked
+	updateCameraControlActivation()
+	updateCanvasCursor()
+}
+
+function beginGameplayInputBlock(durationSeconds: number): void {
+	const nowMs = getVehicleSpeedDisplayNowMs()
+	const wasBlocked = gameplayInputBlocked.value
+	const deadlineMs = gameplayInputBlockRuntime.block(durationSeconds, nowMs)
+	if (deadlineMs <= nowMs) {
+		return
+	}
+	if (!wasBlocked) {
+		resetCharacterControlInputs()
+		resetVehicleDriveInputs()
+	}
+	gameplayInputBlocked.value = true
+	updateCameraControlActivation()
+	updateCanvasCursor()
+}
+
+function resetGameplayInputBlock(): void {
+	gameplayInputBlockRuntime.reset()
+	if (!gameplayInputBlocked.value) {
+		return
+	}
+	gameplayInputBlocked.value = false
+	updateCameraControlActivation()
+	updateCanvasCursor()
+}
+
 function clearBehaviorSoundTimers(instance: BehaviorSoundInstance): void {
 	if (instance.startTimer !== null) {
 		window.clearTimeout(instance.startTimer)
@@ -2347,6 +2384,7 @@ const behaviorSoundDistanceScratch = new THREE.Vector3()
 const nodeAnimationRuntime = new SceneAnimationRuntimeManager()
 const characterControllerAnimationRuntime = new CharacterControllerAnimationRuntimeManager()
 const characterPoseLockRuntime = new CharacterPoseLockRuntime()
+const gameplayInputBlockRuntime = new InputBlockRuntime()
 type CharacterBehaviorPoseExitState = {
 	ownerNodeId: string
 	bodyId: number | null
@@ -3895,6 +3933,8 @@ function resolveClickBehaviorAncestorNodeId(nodeId: string | null): string | nul
 	}
 	return null
 }
+
+const gameplayInputBlocked = ref(false)
 
 const runtimePanelUi = computed(() => {
 	const characterNodeId = resolveDefaultControlledCharacterNodeId()
@@ -6882,7 +6922,7 @@ function isInputLikeElement(target: EventTarget | null): boolean {
 }
 
 function updateCameraControlActivation(): void {
-	const frozen = sceneSwitching.value
+	const frozen = sceneSwitching.value || gameplayInputBlocked.value
 	const caged = isCameraCaged.value
 	if (mapControls) {
 		mapControls.enabled = !frozen && !caged
@@ -11610,7 +11650,7 @@ function resetVehicleDriveInputs(): void {
 }
 
 function setVehicleDriveControlFlag(action: DriveControlAction, pressed: boolean): void {
-	if (watchExclusiveUiActive.value || !vehicleDriveState.active) {
+	if (watchExclusiveUiActive.value || gameplayInputBlocked.value || !vehicleDriveState.active) {
 		return
 	}
 	if (
@@ -11636,7 +11676,7 @@ function handleVehicleDriveControlPointer(
 	if (event) {
 		event.preventDefault()
 	}
-	if (watchExclusiveUiActive.value) {
+	if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
 		return
 	}
 	if (pressed && !vehicleDriveState.active) {
@@ -11649,7 +11689,7 @@ function handleVehicleDriveControlPointer(
 }
 
 function handleVehicleDriveKeyboardInput(event: KeyboardEvent, pressed: boolean): boolean {
-	if (watchExclusiveUiActive.value || !vehicleDriveState.active) {
+	if (watchExclusiveUiActive.value || gameplayInputBlocked.value || !vehicleDriveState.active) {
 		return false
 	}
 	const action = vehicleDriveKeyboardMap[event.code]
@@ -11662,7 +11702,7 @@ function handleVehicleDriveKeyboardInput(event: KeyboardEvent, pressed: boolean)
 }
 
 function setCharacterControlFlag(action: CharacterControlAction, pressed: boolean): void {
-	if (watchExclusiveUiActive.value) {
+	if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
 		return
 	}
 	if (pressed) {
@@ -13007,6 +13047,9 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
 		case 'coupon':
 			void handleCouponEvent(event)
 			break
+		case 'block-input':
+			beginGameplayInputBlock(event.durationSeconds)
+			break
 		case 'exit-scene':
 			void handleExitSceneEvent()
 			break
@@ -13025,7 +13068,7 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
 }
 
 function handleCanvasClick(event: MouseEvent) {
-	if (sceneSwitching.value) {
+	if (sceneSwitching.value || gameplayInputBlocked.value) {
 		return
 	}
 	const currentRenderer = renderer
@@ -13450,6 +13493,13 @@ function handleKeyDown(event: KeyboardEvent) {
 		return
 	}
 	if (isInputLikeElement(event.target)) {
+		return
+	}
+	if (
+		gameplayInputBlocked.value
+		&& (vehicleDriveKeyboardMap[event.code] || characterControlKeyboardMap[event.code])
+	) {
+		event.preventDefault()
 		return
 	}
 	if (
@@ -13912,6 +13962,7 @@ function startAnimationLoop() {
 		tickInstancedBounds(delta)
 
 		// 1) Input / camera controls
+		syncGameplayInputBlockState()
 		updateSteeringAutoCenter(delta)
 		syncAutoTourCameraInputPolicyForFrame(delta)
 		const watchCameraLocked = isWatchCameraLocked()
@@ -13987,6 +14038,7 @@ function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
 	resetExternalAnimationAssetCache()
 	resetSkinRuntime()
 	clearBehaviorDelayTimers()
+	resetGameplayInputBlock()
 	clearBehaviorSounds()
 	setSlowroadsSceneViewDistanceScale(1)
 	currentScenePreviewEnvironmentSettings = null
@@ -18541,6 +18593,7 @@ onBeforeUnmount(() => {
 	removeBehaviorRuntimeListener(behaviorRuntimeListener)
 	activeBehaviorDelayTimers.forEach((handle) => window.clearTimeout(handle))
 	activeBehaviorDelayTimers.clear()
+	resetGameplayInputBlock()
 	activeBehaviorAnimations.forEach((cancel) => {
 		try {
 			cancel()
@@ -19435,6 +19488,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-arrow-up-bold"
 							title="Forward (W)"
 							aria-label="Forward"
+							:disabled="gameplayInputBlocked"
 							@click.prevent
 							@pointerdown.prevent="handleVehicleDriveControlPointer('forward', true, $event)"
 							@pointerup.prevent="handleVehicleDriveControlPointer('forward', false, $event)"
@@ -19450,6 +19504,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-arrow-down-bold"
 							title="Reverse (S)"
 							aria-label="Reverse"
+							:disabled="gameplayInputBlocked"
 							@click.prevent
 							@pointerdown.prevent="handleVehicleDriveControlPointer('backward', true, $event)"
 							@pointerup.prevent="handleVehicleDriveControlPointer('backward', false, $event)"
@@ -19465,6 +19520,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-car-brake-alert"
 							title="Brake (Space)"
 							aria-label="Brake"
+							:disabled="gameplayInputBlocked"
 							@click.prevent
 							@pointerdown.prevent="handleVehicleDriveControlPointer('brake', true, $event)"
 							@pointerup.prevent="handleVehicleDriveControlPointer('brake', false, $event)"
@@ -19479,6 +19535,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-backup-restore"
 							title="Reset vehicle"
 							aria-label="Reset vehicle"
+							:disabled="gameplayInputBlocked"
 							@click="handleVehicleDriveResetClick"
 						/>
 					</div>
@@ -19495,6 +19552,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-arrow-up-circle"
 							title="Jump (Space)"
 							aria-label="Jump"
+							:disabled="gameplayInputBlocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('jump', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('jump', false, $event)"
@@ -19510,6 +19568,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-run-fast"
 							title="Run (Shift)"
 							aria-label="Run"
+							:disabled="gameplayInputBlocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('run', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('run', false, $event)"
@@ -19525,6 +19584,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-human-male-height-variant"
 							title="Crouch (Ctrl)"
 							aria-label="Crouch"
+							:disabled="gameplayInputBlocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('crouch', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('crouch', false, $event)"
@@ -19540,6 +19600,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-hand-pointing-up"
 							title="Interact (E)"
 							aria-label="Interact"
+							:disabled="gameplayInputBlocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('interact', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('interact', false, $event)"

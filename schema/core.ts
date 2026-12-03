@@ -896,6 +896,7 @@ export type BehaviorScriptType =
   | 'debus'
   | 'punch'
   | 'coupon'
+  | 'blockInput'
 
 export interface DelayBehaviorParams {
   /** Duration to wait before continuing, measured in seconds. */
@@ -1240,6 +1241,11 @@ export interface CouponBehaviorParams {
   targetNodeId: string | null
 }
 
+export interface InputBlockBehaviorParams {
+  /** Duration in seconds during which local gameplay input is ignored. */
+  durationSeconds: number
+}
+
 export interface LoadSceneBehaviorParams {
   /** Target scene id that should be opened by the runtime. */
   scene: string
@@ -1414,6 +1420,10 @@ export type SceneBehaviorScriptBinding =
   | {
       type: 'coupon'
       params: CouponBehaviorParams
+    }
+  | {
+      type: 'blockInput'
+      params: InputBlockBehaviorParams
     }
 
 export interface SceneBehavior {

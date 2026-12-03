@@ -34,6 +34,7 @@ import type {
   RestoreControlNodeBehaviorParams,
   CouponBehaviorParams,
   PunchBehaviorParams,
+  InputBlockBehaviorParams,
 } from '../core'
 import { normalizeControlNodeTransitionPreset, normalizeWatchRestorePositionSource } from '../core'
 import {
@@ -406,6 +407,15 @@ export type BehaviorRuntimeEvent =
       behaviorId: string
       targetNodeId: string | null
       triggeredAt: string
+    }
+  | {
+      type: 'block-input'
+      nodeId: string
+      action: BehaviorEventType
+      sequenceId: string
+      behaviorSequenceId: string
+      behaviorId: string
+      durationSeconds: number
     }
   | {
       type: 'sequence-complete'
@@ -1339,6 +1349,22 @@ function createCouponEvent(
   }
 }
 
+function createInputBlockEvent(
+  state: BehaviorSequenceState,
+  behavior: SceneBehavior,
+): Extract<BehaviorRuntimeEvent, { type: 'block-input' }> {
+  const params = behavior.script.params as Partial<InputBlockBehaviorParams> | undefined
+  return {
+    type: 'block-input',
+    nodeId: state.nodeId,
+    action: state.action,
+    sequenceId: state.id,
+    behaviorSequenceId: state.behaviorSequenceId,
+    behaviorId: behavior.id,
+    durationSeconds: Math.max(0, params?.durationSeconds ?? 0),
+  }
+}
+
 function advanceSequence(state: BehaviorSequenceState): BehaviorRuntimeEvent[] {
   const events: BehaviorRuntimeEvent[] = []
   while (state.status === 'running' && state.index < state.steps.length) {
@@ -1512,6 +1538,10 @@ function advanceSequence(state: BehaviorSequenceState): BehaviorRuntimeEvent[] {
         continue
       case 'coupon':
         events.push(createCouponEvent(state, behavior))
+        state.index += 1
+        continue
+      case 'blockInput':
+        events.push(createInputBlockEvent(state, behavior))
         state.index += 1
         continue
       default:

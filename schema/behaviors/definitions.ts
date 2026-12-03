@@ -45,6 +45,7 @@ import type {
   ReleaseCharacterBehaviorParams,
   DebusBehaviorParams,
   CouponBehaviorParams,
+  InputBlockBehaviorParams,
   LoadSceneBehaviorParams,
   ExitSceneBehaviorParams,
   PunchBehaviorParams,
@@ -56,6 +57,10 @@ import {
   DEFAULT_PUNCH_SUCCESS_PROMPT_ENABLED,
   normalizePunchSuccessPromptDuration,
 } from './punchSuccessPrompt'
+import {
+  DEFAULT_INPUT_BLOCK_DURATION_SECONDS,
+  normalizeInputBlockBehaviorParams,
+} from '../inputBlockBehaviorRuntime'
 
 export interface BehaviorActionDefinition {
   id: BehaviorEventType
@@ -808,6 +813,17 @@ const scriptDefinitions: BehaviorScriptDefinition[] = [
       }
     },
   },
+  {
+    id: 'blockInput',
+    label: '屏蔽操作',
+    description: '在本机游戏输入被忽略的期间继续当前行为序列。',
+    icon: 'mdi-cancel',
+    createDefaultParams(): InputBlockBehaviorParams {
+      return {
+        durationSeconds: DEFAULT_INPUT_BLOCK_DURATION_SECONDS,
+      }
+    },
+  },
 ]
 
 let sequenceIdCounter = 0
@@ -1314,6 +1330,13 @@ function cloneScriptBinding(binding: SceneBehaviorScriptBinding): SceneBehaviorS
         },
       }
     }
+    case 'blockInput':
+      return {
+        type: 'blockInput',
+        params: normalizeInputBlockBehaviorParams(
+          binding.params as Partial<InputBlockBehaviorParams> | undefined,
+        ),
+      }
     case 'trigger': {
       const params = binding.params as TriggerBehaviorParams | undefined
       return {
@@ -1814,6 +1837,13 @@ export function ensureBehaviorParams(
           },
         }
       }
+      case 'blockInput':
+        return {
+          type: 'blockInput',
+          params: normalizeInputBlockBehaviorParams(
+            script.params as Partial<InputBlockBehaviorParams> | undefined,
+          ),
+        }
       case 'trigger': {
         const params = script.params as Partial<TriggerBehaviorParams> | undefined
         return {

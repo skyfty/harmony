@@ -603,6 +603,7 @@
               hover-class="none"
               :aria-label="button.label"
               :aria-pressed="button.pressed"
+              :disabled="gameplayInputBlocked"
               data-control-skip="character-actions"
               @tap.stop.prevent="handleCharacterActionButtonTap(button.slot)"
               @touchstart.stop.prevent="handleCharacterActionButtonPressStart(button.slot)"
@@ -1027,6 +1028,7 @@ import {
 } from '@harmony/schema/components/definitions/skinComponent';
 import { CharacterControllerAnimationRuntimeManager } from '@harmony/schema/characterControllerAnimationRuntime';
 import { CharacterPoseLockRuntime } from '@harmony/schema/behaviors/characterPoseLockRuntime';
+import { InputBlockRuntime } from '@harmony/schema/inputBlockBehaviorRuntime';
 import { resolveKeyboardCharacterGait } from '@harmony/schema/characterControlRuntime';
 import {
   collectCachedExternalAnimationClips,
@@ -3433,6 +3435,7 @@ remoteMultiuserPeerRoot.name = 'RemoteMultiuserPeers';
 const networkSyncNodeEntries = new Map<string, NetworkSyncNodeRuntimeEntry>();
 const characterControllerAnimationRuntime = new CharacterControllerAnimationRuntimeManager();
 const characterPoseLockRuntime = new CharacterPoseLockRuntime();
+const gameplayInputBlockRuntime = new InputBlockRuntime();
 type CharacterBehaviorPoseExitState = {
   ownerNodeId: string;
   bodyId: number | null;
@@ -4289,6 +4292,48 @@ function getVehicleSpeedDisplayNowMs(): number {
   return Date.now();
 }
 
+const gameplayInputBlocked = ref(false);
+
+function syncSceneryGameplayInputBlockControls(): void {
+  const controls = renderContext?.controls;
+  if (controls) {
+    controls.enabled = !isCameraCaged.value && !gameplayInputBlocked.value;
+  }
+}
+
+function syncGameplayInputBlockState(nowMs = getVehicleSpeedDisplayNowMs()): void {
+  const nextBlocked = gameplayInputBlockRuntime.isBlocked(nowMs);
+  if (gameplayInputBlocked.value === nextBlocked) {
+    return;
+  }
+  gameplayInputBlocked.value = nextBlocked;
+  syncSceneryGameplayInputBlockControls();
+}
+
+function beginGameplayInputBlock(durationSeconds: number): void {
+  const nowMs = getVehicleSpeedDisplayNowMs();
+  const wasBlocked = gameplayInputBlocked.value;
+  const deadlineMs = gameplayInputBlockRuntime.block(durationSeconds, nowMs);
+  if (deadlineMs <= nowMs) {
+    return;
+  }
+  if (!wasBlocked) {
+    resetCharacterControlInputs();
+    resetVehicleDriveInputs();
+  }
+  gameplayInputBlocked.value = true;
+  syncSceneryGameplayInputBlockControls();
+}
+
+function resetGameplayInputBlock(): void {
+  gameplayInputBlockRuntime.reset();
+  if (!gameplayInputBlocked.value) {
+    return;
+  }
+  gameplayInputBlocked.value = false;
+  syncSceneryGameplayInputBlockControls();
+}
+
 function getCharacterAnimationNowMs(): number {
   return getVehicleSpeedDisplayNowMs();
 }
@@ -4704,6 +4749,12 @@ function applyAutoTourCameraInputPolicy(): void {
     return;
   }
   const controls = renderContext?.controls ?? null;
+  if (gameplayInputBlocked.value) {
+    if (controls) {
+      controls.enabled = false;
+    }
+    return;
+  }
   if (isWatchTransitionTweenActive()) {
     // Watch 进入/离开的过渡动画期间忽略手势，避免相机停在过渡中间位姿。
     if (controls) {
@@ -16128,7 +16179,7 @@ function setCameraCaging(enabled: boolean): void {
   const controls = renderContext?.controls;
   if (controls) {
     runWithProgrammaticCameraMutationAndAnchor(() => {
-      controls.enabled = !enabled;
+      controls.enabled = !enabled && !gameplayInputBlocked.value;
       controls.update();
     });
   }
@@ -20595,7 +20646,7 @@ function restoreWatchFramingAdjustState(): void {
   controls.enableRotate = config.enableRotate;
   controls.enableZoom = config.enableZoom;
   controls.enablePan = config.enablePan;
-  controls.enabled = config.enabled && !isCameraCaged.value;
+  controls.enabled = config.enabled && !isCameraCaged.value && !gameplayInputBlocked.value;
 }
 
 /** 拖拽过程中若有别的代码改写了 controls 限制或相机位姿，这里把取景拉回包络内。 */
@@ -21451,7 +21502,7 @@ function applyCharacterHoldActionState(slot: CharacterAnimationSlot, pressed: bo
 }
 
 function triggerCharacterJumpAction(): void {
-  if (watchExclusiveUiActive.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
     return;
   }
   clearCharacterActionJumpReleaseTimer();
@@ -21465,7 +21516,7 @@ function triggerCharacterJumpAction(): void {
 }
 
 function triggerCharacterSlotAnimation(slot: CharacterAnimationSlot): void {
-  if (watchExclusiveUiActive.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
     return;
   }
   const controlledNodeId = resolveDefaultControlledCharacterNodeId();
@@ -21521,7 +21572,7 @@ function resetCharacterActionButtonState(): void {
 }
 
 function handleCharacterActionButtonPressStart(slot: CharacterAnimationSlot): void {
-  if (watchExclusiveUiActive.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
     return;
   }
   const activeTourNodeId = activeCharacterAutoTourNodeIds.values().next().value;
@@ -21540,7 +21591,7 @@ function handleCharacterActionButtonPressEnd(slot: CharacterAnimationSlot): void
 }
 
 function handleCharacterActionButtonTap(slot: CharacterAnimationSlot): void {
-  if (watchExclusiveUiActive.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
     return;
   }
   const activeTourNodeId = activeCharacterAutoTourNodeIds.values().next().value;
@@ -21558,7 +21609,7 @@ function handleCharacterActionButtonTap(slot: CharacterAnimationSlot): void {
 }
 
 function setCharacterKeyState(key: string, pressed: boolean): void {
-  if (watchExclusiveUiActive.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
     return;
   }
   const normalized = key.toLowerCase();
@@ -21597,7 +21648,7 @@ function updateVehicleKeyboardSteeringTarget(): void {
 }
 
 function handleVehicleDriveKeyboardInput(event: KeyboardEvent, pressed: boolean): boolean {
-  if (!vehicleDriveActive.value || watchExclusiveUiActive.value) {
+  if (!vehicleDriveActive.value || watchExclusiveUiActive.value || gameplayInputBlocked.value) {
     return false;
   }
   const action = VEHICLE_DRIVE_KEYBOARD_ACTIONS[event.code];
@@ -21689,6 +21740,16 @@ function handleWindowBlur(): void {
 
 function handleWindowKeyDown(event: KeyboardEvent): void {
   if (event.defaultPrevented || controlNodeSwitchBusy.value) {
+    return;
+  }
+  if (
+    gameplayInputBlocked.value
+    && (
+      VEHICLE_DRIVE_KEYBOARD_ACTIONS[event.code]
+      || CHARACTER_CONTROL_KEY_NAMES.has(event.key.toLowerCase())
+    )
+  ) {
+    event.preventDefault();
     return;
   }
   if (tryTakeOverAutoTourFromKeyboard(event)) {
@@ -21831,6 +21892,7 @@ function isAutoTourTakeoverCanvasTarget(
 function isAutoTourPointerTakeoverBlocked(): boolean {
   return guideWaypointMenuOpen.value
     || watchExclusiveUiActive.value
+    || gameplayInputBlocked.value
     || viewerEnvironmentSwitchBusy.value
     || viewerEnvironmentMenu.value !== null
     || behaviorAlertVisible.value
@@ -21964,6 +22026,7 @@ function handleControlPadPointerDown(event: PointerEvent): void {
     guideWaypointMenuOpen.value
     || !shouldUseH5PointerInput()
     || watchExclusiveUiActive.value
+    || gameplayInputBlocked.value
     || viewerEnvironmentSwitchBusy.value
   ) {
     return;
@@ -22366,7 +22429,7 @@ function shouldSkipCharacterDrivePadFromEventTarget(target: EventTarget | null):
 }
 
 function handleControlPadTouchStart(event: TouchEvent): void {
-  if (guideWaypointMenuOpen.value) {
+  if (guideWaypointMenuOpen.value || gameplayInputBlocked.value) {
     return;
   }
   if (drivePadPointerTracking || activeDrivePadKind !== null) {
@@ -22450,7 +22513,7 @@ function handleControlPadTouchEnd(event: TouchEvent): void {
 }
 
 function handleControlPadMouseDown(event: MouseEvent): void {
-  if (guideWaypointMenuOpen.value) {
+  if (guideWaypointMenuOpen.value || gameplayInputBlocked.value) {
     return;
   }
   if (drivePadPointerTracking || activeDrivePadKind !== null) {
@@ -22501,7 +22564,7 @@ function handleControlPadMouseDown(event: MouseEvent): void {
 }
 
 function handleDrivePadTouchStart(event: TouchEvent): void {
-  if (!vehicleDriveUi.value.visible || watchExclusiveUiActive.value || activeDrivePadKind !== null) {
+  if (!vehicleDriveUi.value.visible || watchExclusiveUiActive.value || gameplayInputBlocked.value || activeDrivePadKind !== null) {
     return;
   }
   if (shouldSkipDrivePadPointerFromEventTarget(event.target)) {
@@ -22568,7 +22631,7 @@ function detachDrivePadMouseListeners(): void {
 }
 
 function handleDrivePadMouseDown(event: MouseEvent): void {
-  if (!vehicleDriveUi.value.visible || watchExclusiveUiActive.value || !isPrimaryControlPadButton(event)) {
+  if (!vehicleDriveUi.value.visible || watchExclusiveUiActive.value || gameplayInputBlocked.value || !isPrimaryControlPadButton(event)) {
     return;
   }
   if (shouldSkipDrivePadPointerFromEventTarget(event.target)) {
@@ -22605,6 +22668,7 @@ function handleCharacterDrivePadTouchStart(event: TouchEvent): void {
     !characterControlUi.value.visible
     || vehicleDriveUi.value.visible
     || watchExclusiveUiActive.value
+    || gameplayInputBlocked.value
     || activeDrivePadKind !== null
   ) {
     return;
@@ -22679,6 +22743,7 @@ function handleCharacterDrivePadMouseDown(event: MouseEvent): void {
     !characterControlUi.value.visible
     || activeDrivePadKind !== null
     || watchExclusiveUiActive.value
+    || gameplayInputBlocked.value
     || !isPrimaryControlPadButton(event)
   ) {
     return;
@@ -24952,6 +25017,9 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
     case 'coupon':
       void handleCouponEvent(event);
       break;
+    case 'block-input':
+      beginGameplayInputBlock(event.durationSeconds);
+      break;
     case 'sequence-complete':
       resetLanternOverlay();
       if (event.status === 'failure' || event.status === 'aborted') {
@@ -24973,6 +25041,9 @@ function ensureBehaviorTapHandler(canvas: HTMLCanvasElement, camera: THREE.Persp
         handleBehaviorClick = null;
   }
   handleBehaviorClick = (event: MouseEvent | TouchEvent) => {
+    if (gameplayInputBlocked.value) {
+      return;
+    }
     if (!renderContext?.scene) {
       return;
     }
@@ -26069,6 +26140,7 @@ function resetSceneDownloadState(): void {
 }
 
 function resetScenePreviewRuntimeState(): void {
+  resetGameplayInputBlock();
   teardownRenderer();
   resetRemovedSkyState();
   clearSceneInitState();
@@ -26285,7 +26357,7 @@ function translateCamera(forwardDelta: number, rightDelta: number): void {
   if (!renderContext) {
     return;
   }
-  if (isCameraCaged.value) {
+  if (isCameraCaged.value || gameplayInputBlocked.value) {
     return;
   }
   const { camera, controls } = renderContext;
@@ -26348,6 +26420,9 @@ function handleWheelEvent(event: WheelEvent): void {
     return;
   }
   event.preventDefault?.();
+  if (gameplayInputBlocked.value) {
+    return;
+  }
   const deltaY = event.deltaY || 0;
   if (!deltaY) {
     return;
@@ -26436,6 +26511,7 @@ function teardownRenderer() {
   setCameraCaging(false);
   previewComponentManager.reset();
   resetBehaviorRuntime();
+  resetGameplayInputBlock();
   resetBehaviorProximity();
   activeBehaviorDelayTimers.forEach((handle) => clearTimeout(handle));
   activeBehaviorDelayTimers.clear();
@@ -26587,7 +26663,7 @@ async function ensureRendererContext(result: UseCanvasResult) {
   const controls = new OrbitControls(camera, canvas as unknown as HTMLElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.1;
-  controls.enabled = !isCameraCaged.value;
+  controls.enabled = !isCameraCaged.value && !gameplayInputBlocked.value;
 
   controls.addEventListener('start', () => {
     activeCameraWatchTween = null;
@@ -27407,6 +27483,7 @@ function startRenderLoop(
   renderScope.run(() => {
     watchEffect((onCleanup) => {
       const { cancel } = result.useFrame((delta: number) => {
+        syncGameplayInputBlockState();
         const deltaSecondsRaw = normalizeFrameDelta(delta);
         accumulatedDelta += deltaSecondsRaw;
         // 只在渲染帧时传递累计deltaSeconds，避免FPS统计超过30
@@ -28354,6 +28431,7 @@ function cleanupRuntime(): void {
   runtimeMemoryGuard.stop();
   dismissBehaviorBubble({ type: 'continue' });
   removeBehaviorRuntimeListener(behaviorRuntimeListener);
+  resetGameplayInputBlock();
   teardownRenderer();
   if (resizeListener) {
     uni.offWindowResize(handleResize);

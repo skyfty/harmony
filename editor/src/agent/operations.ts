@@ -1967,6 +1967,22 @@ async function executeDomainOperation(
             }
             step.script = ensureBehaviorParams(step.script as SceneBehaviorScriptBinding)
           }
+          const script = step.script as SceneBehaviorScriptBinding
+          if (script.type === 'blockInput') {
+            const params = script.params
+            if (
+              !isRecord(params)
+              || typeof params.durationSeconds !== 'number'
+              || !Number.isFinite(params.durationSeconds)
+              || params.durationSeconds < 0
+            ) {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                'Block input durationSeconds must be a non-negative finite number',
+              )
+            }
+            step.script = ensureBehaviorParams(script)
+          }
         }
         const node = findNodeOrThrow(store, nodeId)
         const added = store.addNodeComponent(nodeId, 'behavior')
