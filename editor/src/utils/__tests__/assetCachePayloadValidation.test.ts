@@ -9,15 +9,18 @@ function htmlBytes(markup: string): ArrayBuffer {
 function createStorage(record: PersistentAssetRecord): {
   storage: PersistentAssetStorage
   deleteRecord: ReturnType<typeof vi.fn>
+  putRecord: ReturnType<typeof vi.fn>
 } {
   const deleteRecord = vi.fn(async () => {})
+  const putRecord = vi.fn(async () => {})
   return {
     deleteRecord,
+    putRecord,
     storage: {
       async get(key) {
         return key === record.key ? record : null
       },
-      async put() {},
+      put: putRecord,
       delete: deleteRecord,
     },
   }
@@ -69,5 +72,48 @@ describe('asset payload validation', () => {
     expect(hydrated?.status).toBe('cached')
     expect(hydrated?.mimeType).toBe('image/jpeg')
     expect(deleteRecord).not.toHaveBeenCalled()
+  })
+
+  it('drops a zero-byte persisted asset so it can be downloaded again', async () => {
+    const bytes = new ArrayBuffer(0)
+    const { storage, deleteRecord } = createStorage({
+      key: '6b019f3692661fe2364d9803',
+      bytes,
+      size: 0,
+      mimeType: 'application/octet-stream',
+      filename: 'jLmt8nIO3cYJqIcl.glb',
+      downloadUrl: 'https://v.touchmagic.cn/uploads/jLmt8nIO3cYJqIcl.glb',
+      storedAt: 1,
+      lastAccessedAt: 1,
+    })
+    const cache = new AssetCache({ persistentStorage: storage })
+
+    const hydrated = await cache.hydrateFromPersistent('6b019f3692661fe2364d9803', {
+      expectedFilename: 'jLmt8nIO3cYJqIcl.glb',
+    })
+
+    expect(hydrated).toBeNull()
+    expect(deleteRecord).toHaveBeenCalledWith('6b019f3692661fe2364d9803')
+  })
+
+  it('rejects zero-byte downloads before they enter the cache', async () => {
+    const bytes = new ArrayBuffer(0)
+    const { storage, putRecord } = createStorage({
+      key: 'unused',
+      bytes: new Uint8Array([1]).buffer,
+      size: 1,
+      mimeType: 'application/octet-stream',
+      filename: 'unused.glb',
+      downloadUrl: null,
+      storedAt: 1,
+      lastAccessedAt: 1,
+    })
+    const cache = new AssetCache({ persistentStorage: storage })
+
+    await expect(cache.storeArrayBuffer('empty-array-buffer', bytes))
+      .rejects.toThrow('资源数据为空')
+    await expect(cache.storeBlob('empty-blob', new Blob([])))
+      .rejects.toThrow('资源数据为空')
+    expect(putRecord).not.toHaveBeenCalled()
   })
 })

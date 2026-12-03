@@ -451,6 +451,10 @@ export async function parseGltfWithWorker(buffer: ArrayBuffer): Promise<THREE.Ob
     return null
   }
   const { worker } = slot
+  // The worker path is allowed to return null so the caller can fall back to a
+  // synchronous parse. Transferring the caller's buffer would detach it before
+  // that fallback runs, making a valid GLB appear to be zero bytes.
+  const workerBuffer = buffer.slice(0)
 
   return new Promise<THREE.Object3D | null>((resolve) => {
     const requestId = gltfParseRequestId
@@ -529,7 +533,7 @@ export async function parseGltfWithWorker(buffer: ArrayBuffer): Promise<THREE.Ob
     }
 
     try {
-      worker.postMessage({ type: 'parse', requestId, buffer }, [buffer])
+      worker.postMessage({ type: 'parse', requestId, buffer: workerBuffer }, [workerBuffer])
     } catch {
       settled = true
       cleanup(true)

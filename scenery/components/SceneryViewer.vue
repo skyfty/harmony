@@ -2828,6 +2828,8 @@ previewComponentManager.registerDefinition(groundCollisionSourceComponentDefinit
 previewComponentManager.registerDefinition(nominateComponentDefinition);
 previewComponentManager.registerDefinition(preloadableComponentDefinition);
 previewComponentManager.registerDefinition(deviceAdaptationComponentDefinition);
+previewComponentManager.registerDefinition(cameraAvoidanceComponentDefinition);
+previewComponentManager.registerDefinition(cameraBlockerComponentDefinition);
 previewComponentManager.registerDefinition(generalMeshComponentDefinition);
 previewComponentManager.registerDefinition(houseRigComponentDefinition);
 previewComponentManager.registerDefinition(proceduralLandscapeComponentDefinition);
@@ -4696,8 +4698,6 @@ const sceneCameraAvoidanceRuntime = new SceneCameraAvoidanceRuntime({
   resolveNodeIdFromIntersection,
   getBlockerRoots: () => cameraBlockerRoots,
 });
-void cameraAvoidanceComponentDefinition;
-void cameraBlockerComponentDefinition;
 
 function applyAutoTourCameraInputPolicy(): void {
   if (vehicleDriveActive.value) {

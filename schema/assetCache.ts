@@ -124,17 +124,26 @@ export class AssetCache {
   }
 
   async getEntry(assetId: string): Promise<AssetCacheEntry | null | undefined> {
-    return this.entries.get(assetId) ?? null
+    const entry = this.entries.get(assetId) ?? null
+    if (entry?.status === 'cached' && !hasUsableCachedPayload(entry)) {
+      this.removeCache(assetId)
+      return null
+    }
+    return entry
   }
 
   peekEntry(assetId: string): AssetCacheEntry | null {
-    return this.entries.get(assetId) ?? null
+    const entry = this.entries.get(assetId) ?? null
+    return entry?.status === 'cached' && !hasUsableCachedPayload(entry) ? null : entry
   }
 
   async hydrateFromPersistent(assetId: string, persistence: AssetLoadPersistenceOptions = {}): Promise<AssetCacheEntry | null> {
     const existing = this.entries.get(assetId)
     if (existing?.status === 'cached') {
-      return existing
+      if (hasUsableCachedPayload(existing)) {
+        return existing
+      }
+      this.removeCache(assetId)
     }
     if (!this.persistentStorage) {
       return null
@@ -165,7 +174,7 @@ export class AssetCache {
   }
 
   hasCache(assetId: string): boolean {
-    return this.entries.get(assetId)?.status === 'cached'
+    return hasUsableCachedPayload(this.entries.get(assetId))
   }
 
   touch(assetId: string): void {
@@ -192,6 +201,9 @@ export class AssetCache {
     contentHashAlgorithm?: string | null
     persistentKeys?: string[]
   } = {}): Promise<AssetCacheEntry> {
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+      throw new Error('资源数据为空')
+    }
     const entry = this.applyArrayBufferToEntry(assetId, arrayBuffer, payload)
     await this.persistArrayBuffer(assetId, arrayBuffer, entry, payload)
     return entry
@@ -207,6 +219,9 @@ export class AssetCache {
     persistentKeys?: string[]
     bytes?: ArrayBuffer | null
   } = {}): Promise<AssetCacheEntry> {
+    if (!blob || blob.size === 0) {
+      throw new Error('资源数据为空')
+    }
     const entry = this.applyBlobToEntry(assetId, blob, payload)
     await this.persistBlob(assetId, blob, entry, payload)
     return entry
@@ -381,7 +396,14 @@ export class AssetCache {
   ): Promise<AssetCacheEntry | null> {
     for (const key of keys) {
       const record = await this.persistentStorage?.get(key)
-      if (!record || this.isStalePersistentRecord(record, persistence)) {
+      if (!record) {
+        continue
+      }
+      if (!record.bytes || record.bytes.byteLength === 0) {
+        await this.persistentStorage?.delete(key)
+        continue
+      }
+      if (this.isStalePersistentRecord(record, persistence)) {
         continue
       }
       if (isMismatchedAssetPayload({
@@ -747,6 +769,13 @@ function finalizeCachedEntry(entry: AssetCacheEntry): void {
   entry.error = null
   entry.abortController = null
   entry.lastUsedAt = now()
+}
+
+function hasUsableCachedPayload(entry: AssetCacheEntry | null | undefined): entry is AssetCacheEntry {
+  if (!entry || entry.status !== 'cached') {
+    return false
+  }
+  return (entry.blob?.size ?? 0) > 0 || (entry.bytes?.byteLength ?? 0) > 0
 }
 
 function now(): number {

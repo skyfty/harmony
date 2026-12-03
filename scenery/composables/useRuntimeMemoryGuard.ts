@@ -1,14 +1,16 @@
 import { reactive } from 'vue'
 import type { RuntimeMemoryGuardState } from '@harmony/schema/core'
 import { resolveRuntimeMemoryGuardStateForWarning } from '@harmony/schema/core'
+import {
+  registerRuntimeMemoryWarning,
+  unregisterRuntimeMemoryWarning,
+  type RuntimeMemoryWarningEvent,
+  type RuntimeMemoryWarningHost,
+} from '../common/utils/runtimeMemoryWarning'
 
-type MemoryWarningEvent = {
-  level?: number
-}
+type MemoryWarningEvent = RuntimeMemoryWarningEvent
 
-type WxLike = {
-  onMemoryWarning?: (listener: (event: MemoryWarningEvent) => void) => void
-  offMemoryWarning?: (listener: (event: MemoryWarningEvent) => void) => void
+type WxLike = RuntimeMemoryWarningHost & {
   getDeviceInfo?: () => {
     platform?: string
     model?: string
@@ -184,23 +186,33 @@ export function useRuntimeMemoryGuard(options: RuntimeMemoryGuardOptions = {}) {
   const start = (): void => {
     const wxLike = getGlobalWx()
     const uniLike = getGlobalUni()
-    if (!wxLike || typeof wxLike.onMemoryWarning !== 'function') {
+    if (!wxLike) {
       state.enabled = false
       return
     }
-    state.enabled = true
-    state.platform = resolvePlatform(wxLike, uniLike)
-    syncDeviceInfo(wxLike)
-    warningListener = (event) => handleWarning(event)
-    wxLike.onMemoryWarning(warningListener)
+    try {
+      state.platform = resolvePlatform(wxLike, uniLike)
+    } catch {
+      state.platform = ''
+    }
+    try {
+      syncDeviceInfo(wxLike)
+    } catch {
+      state.deviceMemoryMb = 0
+      state.deviceBenchmarkLevel = 0
+    }
+    const listener = (event: MemoryWarningEvent) => handleWarning(event)
+    state.enabled = registerRuntimeMemoryWarning(wxLike, listener)
+    warningListener = state.enabled ? listener : null
   }
 
   const stop = (): void => {
     const wxLike = getGlobalWx()
-    if (warningListener && wxLike && typeof wxLike.offMemoryWarning === 'function') {
-      wxLike.offMemoryWarning(warningListener)
-    }
+    const listener = warningListener
     warningListener = null
+    if (listener && wxLike) {
+      unregisterRuntimeMemoryWarning(wxLike, listener)
+    }
     if (restoreTimer) {
       clearTimeout(restoreTimer)
       restoreTimer = null
