@@ -743,6 +743,7 @@ const scriptDefinitions: BehaviorScriptDefinition[] = [
         targetNodeId: null,
         cameraFollowDistance: 4.2,
         cameraFollowHeight: 3.2,
+        cameraFront: false,
       }
     },
   },
@@ -1778,6 +1779,7 @@ export function ensureBehaviorParams(
             targetNodeId: normalizeTargetNodeId(params?.targetNodeId),
             cameraFollowDistance: Math.max(0.1, normalizeNonNegativeNumber(params?.cameraFollowDistance, 4.2)),
             cameraFollowHeight: Math.max(0, normalizeNonNegativeNumber(params?.cameraFollowHeight, 3.2)),
+            cameraFront: params?.cameraFront === true,
           },
         }
       }

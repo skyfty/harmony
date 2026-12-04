@@ -1,4 +1,151 @@
 import * as THREE from 'three'
+import type { RegionVertex2D, SceneNode } from './core'
+import { isPointInsideRegionXZ } from './regionUtils'
+
+export type FloorCameraMode = 'indoor' | 'outdoor'
+
+export type FloorCameraPreset = {
+  distance: number
+  height: number
+}
+
+export type FloorCameraZone = {
+  nodeId: string
+  name: string
+  mode: FloorCameraMode
+  preset?: Readonly<FloorCameraPreset>
+  floorY: number
+  requiresArea: boolean
+  polygon?: RegionVertex2D[]
+}
+
+export type ResolvedFloorCameraPreset = FloorCameraPreset & {
+  mode: FloorCameraMode
+  zoneNodeId: string | null
+}
+
+export const FLOOR_CAMERA_INDOOR_PRESET: Readonly<FloorCameraPreset> = Object.freeze({
+  distance: 3.2,
+  height: 2.2,
+})
+
+export const FLOOR_CAMERA_OUTDOOR_PRESET: Readonly<FloorCameraPreset> = Object.freeze({
+  distance: 6,
+  height: 4,
+})
+
+export const FLOOR_CAMERA_ZONE_LOWER_TOLERANCE_METERS = 0.6
+export const FLOOR_CAMERA_ZONE_UPPER_TOLERANCE_METERS = 2.8
+
+const FLOOR_CAMERA_ZONE_DEFINITIONS = new Map<string, {
+  mode: FloorCameraMode
+  preset?: Readonly<FloorCameraPreset>
+  requiresArea: boolean
+}>([
+  ['一层地板', {
+    mode: 'indoor',
+    preset: Object.freeze({ distance: 2.8, height: 2 }),
+    requiresArea: true,
+  }],
+  ['二层地板', { mode: 'indoor', requiresArea: false }],
+  ['顶层地板', {
+    mode: 'outdoor',
+    preset: Object.freeze({ distance: 5.4, height: 3.6 }),
+    requiresArea: false,
+  }],
+])
+
+function forEachSceneNode(nodes: readonly SceneNode[], visit: (node: SceneNode) => void): void {
+  for (const node of nodes) {
+    visit(node)
+    if (node.children?.length) {
+      forEachSceneNode(node.children, visit)
+    }
+  }
+}
+
+function buildNodeWorldMatrix(node: SceneNode): THREE.Matrix4 {
+  const position = new THREE.Vector3(node.position.x, node.position.y, node.position.z)
+  const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+    node.rotation.x,
+    node.rotation.y,
+    node.rotation.z,
+  ))
+  const scale = new THREE.Vector3(node.scale.x, node.scale.y, node.scale.z)
+  return new THREE.Matrix4().compose(position, rotation, scale)
+}
+
+function resolveFloorWorldPolygon(node: SceneNode): RegionVertex2D[] | undefined {
+  if (node.dynamicMesh?.type !== 'Floor' || !Array.isArray(node.dynamicMesh.vertices)) {
+    return undefined
+  }
+  const matrix = buildNodeWorldMatrix(node)
+  return node.dynamicMesh.vertices.map(([x, z]) => {
+    const point = new THREE.Vector3(Number(x), 0, Number(z)).applyMatrix4(matrix)
+    return [point.x, point.z] as RegionVertex2D
+  })
+}
+
+export function createFloorCameraZones(nodes: readonly SceneNode[] | null | undefined): FloorCameraZone[] {
+  if (!nodes?.length) {
+    return []
+  }
+  const zones: FloorCameraZone[] = []
+  forEachSceneNode(nodes, (node) => {
+    const definition = FLOOR_CAMERA_ZONE_DEFINITIONS.get(node.name.trim())
+    if (!definition) {
+      return
+    }
+    zones.push({
+      nodeId: node.id,
+      name: node.name,
+      mode: definition.mode,
+      preset: definition.preset,
+      floorY: node.position.y,
+      requiresArea: definition.requiresArea,
+      polygon: resolveFloorWorldPolygon(node),
+    })
+  })
+  return zones
+}
+
+export function resolveFloorCameraPreset(
+  position: Vector3Like,
+  zones: readonly FloorCameraZone[],
+): ResolvedFloorCameraPreset {
+  const activeZone = zones
+    .filter((zone) => {
+      const heightAboveFloor = position.y - zone.floorY
+      if (
+        heightAboveFloor < -FLOOR_CAMERA_ZONE_LOWER_TOLERANCE_METERS
+        || heightAboveFloor > FLOOR_CAMERA_ZONE_UPPER_TOLERANCE_METERS
+      ) {
+        return false
+      }
+      if (!zone.requiresArea) {
+        return true
+      }
+      return Boolean(zone.polygon && zone.polygon.length >= 3 && isPointInsideRegionXZ(position, zone.polygon))
+    })
+    .sort((left, right) => right.floorY - left.floorY)[0]
+
+  if (!activeZone) {
+    return {
+      ...FLOOR_CAMERA_OUTDOOR_PRESET,
+      mode: 'outdoor',
+      zoneNodeId: null,
+    }
+  }
+  const preset = activeZone.preset
+    ?? (activeZone.mode === 'indoor'
+      ? FLOOR_CAMERA_INDOOR_PRESET
+      : FLOOR_CAMERA_OUTDOOR_PRESET)
+  return {
+    ...preset,
+    mode: activeZone.mode,
+    zoneNodeId: activeZone.nodeId,
+  }
+}
 
 export type CameraFollowState = {
   desiredPosition: THREE.Vector3
@@ -295,7 +442,22 @@ export function applyCameraPoseTransition(
 }
 
 export function resolveBackFollowCameraLocalOffset(target: THREE.Vector3, distance: number, height: number): THREE.Vector3 {
-  return target.set(0, height, -distance)
+  return resolveFollowCameraLocalOffset(target, distance, height, 0)
+}
+
+export function resolveFollowCameraLocalOffset(
+  target: THREE.Vector3,
+  distance: number,
+  height: number,
+  frontBlend = 0,
+): THREE.Vector3 {
+  const normalizedBlend = THREE.MathUtils.clamp(Number.isFinite(frontBlend) ? frontBlend : 0, 0, 1)
+  const angle = Math.PI * normalizedBlend
+  return target.set(
+    Math.sin(angle) * distance,
+    height,
+    -Math.cos(angle) * distance,
+  )
 }
 
 export function resolveFollowForwardPitch(

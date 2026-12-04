@@ -73,6 +73,7 @@ export {
   createFollowCameraMotionState,
   getApproxDimensions,
   resolveBackFollowCameraLocalOffset,
+  resolveFollowCameraLocalOffset,
   resolveFollowForwardPitch,
   resolveGroundAlignedFollowForward,
   shouldHoldFollowHeadingForCameraRelativeInput,

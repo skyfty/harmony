@@ -16,6 +16,7 @@ const params = computed<OffsetCameraBehaviorParams>(() => ({
   targetNodeId: props.modelValue?.targetNodeId ?? null,
   cameraFollowDistance: props.modelValue?.cameraFollowDistance ?? 4.2,
   cameraFollowHeight: props.modelValue?.cameraFollowHeight ?? 3.2,
+  cameraFront: props.modelValue?.cameraFront === true,
 }))
 
 function emitUpdate(patch: Partial<OffsetCameraBehaviorParams>) {
@@ -59,6 +60,15 @@ function emitUpdate(patch: Partial<OffsetCameraBehaviorParams>) {
         @update:model-value="(value) => emitUpdate({ cameraFollowHeight: Number(value) })"
       />
     </div>
+    <v-switch
+      :model-value="params.cameraFront"
+      color="primary"
+      density="compact"
+      hide-details
+      inset
+      label="Place camera in front and look back at the character"
+      @update:model-value="(value) => emitUpdate({ cameraFront: Boolean(value) })"
+    />
   </div>
 </template>
 

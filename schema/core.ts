@@ -1175,6 +1175,8 @@ export interface OffsetCameraBehaviorParams {
   cameraFollowDistance: number
   /** Temporary follow height used while the offset override is active. */
   cameraFollowHeight: number
+  /** Place the follow camera ahead of the controlled node and look back at it. */
+  cameraFront?: boolean
 }
 
 export interface RestoreCameraBehaviorParams {

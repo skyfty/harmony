@@ -120,6 +120,16 @@ export function resolveMoveToSubjectType(options: {
   return 'camera'
 }
 
+export function shouldSyncMoveToCharacterCamera(options: {
+  subjectType: MoveToSubjectType | null
+  subjectNodeId: string | null
+  controlledCharacterNodeId: string | null
+}): boolean {
+  return options.subjectType === 'character'
+    && Boolean(options.subjectNodeId)
+    && options.subjectNodeId === options.controlledCharacterNodeId
+}
+
 export function buildMoveToTargetPose(
   targetPosition: THREE.Vector3,
   targetQuaternion: THREE.Quaternion,

@@ -319,6 +319,7 @@ export type BehaviorRuntimeEvent =
       targetNodeId: string
       cameraFollowDistance: number
       cameraFollowHeight: number
+      cameraFront: boolean
       token: string
     }
   | {
@@ -1178,6 +1179,7 @@ function createCameraOffsetEvent(
     cameraFollowHeight: typeof params?.cameraFollowHeight === 'number' && Number.isFinite(params.cameraFollowHeight)
       ? Math.max(0, params.cameraFollowHeight)
       : 3.2,
+    cameraFront: params?.cameraFront === true,
     token,
   }
 }

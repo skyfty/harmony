@@ -726,6 +726,7 @@ import {
   resolveBindingByNodeId as resolveMoveToBindingByNodeId,
   resolveMoveToGroundSurfaceY,
   resolveMoveToSubjectType,
+  shouldSyncMoveToCharacterCamera,
   createMoveToRuntimeSession,
   resetMoveToRuntimeSession,
   resolveMoveToTargetPoseFromObject,
@@ -1399,6 +1400,7 @@ import {
   createFollowCameraMotionState,
   getApproxDimensions,
   resolveBackFollowCameraLocalOffset,
+  resolveFollowCameraLocalOffset,
   resolveGroundAlignedFollowForward,
   shouldHoldFollowHeadingForCameraRelativeInput,
   resetCameraFollowState,
@@ -1419,6 +1421,12 @@ import type {
   CameraFollowPoseConstraint,
   CameraFollowState,
   FollowCameraMotionState,
+} from '@harmony/schema/followCameraController';
+import {
+  createFloorCameraZones,
+  resolveFloorCameraPreset,
+  type FloorCameraPreset,
+  type FloorCameraZone,
 } from '@harmony/schema/followCameraController';
 import {
   VehicleDriveController,
@@ -9203,11 +9211,57 @@ type CameraOffsetTransitionState = {
   height: number;
   targetDistance: number;
   targetHeight: number;
-  kind: 'offset' | 'restore';
+  frontBlend: number;
+  targetFrontBlend: number;
+  kind: 'offset' | 'restore' | 'floor';
 };
 
 const CAMERA_OFFSET_TRANSITION_SPEED = 9;
 const cameraOffsetOverrides = new Map<string, CameraOffsetTransitionState>();
+const floorCameraTargets = new Map<string, FloorCameraPreset>();
+let floorCameraZonesDocument: SceneJsonExportDocument | null = null;
+let floorCameraZonesCache: FloorCameraZone[] = [];
+
+function getFloorCameraZones(document: SceneJsonExportDocument | null): FloorCameraZone[] {
+  if (document !== floorCameraZonesDocument) {
+    floorCameraZonesDocument = document;
+    floorCameraZonesCache = createFloorCameraZones(document?.nodes);
+  }
+  return floorCameraZonesCache;
+}
+
+function resolveFloorCameraTarget(nodeId: string, position: THREE.Vector3): FloorCameraPreset {
+  const preset = resolveFloorCameraPreset(position, getFloorCameraZones(currentDocument));
+  floorCameraTargets.set(nodeId, preset);
+  return preset;
+}
+
+function syncFloorCameraOverride(nodeId: string, position: THREE.Vector3): void {
+  const preset = resolveFloorCameraTarget(nodeId, position);
+  const state = cameraOffsetOverrides.get(nodeId);
+  if (state?.kind === 'offset') {
+    return;
+  }
+  if (!state) {
+    const base = resolveBaseCameraOffsetForNode(nodeId);
+    if (!base) {
+      return;
+    }
+    cameraOffsetOverrides.set(nodeId, {
+      distance: base.distance,
+      height: base.height,
+      targetDistance: preset.distance,
+      targetHeight: preset.height,
+      frontBlend: 0,
+      targetFrontBlend: 0,
+      kind: 'floor',
+    });
+    return;
+  }
+  state.targetDistance = preset.distance;
+  state.targetHeight = preset.height;
+  state.targetFrontBlend = 0;
+}
 
 function resolveBaseCameraOffsetForNode(nodeId: string): { distance: number; height: number } | null {
   const node = resolveNodeById(nodeId);
@@ -9227,20 +9281,43 @@ function resolveBaseCameraOffsetForNode(nodeId: string): { distance: number; hei
   return null;
 }
 
-function resolveCameraOffsetOverride(nodeId: string): { distance: number; height: number } | null {
+function resolveCameraOffsetOverride(nodeId: string) {
   const state = cameraOffsetOverrides.get(nodeId);
   if (!state) {
     return null;
   }
-  return { distance: state.distance, height: state.height };
+  return {
+    distance: state.distance,
+    height: state.height,
+    frontBlend: state.frontBlend,
+  };
 }
 
-function setCameraOffsetOverride(nodeId: string, distance: number, height: number): void {
+function resolveTransientCameraOffsetOverride(nodeId: string) {
+  const state = cameraOffsetOverrides.get(nodeId);
+  if (!state || state.kind === 'floor') {
+    return null;
+  }
+  return {
+    distance: state.distance,
+    height: state.height,
+    frontBlend: state.frontBlend,
+  };
+}
+
+function setCameraOffsetOverride(
+  nodeId: string,
+  distance: number,
+  height: number,
+  cameraFront = false,
+): void {
   const targetNodeId = nodeId.trim();
   if (!targetNodeId) {
     return;
   }
-  const base = cameraOffsetOverrides.get(targetNodeId) ?? resolveBaseCameraOffsetForNode(targetNodeId);
+  const base = cameraOffsetOverrides.get(targetNodeId)
+    ?? floorCameraTargets.get(targetNodeId)
+    ?? resolveBaseCameraOffsetForNode(targetNodeId);
   if (!base) {
     return;
   }
@@ -9249,6 +9326,8 @@ function setCameraOffsetOverride(nodeId: string, distance: number, height: numbe
     height: base.height,
     targetDistance: Math.max(0.1, distance),
     targetHeight: Math.max(0, height),
+    frontBlend: cameraOffsetOverrides.get(targetNodeId)?.frontBlend ?? 0,
+    targetFrontBlend: cameraFront ? 1 : 0,
     kind: 'offset',
   });
 }
@@ -9264,11 +9343,14 @@ function clearCameraOffsetOverride(nodeId: string): void {
     return;
   }
   const current = cameraOffsetOverrides.get(targetNodeId);
+  const target = floorCameraTargets.get(targetNodeId) ?? base;
   cameraOffsetOverrides.set(targetNodeId, {
     distance: current?.distance ?? base.distance,
     height: current?.height ?? base.height,
-    targetDistance: base.distance,
-    targetHeight: base.height,
+    targetDistance: target.distance,
+    targetHeight: target.height,
+    frontBlend: current?.frontBlend ?? 0,
+    targetFrontBlend: 0,
     kind: 'restore',
   });
 }
@@ -9281,12 +9363,15 @@ function advanceCameraOffsetOverrides(deltaSeconds: number): void {
   cameraOffsetOverrides.forEach((state, nodeId) => {
     state.distance = THREE.MathUtils.lerp(state.distance, state.targetDistance, alpha);
     state.height = THREE.MathUtils.lerp(state.height, state.targetHeight, alpha);
+    state.frontBlend = THREE.MathUtils.lerp(state.frontBlend, state.targetFrontBlend, alpha);
     if (
       Math.abs(state.distance - state.targetDistance) <= 0.001 &&
-      Math.abs(state.height - state.targetHeight) <= 0.001
+      Math.abs(state.height - state.targetHeight) <= 0.001 &&
+      Math.abs(state.frontBlend - state.targetFrontBlend) <= 0.001
     ) {
       state.distance = state.targetDistance;
       state.height = state.targetHeight;
+      state.frontBlend = state.targetFrontBlend;
       if (state.kind === 'restore') {
         cameraOffsetOverrides.delete(nodeId);
       }
@@ -9299,12 +9384,13 @@ function resolveAutoTourFollowCameraOffset(nodeId: string): THREE.Vector3 | null
   if (!node) {
     return null;
   }
-  const override = resolveCameraOffsetOverride(nodeId);
+  const override = resolveTransientCameraOffsetOverride(nodeId);
   if (override) {
-    return resolveBackFollowCameraLocalOffset(
+    return resolveFollowCameraLocalOffset(
       autoTourCameraFollowOffsetScratch,
       override.distance,
       override.height,
+      override.frontBlend,
     );
   }
   const vehicleComponent = resolveVehicleComponent(node);
@@ -9333,10 +9419,11 @@ function resolveCharacterFollowCameraOffset(props: CharacterControllerComponentP
   if (controlledNodeId) {
     const override = resolveCameraOffsetOverride(controlledNodeId);
     if (override) {
-      return resolveBackFollowCameraLocalOffset(
+      return resolveFollowCameraLocalOffset(
         characterCameraFollowOffsetScratch,
         override.distance,
         override.height,
+        override.frontBlend,
       );
     }
   }
@@ -16787,6 +16874,12 @@ function setCameraCaging(enabled: boolean): void {
 }
 
 function resetProtagonistPoseState(): void {
+  if (characterCameraFollowNodeId) {
+    floorCameraTargets.delete(characterCameraFollowNodeId);
+    if (cameraOffsetOverrides.get(characterCameraFollowNodeId)?.kind === 'floor') {
+      cameraOffsetOverrides.delete(characterCameraFollowNodeId);
+    }
+  }
   resetCameraAvoidanceConstraint(characterCameraFollowNodeId);
   characterCameraFramingConstraint.reset(renderContext?.camera);
   characterCameraFramingBoundsCache.invalidate();
@@ -20505,6 +20598,22 @@ function resolveMoveToSubjectNodeId(): string | null {
   return resolveDefaultControlledCharacterNodeId();
 }
 
+function syncMoveToControlledCharacterCamera(
+  subjectType: ReturnType<typeof resolveMoveToSubjectType> | null,
+  subjectNodeId: string | null,
+): boolean {
+  if (
+    !shouldSyncMoveToCharacterCamera({
+      subjectType,
+      subjectNodeId,
+      controlledCharacterNodeId: resolveDefaultControlledCharacterNodeId(),
+    })
+  ) {
+    return false;
+  }
+  return updateCharacterFollowCamera(0, { immediate: true });
+}
+
 function resolveMoveToSubjectBinding(subjectNodeId: string) {
   return resolveMoveToBindingByNodeId(subjectNodeId, rigidbodyInstances);
 }
@@ -20713,6 +20822,14 @@ function releaseCharacterBehaviorPoseLock(token: string, restorePosition = true)
     characterBehaviorPoseExitStates.delete(token);
     if (typeof exitState.bodyId === 'number') {
       releaseCharacterBehaviorCollisionLock(token, exitState.bodyId);
+    }
+    const cameraState = cameraOffsetOverrides.get(exitState.ownerNodeId);
+    if (
+      restorePosition
+      && cameraState?.kind === 'offset'
+      && cameraState.targetFrontBlend > 0
+    ) {
+      clearCameraOffsetOverride(exitState.ownerNodeId);
     }
   }
   characterPoseLockRuntime.release(token);
@@ -21162,6 +21279,7 @@ function updateMoveToSessionForFrame(deltaSeconds: number): void {
   const shouldSnap = planarDistance <= MOVE_TO_SNAP_DISTANCE && Math.abs(yawError) <= THREE.MathUtils.degToRad(10);
   if (shouldSnap) {
     applyMoveToSubjectTargetPose(subjectNodeId, targetPose);
+    syncMoveToControlledCharacterCamera(moveToRuntimeSession.subjectType, subjectNodeId);
     finalizeMoveToSession({ type: 'continue' });
     return;
   }
@@ -21267,13 +21385,12 @@ function beginMoveToEvent(
         resetMoveToCharacterMotionTelemetry(resolvedSubjectNodeId, subjectObject);
       }
     }
-    // A non-kinetic move teleports the controlled subject. Vehicles deliberately
-    // snap their camera to the new chassis pose, while a character camera must
-    // ease into the new follow pose. Snapping the latter here bypasses the
-    // follow controller's damping and produces a visible camera shake whenever
-    // collision behaviors move the actor to an interaction anchor.
+    // A non-kinetic move commits the complete target pose in one frame, so the
+    // controlled camera must land on that pose in the same frame as well.
     if (subjectType === 'vehicle') {
       updateVehicleDriveCamera(0, { immediate: true });
+    } else {
+      syncMoveToControlledCharacterCamera(subjectType, subjectNodeId);
     }
     traceSceneRuntime('behavior.moveTo.teleported', {
       targetNodeId,
@@ -22180,7 +22297,12 @@ function handleCameraOffsetEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
     resolveBehaviorToken(event.token, { type: 'fail', message: 'No node provided to offset.' });
     return;
   }
-  setCameraOffsetOverride(targetNodeId, event.cameraFollowDistance, event.cameraFollowHeight);
+  setCameraOffsetOverride(
+    targetNodeId,
+    event.cameraFollowDistance,
+    event.cameraFollowHeight,
+    event.cameraFront,
+  );
   resolveBehaviorToken(event.token, { type: 'continue' });
 }
 
@@ -22188,6 +22310,15 @@ function handleCameraRestoreEvent(event: Extract<BehaviorRuntimeEvent, { type: '
   const targetNodeId = resolveCameraOffsetTargetNodeId() ?? event.targetNodeId ?? event.nodeId ?? null;
   if (!targetNodeId) {
     resolveBehaviorToken(event.token, { type: 'fail', message: 'No node provided to restore.' });
+    return;
+  }
+  const cameraState = cameraOffsetOverrides.get(targetNodeId);
+  if (
+    characterPoseLockRuntime.isNodeLocked(targetNodeId)
+    && cameraState?.kind === 'offset'
+    && cameraState.targetFrontBlend > 0
+  ) {
+    resolveBehaviorToken(event.token, { type: 'continue' });
     return;
   }
   clearCameraOffsetOverride(targetNodeId);
@@ -24349,15 +24480,24 @@ function updateCharacterFollowCamera(
     return false;
   }
 
-  advanceCameraOffsetOverrides(deltaSeconds);
-
   if (characterCameraFollowNodeId !== controlledNodeId) {
     resetProtagonistPoseState();
     characterCameraFollowNodeId = controlledNodeId;
   }
 
-  const placement = resolveCharacterFollowPlacement(controlledNodeId, object);
   resolveCharacterRootWorldPosition(controlledNodeId, bindingNodeId, object, characterCameraFollowAnchorScratch);
+  syncFloorCameraOverride(controlledNodeId, characterCameraFollowAnchorScratch);
+  advanceCameraOffsetOverrides(deltaSeconds);
+
+  const placement = resolveCharacterFollowPlacement(controlledNodeId, object);
+  const cameraOffsetOverride = resolveCameraOffsetOverride(controlledNodeId);
+  const frontCameraBlend = cameraOffsetOverride?.frontBlend ?? 0;
+  const followPlacement = frontCameraBlend > 1e-4
+    ? {
+        ...placement,
+        targetForward: placement.targetForward * (1 - frontCameraBlend),
+      }
+    : placement;
   const characterSteeringActive = characterDesiredInputYaw !== null
     || Math.abs(characterAuthorityInput.moveZ) > 1e-3
     || Math.abs(characterAuthorityInput.turn) > 1e-4;
@@ -24434,6 +24574,9 @@ function updateCharacterFollowCamera(
     );
     characterCameraFollowForwardScratch.copy(characterActualFollowForwardScratch);
   }
+  if (frontCameraBlend > 1e-4) {
+    characterCameraFollowState.heading.copy(characterCameraFollowForwardScratch);
+  }
   const localOffsetOverride = resolveCharacterFollowCameraOffset(props);
   const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId);
   const characterFollowTuning = characterAutoTourActive
@@ -24476,7 +24619,7 @@ function updateCharacterFollowCamera(
     controller: characterCameraFollowController,
     motion: characterCameraFollowMotionState,
     follow: characterCameraFollowState,
-    placement,
+    placement: followPlacement,
     anchorWorld: characterCameraFollowAnchorScratch,
     desiredForwardWorld: characterCameraFollowForwardScratch,
     deltaSeconds,

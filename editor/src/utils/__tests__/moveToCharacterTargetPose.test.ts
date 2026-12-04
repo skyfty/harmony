@@ -6,7 +6,28 @@ import {
   buildMoveToGroundProbe,
   buildMoveToTargetPose,
   resolveMoveToGroundSurfaceY,
+  shouldSyncMoveToCharacterCamera,
 } from '@schema/behaviors/moveToRuntime'
+
+describe('Move To camera synchronization', () => {
+  it('syncs only when the moved subject is the active controlled character', () => {
+    expect(shouldSyncMoveToCharacterCamera({
+      subjectType: 'character',
+      subjectNodeId: 'hero',
+      controlledCharacterNodeId: 'hero',
+    })).toBe(true)
+    expect(shouldSyncMoveToCharacterCamera({
+      subjectType: 'character',
+      subjectNodeId: 'other-character',
+      controlledCharacterNodeId: 'hero',
+    })).toBe(false)
+    expect(shouldSyncMoveToCharacterCamera({
+      subjectType: 'vehicle',
+      subjectNodeId: 'hero',
+      controlledCharacterNodeId: 'hero',
+    })).toBe(false)
+  })
+})
 
 describe('buildMoveToCharacterTargetPose', () => {
   it('moves a feet anchor to the character body center', () => {
