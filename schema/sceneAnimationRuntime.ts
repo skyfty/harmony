@@ -58,13 +58,9 @@ type AnimationRuntimeController = {
   skippedClipLogKeys: Set<string>
 }
 
-const animationPlayableNodeCache = new WeakMap<THREE.Object3D, Set<string>>()
-
 function collectRuntimeNodeNames(root: THREE.Object3D): Set<string> {
-  const cached = animationPlayableNodeCache.get(root)
-  if (cached) {
-    return cached
-  }
+  // Runtime models can attach their skeleton after the animation controller
+  // is created. Re-scan on each play attempt so retries can observe late bones.
   const names = new Set<string>()
   // 与 THREE.PropertyBinding 一致：目标节点可能是 mixer root 自身。
   if (typeof root?.name === 'string' && root.name.trim().length > 0) {
@@ -76,7 +72,6 @@ function collectRuntimeNodeNames(root: THREE.Object3D): Set<string> {
       names.add(name.trim())
     }
   })
-  animationPlayableNodeCache.set(root, names)
   return names
 }
 
@@ -193,13 +188,6 @@ function playAnimationClip(
 export class SceneAnimationRuntimeManager {
   private readonly controllers = new Map<string, AnimationRuntimeController>()
 
-  private invalidatePlayableCache(root: THREE.Object3D | null | undefined): void {
-    if (!root) {
-      return
-    }
-    animationPlayableNodeCache.delete(root)
-  }
-
   get(nodeId: string): Readonly<AnimationRuntimeController> | null {
     return this.controllers.get(nodeId) ?? null
   }
@@ -225,7 +213,6 @@ export class SceneAnimationRuntimeManager {
         /* ignore */
       }
       controller.fadeOutActions.clear()
-      this.invalidatePlayableCache(controller.runtimeObject)
     })
     this.controllers.clear()
   }
@@ -241,8 +228,19 @@ export class SceneAnimationRuntimeManager {
       /* ignore */
     }
     controller.fadeOutActions.clear()
-    this.invalidatePlayableCache(controller.runtimeObject)
     this.controllers.delete(nodeId)
+  }
+
+  retainNodeIds(nodeIds: Iterable<string>): string[] {
+    const retained = new Set(nodeIds)
+    const removedNodeIds: string[] = []
+    this.controllers.forEach((_controller, nodeId) => {
+      if (!retained.has(nodeId)) {
+        removedNodeIds.push(nodeId)
+      }
+    })
+    removedNodeIds.forEach((nodeId) => this.unregister(nodeId))
+    return removedNodeIds
   }
 
   sync(registration: AnimationRuntimeRegistration): void {
@@ -362,7 +360,12 @@ export class SceneAnimationRuntimeManager {
       const key = `${sanitizeAnimationClipName(clip.name) ?? clip.uuid}`
       if (!controller.skippedClipLogKeys.has(key)) {
         controller.skippedClipLogKeys.add(key)
-        console.warn(formatAnimationSkipMessage(nodeId, sanitizeAnimationClipName(clip.name)))
+        const root = controller.mixer.getRoot() as THREE.Object3D
+        const unresolvedTargets = findUnresolvedAnimationTrackTargets(root, clip)
+        console.warn(`${formatAnimationSkipMessage(nodeId, sanitizeAnimationClipName(clip.name))} ${JSON.stringify({
+          unresolvedTargets: unresolvedTargets.slice(0, 12),
+          availableTargets: Array.from(collectRuntimeNodeNames(root)).slice(0, 24),
+        })}`)
       }
       return null
     }

@@ -10676,6 +10676,7 @@ function handlePlayAnimationEvent(event: Extract<BehaviorRuntimeEvent, { type: '
 	handleBehaviorPlayAnimationEvent(event, {
 		getController: (nodeId) => nodeAnimationRuntime.get(nodeId),
 		resolveClip: (nodeId, clipName) => nodeAnimationRuntime.resolveClip(nodeId, clipName),
+		rebindAnimationController: rebindAnimationControllerForNode,
 		playNodeAnimation: (nodeId, clipName, options) => nodeAnimationRuntime.playNodeAnimation(nodeId, clipName, options),
 		stopBehaviorAnimation,
 		isCharacterControllerAnimationNode,
@@ -16246,7 +16247,17 @@ function syncScenePreviewPhysicsBridgeCharacterInput(): void {
 		let gait = input.gait
 		let crouch = input.crouch
 		let interact = input.interact
-		if (controllerNodeId === controlledNodeId) {
+		if (characterPoseLockRuntime.isNodeLocked(controllerNodeId)) {
+			// Keep the physics body at the authored pose while a behavior (for
+			// example SitDown) owns the character. The behavior override still
+			// observes raw input and releases the pose on the next deliberate move.
+			moveX = 0
+			moveZ = 0
+			jump = false
+			gait = 'analog'
+			crouch = false
+			interact = false
+		} else if (controllerNodeId === controlledNodeId) {
 			if (vehicleDriveState.active) {
 				// The player is driving a vehicle; the controlled character must
 				// stay put instead of walking along with the keyboard.
@@ -17810,6 +17821,37 @@ function prepareImportedObjectForPreview(object: THREE.Object3D): void {
 			}
 			typed.needsUpdate = true
 		})
+	})
+}
+
+function rebindAnimationControllerForNode(nodeId: string, clipName: string | null): void {
+	const node = resolveNodeById(nodeId)
+	const component = node?.components?.[ANIMATION_COMPONENT_TYPE] as SceneNodeComponentState<AnimationComponentProps> | undefined
+	const runtimeObject = nodeObjectMap.get(nodeId) ?? null
+	if (!node || !component || component.enabled === false || !runtimeObject) {
+		nodeAnimationRuntime.unregister(nodeId)
+		return
+	}
+	const currentController = nodeAnimationRuntime.get(nodeId)
+	const hasRequestedClip = !clipName
+		|| currentController?.clips.some((clip) => clip.name === clipName)
+	if (currentController?.mixer.getRoot() === runtimeObject && hasRequestedClip) {
+		return
+	}
+	const animationProps = clampAnimationComponentProps(component.props)
+	const externalClips: THREE.AnimationClip[] = []
+	animationProps.animationAssetIds.forEach((assetId) => {
+		collectCachedExternalAnimationClips(assetId).forEach((clip) => externalClips.push(clip))
+	})
+	nodeAnimationRuntime.sync({
+		nodeId,
+		sourceNodeId: nodeId,
+		runtimeObject,
+		externalClips,
+		defaultClipName: animationProps.defaultClipName,
+		autoplay: animationProps.autoplay,
+		loop: animationProps.loop,
+		timeScale: animationProps.timeScale,
 	})
 }
 

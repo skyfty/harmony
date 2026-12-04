@@ -81,6 +81,7 @@ type SceneInitStage =
   | 'idle'
   | 'preparing'
   | 'preparingAppearance'
+  | 'preparingAnimations'
   | 'preloadingLargeAssets'
   | 'preloadingTextures'
   | 'building'
@@ -168,6 +169,8 @@ function resolveSceneInitTitle(stage: SceneInitStage): string {
       return '正在预热运行时资源';
     case 'preparingAppearance':
       return '正在准备角色外观';
+    case 'preparingAnimations':
+      return '正在准备角色动画';
     case 'preloadingLargeAssets':
       return '正在缓存场景大资产';
     case 'preloadingTextures':

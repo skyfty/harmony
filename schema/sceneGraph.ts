@@ -97,6 +97,11 @@ import {
   PROCEDURAL_LANDSCAPE_COMPONENT_TYPE,
   type ProceduralLandscapeComponentProps,
 } from './components/definitions/proceduralLandscapeComponent'
+import { ANIMATION_COMPONENT_TYPE } from './components/definitions/animationComponent'
+import { SKIN_COMPONENT_TYPE } from './components/definitions/skinComponent'
+import { CHARACTER_CONTROLLER_COMPONENT_TYPE } from './components/definitions/characterControllerComponent'
+import { RIGIDBODY_COMPONENT_TYPE } from './components/definitions/rigidbodyComponent'
+import { VEHICLE_COMPONENT_TYPE } from './components/definitions/vehicleComponent'
 import {
   buildCompiledRoadProfileSourceSignature,
   compiledRoadProfileMatches,
@@ -160,6 +165,20 @@ async function loadAssetImportModule(): Promise<typeof import('./assetImport')> 
 function hasEnabledGeneralMeshComponent(node: Pick<SceneNode, 'components'>): boolean {
   const component = node.components?.[GENERAL_MESH_COMPONENT_TYPE]
   return Boolean(component && component.enabled !== false)
+}
+
+export function requiresImmediateRuntimeModel(node: Pick<SceneNode, 'components'>): boolean {
+  const components = node.components ?? {}
+  return [
+    ANIMATION_COMPONENT_TYPE,
+    SKIN_COMPONENT_TYPE,
+    CHARACTER_CONTROLLER_COMPONENT_TYPE,
+    RIGIDBODY_COMPONENT_TYPE,
+    VEHICLE_COMPONENT_TYPE,
+  ].some((componentType) => {
+    const component = components[componentType as keyof typeof components]
+    return Boolean(component && component.enabled !== false)
+  })
 }
 
 function hasEnabledHouseRigComponent(node: Pick<SceneNode, 'components'>): boolean {
@@ -507,7 +526,11 @@ class SceneGraphBuilder {
         const assetId = typeof node.sourceAssetId === 'string' ? node.sourceAssetId.trim() : '';
         if (assetId) {
           const outline = this.resolveOutlineMeshForNode(node);
-          const shouldLazySkip = this.lazyLoadMeshes && outline && assetId && !hasEnabledGeneralMeshComponent(node);
+          const shouldLazySkip = this.lazyLoadMeshes
+            && outline
+            && assetId
+            && !hasEnabledGeneralMeshComponent(node)
+            && !requiresImmediateRuntimeModel(node);
           if (!shouldLazySkip) {
             ids.add(assetId);
           }
@@ -566,7 +589,11 @@ class SceneGraphBuilder {
           const assetId = typeof node.sourceAssetId === 'string' ? node.sourceAssetId.trim() : '';
           if (assetId) {
             const outline = this.resolveOutlineMeshForNode(node);
-            const shouldLazySkip = this.lazyLoadMeshes && outline && assetId && !hasEnabledGeneralMeshComponent(node);
+            const shouldLazySkip = this.lazyLoadMeshes
+              && outline
+              && assetId
+              && !hasEnabledGeneralMeshComponent(node)
+              && !requiresImmediateRuntimeModel(node);
             if (!shouldLazySkip) {
               ids.add(assetId);
             }
@@ -1444,6 +1471,7 @@ class SceneGraphBuilder {
       && node.sourceAssetId
       && !childrenExpanded
       && !hasEnabledGeneralMeshComponent(node)
+      && !requiresImmediateRuntimeModel(node)
       && !hasEnabledHouseRigComponent(node)
       && !(Array.isArray(node.materials) && node.materials.length > 0)
     ) {
@@ -1718,6 +1746,7 @@ class SceneGraphBuilder {
       && node.sourceAssetId
       && !childrenExpanded
       && !hasEnabledGeneralMeshComponent(node)
+      && !requiresImmediateRuntimeModel(node)
       && !(Array.isArray(node.materials) && node.materials.length > 0)
     ) {
       const placeholder = this.buildOutlinePlaceholder(node, outlineMesh);
