@@ -21,6 +21,7 @@
     "test:waypoint-carousel": "node --experimental-strip-types --test tests/waypointCarouselScroll.test.mts",
     "test:waypoint-thumbnail": "node --experimental-strip-types --test tests/waypointThumbnailSource.test.mts",
     "test:asset-preload-plan": "node --experimental-strip-types --test tests/assetPreloadPlan.test.mts",
+    "test:checkin-heart-strip": "node --experimental-strip-types --test tests/checkinHeartStrip.test.mts",
     "test:skin-selection-gate": "node --experimental-strip-types --test tests/skinSelectionGate.test.mts",
     "test:runtime-memory-guard": "node --experimental-strip-types --test tests/runtimeMemoryGuard.test.mts",
     "test:wechat-watch-snapshot": "node --experimental-strip-types --test tests/wechatWatchSnapshot.test.mts",

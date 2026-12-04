@@ -5,6 +5,7 @@ import vuetify from 'vite-plugin-vuetify'
 import replace from '@rollup/plugin-replace'
 
 const resolveDir = (relativePath: string) => fileURLToPath(new URL(relativePath, import.meta.url))
+const workspaceRoot = resolveDir('..')
 const withTrailingSlash = (value: string) => (value.endsWith('/') || value.endsWith('\\') ? value : `${value}/`)
 const isWsl = Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP)
 const shouldUsePolling =
@@ -17,6 +18,11 @@ const pollingInterval = Number.isFinite(parsedPollingInterval) && parsedPollingI
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [vue(), vuetify({ autoImport: true })],
+  optimizeDeps: {
+    // The preview imports the Cannon backend lazily after the scene snapshot arrives.
+    // Pre-bundle it so late discovery cannot invalidate the URL already loaded by the page.
+    include: ['cannon-es'],
+  },
   worker: {
     format: 'es',
   },
@@ -113,6 +119,10 @@ export default defineConfig({
   },
   server: {
     port: 8088,
+    fs: {
+      // Vite aliases editor dependencies to sibling workspace packages.
+      allow: [workspaceRoot],
+    },
     watch: {
       usePolling: shouldUsePolling,
       interval: pollingInterval,

@@ -75,6 +75,7 @@ export {
   resolveBackFollowCameraLocalOffset,
   resolveFollowForwardPitch,
   resolveGroundAlignedFollowForward,
+  shouldHoldFollowHeadingForCameraRelativeInput,
   updateBackFollowCamera,
   resetCameraFollowState,
   resetFollowCameraMotionState,
@@ -87,6 +88,18 @@ export type {
   FollowCameraMotionState,
 } from './followCameraController'
 export type { VehicleFollowCameraRigUpdateOptions } from './followCameraController'
+export {
+  CameraFramingBoundsCache,
+  CameraFramingConstraint,
+  composeCameraFollowPoseConstraints,
+  createCameraFramingConstraint,
+  DEFAULT_CAMERA_FRAMING_SAFE_AREA,
+} from './followCameraFraming'
+export type {
+  CameraFramingBoundsCacheOptions,
+  CameraFramingConstraintOptions,
+  CameraFramingSafeArea,
+} from './followCameraFraming'
 export { updateVehicleSpeedAndApplyParkingHoldSafe, VEHICLE_PARKED_SPEED_EPSILON, VEHICLE_PARKING_HOLD_SPEED_EPSILON } from './vehicleParkingHold'
 export {
   createControlledNodeMotionRuntime,

@@ -158,32 +158,47 @@
       <view
         v-if="punchTotalCount > 0"
         class="viewer-punch-summary"
+        :class="{
+          'is-actionable': punchSummaryActionable,
+          'is-open': punchSummaryActionable && guideWaypointMenuOpen,
+        }"
         :style="punchSummaryStyle"
-        aria-hidden="true"
-      >
-        <text class="viewer-punch-summary__label">打卡</text>
-        <text class="viewer-punch-summary__value">{{ punchCheckedCount }}/{{ punchTotalCount }}</text>
-      </view>
-      <view
-        v-if="guideWaypointMenuVisible && !watchExclusiveUiActive"
-        class="viewer-waypoint-menu"
+        :role="punchSummaryActionable ? 'button' : 'status'"
+        :tabindex="punchSummaryActionable ? 0 : -1"
+        :aria-label="punchSummaryAriaLabel"
+        :aria-expanded="punchSummaryActionable ? guideWaypointMenuOpen : undefined"
+        :aria-controls="punchSummaryActionable ? 'viewer-waypoint-menu-panel' : undefined"
         data-control-skip="guide-waypoints"
+        @tap.stop.prevent="handlePunchSummaryTap"
+        @keydown.enter.prevent="handlePunchSummaryTap"
+        @keydown.space.prevent="handlePunchSummaryTap"
       >
-        <button
-          type="button"
-          class="viewer-waypoint-menu__trigger"
-          :class="{ 'is-open': guideWaypointMenuOpen }"
-          hover-class="none"
-          :aria-expanded="guideWaypointMenuOpen"
-          aria-controls="viewer-waypoint-menu-panel"
-          aria-label="景点导航"
-          data-control-skip="guide-waypoints"
-          @tap.stop.prevent="toggleGuideWaypointMenu"
+        <view
+          class="viewer-punch-summary__hearts"
+          :style="punchHeartGridStyle"
+          aria-hidden="true"
         >
-          <view class="viewer-waypoint-menu__trigger-icon" aria-hidden="true">
-            <view class="viewer-waypoint-menu__pin-core"></view>
+          <view
+            v-for="item in punchHeartItems"
+            :key="item.nodeId"
+            class="viewer-punch-summary__heart"
+            :class="{ 'is-checked': item.checked }"
+          >
+            <image
+              class="viewer-punch-summary__heart-image viewer-punch-summary__heart-image--base"
+              :src="checkinHeartYellowIcon"
+              mode="aspectFit"
+              draggable="false"
+            />
+            <image
+              v-if="item.checked"
+              class="viewer-punch-summary__heart-image viewer-punch-summary__heart-image--checked"
+              :src="checkinHeartRedIcon"
+              mode="aspectFit"
+              draggable="false"
+            />
           </view>
-        </button>
+        </view>
       </view>
       <view
         v-if="guideWaypointMenuOpen && guideWaypointMenuVisible && !watchExclusiveUiActive"
@@ -956,6 +971,11 @@ import {
   resolveHorizontalScrollDelta,
 } from '../common/utils/horizontalScroll';
 import {
+  CHECKIN_HEART_MAX_COLUMNS,
+  resolveCheckinHeartItems,
+  resolveCheckinHeartRowCount,
+} from '../common/utils/checkinHeartStrip';
+import {
   resolveAutoTourManualTakeoverKind,
   type AutoTourManualTakeoverKind,
 } from '../common/utils/autoTourManualTakeover';
@@ -1339,6 +1359,8 @@ import timeEveningIcon from '../static/environment-icons/time-evening.png';
 import timeNightIcon from '../static/environment-icons/time-night.png';
 import weatherClearIcon from '../static/environment-icons/weather-clear.png';
 import weatherOvercastIcon from '../static/environment-icons/weather-overcast.png';
+import checkinHeartYellowIcon from '../static/punch-hearts/heart-yellow.png';
+import checkinHeartRedIcon from '../static/punch-hearts/heart-red.png';
 import {
   deviceAdaptationComponentDefinition,
 } from '@harmony/schema/components/definitions/deviceAdaptationComponent';
@@ -1362,7 +1384,10 @@ import type {
 import {
   applyCameraPoseTransition,
   beginCameraPoseTransition,
+  CameraFramingBoundsCache,
+  composeCameraFollowPoseConstraints,
   createAutoTourFollowCameraTuning,
+  createCameraFramingConstraint,
   FollowCameraController,
   SceneCameraAvoidanceRuntime,
   DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
@@ -1375,6 +1400,7 @@ import {
   getApproxDimensions,
   resolveBackFollowCameraLocalOffset,
   resolveGroundAlignedFollowForward,
+  shouldHoldFollowHeadingForCameraRelativeInput,
   resetCameraFollowState,
   resetFollowCameraMotionState,
   resetCameraPoseTransitionState,
@@ -3307,6 +3333,19 @@ const punchCheckedCount = computed(() => {
   return count;
 });
 
+const punchHeartItems = computed(() => {
+  punchSceneRevision.value;
+  return resolveCheckinHeartItems(punchNodeIds, punchedNodeIds.value);
+});
+
+const punchHeartColumnCount = computed(() => (
+  Math.min(punchHeartItems.value.length, CHECKIN_HEART_MAX_COLUMNS)
+));
+
+const punchHeartRowCount = computed(() => (
+  resolveCheckinHeartRowCount(punchHeartItems.value.length)
+));
+
 watch(normalizedInitialPunchedNodeIds, () => {
   applyMergedPunchedNodeIds();
 }, { immediate: true });
@@ -3763,8 +3802,15 @@ const protagonistPosePosition = new THREE.Vector3();
 const protagonistPoseQuaternion = new THREE.Quaternion();
 const characterCameraFollowAnchorScratch = new THREE.Vector3();
 const characterCameraFollowForwardScratch = new THREE.Vector3();
+const characterActualFollowForwardScratch = new THREE.Vector3();
+const characterCameraWorldForwardScratch = new THREE.Vector3();
 const characterCameraFollowGroundNormalScratch = new THREE.Vector3(0, 1, 0);
 const characterCameraFollowOffsetScratch = new THREE.Vector3();
+const characterCameraFramingBoundsCache = new CameraFramingBoundsCache();
+const characterCameraFramingConstraint = createCameraFramingConstraint({
+  targetMaxSpeedMps: 3,
+});
+const characterCameraFramingPoseConstraint = characterCameraFramingConstraint.createPoseConstraint();
 const characterControlYawForwardScratch = new THREE.Vector3();
 const vehicleCompassQuaternion = new THREE.Quaternion();
 const STEERING_KEYBOARD_RETURN_SPEED = 7;
@@ -3952,9 +3998,22 @@ const lanternSlides = ref<LanternSlideDefinition[]>([]);
 const lanternActiveSlideIndex = ref(0);
 const lanternEventToken = ref<string | null>(null);
 const lanternDialogRef = ref<HTMLElement | ComponentPublicInstance | null>(null);
-const initialSystemInfo = (() => {
+type ViewerInitialSystemInfo = {
+  windowWidth?: number;
+  screenWidth?: number;
+  windowHeight?: number;
+  screenHeight?: number;
+  statusBarHeight?: number;
+  safeAreaInsets?: {
+    top?: number;
+    right?: number;
+    bottom?: number;
+    left?: number;
+  };
+};
+const initialSystemInfo = ((): ViewerInitialSystemInfo | null => {
   try {
-    return uni.getSystemInfoSync();
+    return uni.getSystemInfoSync() as ViewerInitialSystemInfo;
   } catch (_error) {
     return null;
   }
@@ -3987,19 +4046,33 @@ const punchSummaryTopOffset = computed(() => {
   return topOffset;
 });
 
+const PUNCH_HEART_SIZE_RPX = 40;
+const PUNCH_HEART_GAP_RPX = 4;
+const PUNCH_SUMMARY_VERTICAL_PADDING_RPX = 20;
+const punchSummaryRpxScale = computed(() => (lanternViewportSize.width || 375) / 750);
+const punchSummaryHeightPx = computed(() => {
+  const rows = Math.max(punchHeartRowCount.value, 1);
+  const rpxHeight = PUNCH_SUMMARY_VERTICAL_PADDING_RPX
+    + rows * PUNCH_HEART_SIZE_RPX
+    + Math.max(rows - 1, 0) * PUNCH_HEART_GAP_RPX;
+  return Math.ceil(rpxHeight * punchSummaryRpxScale.value);
+});
+const punchHeartGridStyle = computed(() => ({
+  gridTemplateColumns: `repeat(${Math.max(punchHeartColumnCount.value, 1)}, ${PUNCH_HEART_SIZE_RPX}rpx)`,
+}));
 const punchSummaryStyle = computed(() => ({
   top: `${punchSummaryTopOffset.value}px`,
 }));
 
 const viewerEnvironmentControlsStyle = computed(() => ({
-  top: `${punchSummaryTopOffset.value + 52}px`,
+  top: `${punchSummaryTopOffset.value + punchSummaryHeightPx.value + 18}px`,
 }));
-const signboardGuidanceSafeArea = {
-  top: punchSummaryTopOffset.value + 134,
+const signboardGuidanceSafeArea = computed(() => ({
+  top: punchSummaryTopOffset.value + punchSummaryHeightPx.value + 102,
   right: 16 + Math.max(initialSystemInfo?.safeAreaInsets?.right ?? 0, 0),
   bottom: 124 + Math.max(initialSystemInfo?.safeAreaInsets?.bottom ?? 0, 0),
   left: 16 + Math.max(initialSystemInfo?.safeAreaInsets?.left ?? 0, 0),
-};
+}));
 const viewerEnvironmentControlsVisible = computed(() => (
   viewerEnvironmentControlMode.value === 'manual'
   && viewerEnvironmentHasLandscape.value
@@ -4765,6 +4838,15 @@ const guideWaypointMenuRouteNodeId = computed(() => {
 const guideWaypointMenuVisible = computed(() => (
   Boolean(guideWaypointMenuActorNodeId.value) && guideWaypointMenuItems.value.length > 0
 ));
+const punchSummaryActionable = computed(() => (
+  guideWaypointMenuVisible.value && !watchExclusiveUiActive.value
+));
+const punchSummaryAriaLabel = computed(() => {
+  const progress = `打卡进度，已完成 ${punchCheckedCount.value}/${punchTotalCount.value}`;
+  return punchSummaryActionable.value
+    ? `${progress}，打开景点导航`
+    : progress;
+});
 const characterPlayerControlNodeIdOverride = ref<string | null>(null);
 type SceneryVehicleDriveEvent = Extract<BehaviorRuntimeEvent, { type: 'vehicle-drive' }>;
 let pendingAutoTourManualDriveNodeId: string | null = null;
@@ -9502,7 +9584,7 @@ function syncSceneSignboardsWithReference(
     occlusionRoots: [sceneGraphRoot, instancedMeshGroup],
     viewportWidth: lanternViewportSize.width,
     viewportHeight: lanternViewportSize.height,
-    safeArea: signboardGuidanceSafeArea,
+    safeArea: signboardGuidanceSafeArea.value,
   });
   if (!areSignboardGuidanceEntriesEqual(nextGuidanceEntries, signboardGuidanceEntries.value)) {
     signboardGuidanceEntries.value = nextGuidanceEntries;
@@ -9887,6 +9969,7 @@ function releaseCharacterControllerBehaviorOverride(token: string | null | undef
 }
 
 function refreshCharacterControllerAnimationRuntimeEntries(): void {
+  characterCameraFramingBoundsCache.invalidate();
   characterControllerAnimationRuntime.refresh({
     nodeAnimationRuntime,
     iterNodes: () => previewNodeMap.entries(),
@@ -11638,6 +11721,13 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
   }
   guideWaypointMenuItems.value = resolvedItems;
   guideWaypointMenuLoading.value = false;
+}
+
+function handlePunchSummaryTap(): void {
+  if (!punchSummaryActionable.value) {
+    return;
+  }
+  toggleGuideWaypointMenu();
 }
 
 function toggleGuideWaypointMenu(): void {
@@ -16698,6 +16788,8 @@ function setCameraCaging(enabled: boolean): void {
 
 function resetProtagonistPoseState(): void {
   resetCameraAvoidanceConstraint(characterCameraFollowNodeId);
+  characterCameraFramingConstraint.reset(renderContext?.camera);
+  characterCameraFramingBoundsCache.invalidate();
   characterCameraFollowNodeId = null;
   characterCameraFollowPlacementCache.nodeId = null;
   characterCameraFollowPlacementCache.objectUuid = null;
@@ -20213,6 +20305,7 @@ function injectMissingCharacterSkinComponents(document: SceneJsonExportDocument 
 }
 
 function refreshSkinRuntime(): void {
+  characterCameraFramingBoundsCache.invalidate();
   const generation = ++skinRuntimeRefreshGeneration;
   const activeKeys = new Set<string>();
   const missingAssetIds = new Set<string>();
@@ -21174,13 +21267,13 @@ function beginMoveToEvent(
         resetMoveToCharacterMotionTelemetry(resolvedSubjectNodeId, subjectObject);
       }
     }
-    // A non-kinetic move teleports the controlled subject. Synchronize the
-    // active follow camera state as part of the same operation so the next
-    // frame does not interpolate from the subject's old position.
+    // A non-kinetic move teleports the controlled subject. Vehicles deliberately
+    // snap their camera to the new chassis pose, while a character camera must
+    // ease into the new follow pose. Snapping the latter here bypasses the
+    // follow controller's damping and produces a visible camera shake whenever
+    // collision behaviors move the actor to an interaction anchor.
     if (subjectType === 'vehicle') {
       updateVehicleDriveCamera(0, { immediate: true });
-    } else {
-      updateCharacterFollowCamera(0, { immediate: true });
     }
     traceSceneRuntime('behavior.moveTo.teleported', {
       targetNodeId,
@@ -24268,6 +24361,7 @@ function updateCharacterFollowCamera(
   const characterSteeringActive = characterDesiredInputYaw !== null
     || Math.abs(characterAuthorityInput.moveZ) > 1e-3
     || Math.abs(characterAuthorityInput.turn) > 1e-4;
+  characterCameraFramingConstraint.setHoldEngaged(characterSteeringActive);
   let characterCameraChaseHeadingSpeed = 0;
   if (!characterCameraFollowState.initialized) {
     // First frame after (re)initialization: frame the camera behind the
@@ -24277,8 +24371,9 @@ function updateCharacterFollowCamera(
       bindingNodeId,
       object,
       props,
-      characterCameraFollowForwardScratch,
+      characterActualFollowForwardScratch,
     );
+    characterCameraFollowForwardScratch.copy(characterActualFollowForwardScratch);
   } else if (characterSteeringActive) {
     // Summer Afternoon style: while steering, let the camera slowly chase the
     // character's facing. The joystick direction is re-expressed in the camera
@@ -24292,20 +24387,41 @@ function updateCharacterFollowCamera(
       bindingNodeId,
       object,
       props,
-      characterCameraFollowForwardScratch,
+      characterActualFollowForwardScratch,
     );
-    characterCameraChaseHeadingSpeed = resolveCharacterCameraChaseHeadingSpeed();
-    if (characterCameraChaseHeadingSpeed <= 1e-4) {
-      // The character is turning to face the camera (e.g. a held backward
-      // push); hold the current view direction instead of snapping behind the
-      // character, so the camera does not swing around and flip the input.
-      context.camera.getWorldDirection(characterCameraFollowForwardScratch);
+    context.camera.getWorldDirection(characterCameraWorldForwardScratch);
+    const holdHeadingForRearInput = characterDesiredInputYaw !== null
+      && shouldHoldFollowHeadingForCameraRelativeInput(
+        characterCameraWorldForwardScratch,
+        characterDesiredInputYaw,
+      );
+    if (holdHeadingForRearInput) {
+      // A rear-hemisphere push means the character is about to turn and run
+      // toward the camera. Freeze the follow heading for the duration of that
+      // input; letting both systems chase each other here creates a feedback
+      // loop that is especially visible during the 180-degree turn.
+      characterCameraFollowForwardScratch.copy(characterCameraWorldForwardScratch);
       resolveGroundAlignedFollowForward(
         characterCameraFollowForwardScratch,
         characterCameraFollowGroundNormalScratch,
         characterCameraFollowState.heading,
         characterCameraFollowForwardScratch,
       );
+      characterCameraChaseHeadingSpeed = 0;
+    } else {
+      characterCameraFollowForwardScratch.copy(characterActualFollowForwardScratch);
+      characterCameraChaseHeadingSpeed = resolveCharacterCameraChaseHeadingSpeed();
+      if (characterCameraChaseHeadingSpeed <= 1e-4) {
+        // Exact opposition is still possible when the input comes from an
+        // external controller without a rear-hemisphere sample.
+        characterCameraFollowForwardScratch.copy(characterCameraWorldForwardScratch);
+        resolveGroundAlignedFollowForward(
+          characterCameraFollowForwardScratch,
+          characterCameraFollowGroundNormalScratch,
+          characterCameraFollowState.heading,
+          characterCameraFollowForwardScratch,
+        );
+      }
     }
   } else {
     // Idle: smoothly re-center the camera behind the character's facing.
@@ -24314,8 +24430,9 @@ function updateCharacterFollowCamera(
       bindingNodeId,
       object,
       props,
-      characterCameraFollowForwardScratch,
+      characterActualFollowForwardScratch,
     );
+    characterCameraFollowForwardScratch.copy(characterActualFollowForwardScratch);
   }
   const localOffsetOverride = resolveCharacterFollowCameraOffset(props);
   const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId);
@@ -24338,13 +24455,22 @@ function updateCharacterFollowCamera(
         // Smooth the camera position slightly so the physics/visual anchor's
         // tiny per-frame steps are absorbed instead of being reproduced 1:1.
         positionLerpSpeed: 10,
+        // Collision behaviours can teleport the actor between frames. Bound the
+        // follow response so that discontinuity cannot become a camera snap.
+        positionMaxSpeedMps: 12,
+        targetMaxSpeedMps: 18,
       };
 
   const motionTelemetry = controlledNodeMotionRuntime.get(bindingNodeId ?? controlledNodeId);
   const rawVelocity = motionTelemetry?.hasSample
     ? motionTelemetry.worldLinearVelocity
     : null;
-  const poseConstraint = createCameraAvoidancePoseConstraint(controlledNodeId, bindingNodeId);
+  characterCameraFramingBoundsCache.update(object);
+  characterCameraFramingConstraint.setWorldBounds(characterCameraFramingBoundsCache.worldBounds);
+  const poseConstraint = composeCameraFollowPoseConstraints(
+    createCameraAvoidancePoseConstraint(controlledNodeId, bindingNodeId),
+    characterCameraFramingPoseConstraint,
+  );
 
   return runWithProgrammaticCameraMutationAndAnchor(() => updateBackFollowCamera({
     controller: characterCameraFollowController,
@@ -29788,9 +29914,8 @@ onUnmounted(() => {
   z-index: 1460;
   display: inline-flex;
   align-items: center;
-  gap: 14rpx;
   max-width: calc(100% - 24px);
-  padding: 12rpx 14rpx 12rpx 18rpx;
+  padding: 10rpx 14rpx;
   border-radius: 999rpx;
   border: 1px solid rgba(153, 193, 255, 0.22);
   background:
@@ -29800,15 +29925,38 @@ onUnmounted(() => {
     0 16rpx 36rpx rgba(52, 87, 128, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 0.26);
   backdrop-filter: blur(20px) saturate(1.1);
-  pointer-events: none;
+  pointer-events: auto;
   color: #15324f;
-  overflow: hidden;
+  overflow: visible;
+  box-sizing: border-box;
+  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.viewer-punch-summary.is-actionable {
+  cursor: pointer;
+}
+
+.viewer-punch-summary.is-actionable:active {
+  transform: scale(0.985);
+}
+
+.viewer-punch-summary.is-open {
+  border-color: rgba(255, 193, 22, 0.48);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(255, 250, 229, 0.78)),
+    linear-gradient(135deg, rgba(255, 235, 154, 0.18), rgba(255, 255, 255, 0.1));
+}
+
+.viewer-punch-summary:focus-visible {
+  outline: 3rpx solid rgba(255, 193, 22, 0.86);
+  outline-offset: 3rpx;
 }
 
 .viewer-punch-summary::before {
   content: '';
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   background:
     radial-gradient(circle at left center, rgba(111, 214, 255, 0.14), transparent 42%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.12), transparent 45%);
@@ -29851,67 +29999,6 @@ onUnmounted(() => {
     transform: scale(1.03);
     opacity: 1;
   }
-}
-
-.viewer-waypoint-menu {
-  position: fixed;
-  right: calc(12px + env(safe-area-inset-right));
-  top: 50%;
-  z-index: 1480;
-  display: flex;
-  align-items: center;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-
-.viewer-waypoint-menu__trigger {
-  position: relative;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  width: 88rpx;
-  min-width: 88rpx;
-  height: 88rpx;
-  min-height: 88rpx;
-  padding: 0;
-  border: 1rpx solid rgba(0, 0, 0, 0.08);
-  border-radius: 999rpx;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow:
-    0 12rpx 32rpx rgba(0, 0, 0, 0.16),
-    0 2rpx 8rpx rgba(0, 0, 0, 0.06);
-  color: #1f2329;
-  pointer-events: auto;
-  backdrop-filter: blur(20rpx) saturate(1.1);
-  transition: transform 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.viewer-waypoint-menu__trigger.is-open,
-.viewer-waypoint-menu__trigger:active {
-  background: #ffffff;
-  box-shadow: 0 6rpx 18rpx rgba(0, 0, 0, 0.14);
-  transform: scale(0.97);
-}
-
-.viewer-waypoint-menu__trigger-icon {
-  position: relative;
-  width: 42rpx;
-  height: 42rpx;
-  border-radius: 50% 50% 50% 0;
-  background: #07c160;
-  transform: rotate(-45deg);
-}
-
-.viewer-waypoint-menu__pin-core {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 15rpx;
-  height: 15rpx;
-  border-radius: 50%;
-  background: #ffffff;
-  transform: translate(-50%, -50%) rotate(45deg);
 }
 
 .viewer-waypoint-sheet {
@@ -30188,53 +30275,47 @@ onUnmounted(() => {
     flex-basis: 260rpx;
     width: 260rpx;
   }
-
-  .viewer-waypoint-menu__trigger {
-    width: 88rpx;
-    min-width: 88rpx;
-    padding: 0;
-  }
 }
 
-.viewer-punch-summary__label {
+.viewer-punch-summary__hearts {
   position: relative;
   z-index: 1;
-  font-size: 20rpx;
-  font-weight: 700;
-  letter-spacing: 0.5rpx;
-  color: rgba(21, 50, 79, 0.72);
-}
-
-.viewer-punch-summary__value {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
+  display: grid;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  min-width: 74rpx;
-  padding: 6rpx 14rpx;
-  border-radius: 999rpx;
-  border: 1px solid rgba(107, 152, 198, 0.18);
-  background: rgba(255, 255, 255, 0.8);
-  font-size: 22rpx;
-  font-weight: 700;
-  letter-spacing: 0.3rpx;
-  white-space: nowrap;
-  color: #28506f;
+  gap: 4rpx;
+}
+
+.viewer-punch-summary__heart {
+  position: relative;
+  width: 40rpx;
+  height: 40rpx;
+}
+
+.viewer-punch-summary__heart-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  -webkit-user-drag: none;
+}
+
+.viewer-punch-summary__heart-image--base {
+  z-index: 1;
+}
+
+.viewer-punch-summary__heart-image--checked {
+  z-index: 2;
+  transform: scale(0.72);
 }
 
 @media (max-width: 360px) {
   .viewer-punch-summary {
     left: 10px;
     max-width: calc(100% - 20px);
-    gap: 10rpx;
-    padding: 10rpx 12rpx 10rpx 14rpx;
-  }
-
-  .viewer-punch-summary__value {
-    min-width: 66rpx;
-    padding: 5rpx 12rpx;
-    font-size: 20rpx;
+    padding: 9rpx 12rpx;
   }
 }
 

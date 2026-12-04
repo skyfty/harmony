@@ -94,6 +94,8 @@ export type CameraFollowTuning = {
   targetLerpSpeed: number
   headingLerpSpeed: number
   anchorLerpSpeed: number
+  positionMaxSpeedMps: number
+  targetMaxSpeedMps: number
 
   lookaheadTime: number
   lookaheadDistanceMax: number
@@ -126,6 +128,8 @@ export const DEFAULT_CAMERA_FOLLOW_TUNING: CameraFollowTuning = {
   targetLerpSpeed: 5.8,
   headingLerpSpeed: 3.2,
   anchorLerpSpeed: 4.4,
+  positionMaxSpeedMps: 0,
+  targetMaxSpeedMps: 0,
 
   lookaheadTime: 0.08,
   lookaheadDistanceMax: 0.9,
@@ -358,6 +362,26 @@ export function resolveGroundAlignedFollowForward(
   return resolveFollowForwardPitch(target, previousHeading, target, maxPitch)
 }
 
+export function shouldHoldFollowHeadingForCameraRelativeInput(
+  cameraForwardWorld: THREE.Vector3,
+  desiredInputYaw: number,
+  holdAngleRadians = Math.PI * 0.65,
+): boolean {
+  if (
+    !Number.isFinite(desiredInputYaw)
+    || Math.hypot(cameraForwardWorld.x, cameraForwardWorld.z) <= 1e-6
+  ) {
+    return false
+  }
+  const cameraYaw = Math.atan2(cameraForwardWorld.x, cameraForwardWorld.z)
+  const yawDelta = Math.atan2(
+    Math.sin(desiredInputYaw - cameraYaw),
+    Math.cos(desiredInputYaw - cameraYaw),
+  )
+  const threshold = THREE.MathUtils.clamp(holdAngleRadians, 0, Math.PI)
+  return Math.abs(yawDelta) >= threshold
+}
+
 export const DEFAULT_OBJECT_SIZE_FALLBACK = { width: 2.4, height: 1.4, length: 4.2 }
 
 export function createCameraFollowState(): CameraFollowState {
@@ -406,6 +430,28 @@ export function computeFollowLerpAlpha(deltaSeconds: number, speed: number): num
     return 1
   }
   return 1 - Math.exp(-speed * deltaSeconds)
+}
+
+function clampFollowStep(
+  previous: THREE.Vector3,
+  current: THREE.Vector3,
+  deltaSeconds: number,
+  maxSpeedMps: number,
+): void {
+  if (
+    !Number.isFinite(deltaSeconds)
+    || deltaSeconds <= 0
+    || !Number.isFinite(maxSpeedMps)
+    || maxSpeedMps <= 0
+  ) {
+    return
+  }
+  const maxStep = maxSpeedMps * deltaSeconds
+  const step = current.distanceTo(previous)
+  if (step <= maxStep || step <= 1e-8) {
+    return
+  }
+  current.sub(previous).multiplyScalar(maxStep / step).add(previous)
 }
 
 export function getApproxDimensions(object: THREE.Object3D | null, fallback = DEFAULT_OBJECT_SIZE_FALLBACK): { width: number; height: number; length: number } {
@@ -650,6 +696,7 @@ export class FollowCameraController {
     desiredWorldOffset: new THREE.Vector3(),
     followPredictedAnchor: new THREE.Vector3(),
     followWorldOffset: new THREE.Vector3(),
+    followStepStart: new THREE.Vector3(),
   }
 
   update(options: {
@@ -983,14 +1030,28 @@ export class FollowCameraController {
       follow.currentTarget.copy(follow.desiredTarget)
       follow.initialized = true
     } else {
+      temp.followStepStart.copy(follow.currentPosition)
       const positionAlpha = computeFollowLerpAlpha(deltaSeconds, tuning.positionLerpSpeed)
       follow.currentPosition.lerp(follow.desiredPosition, positionAlpha)
+      clampFollowStep(
+        temp.followStepStart,
+        follow.currentPosition,
+        deltaSeconds,
+        tuning.positionMaxSpeedMps,
+      )
+      temp.followStepStart.copy(follow.currentTarget)
       if (pureProgrammaticFollow && !options.smoothTargetForProgrammaticFollow) {
         follow.currentTarget.copy(follow.desiredTarget)
       } else {
         const targetAlpha = computeFollowLerpAlpha(deltaSeconds, tuning.targetLerpSpeed)
         follow.currentTarget.lerp(follow.desiredTarget, targetAlpha)
       }
+      clampFollowStep(
+        temp.followStepStart,
+        follow.currentTarget,
+        deltaSeconds,
+        tuning.targetMaxSpeedMps,
+      )
     }
 
     // 将计算出的结果写回相机，并执行 lookAt。

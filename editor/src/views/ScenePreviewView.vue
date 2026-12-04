@@ -433,8 +433,11 @@ import {
 	DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
 	applyCameraPoseTransition,
 	beginCameraPoseTransition,
+	CameraFramingBoundsCache,
+	composeCameraFollowPoseConstraints,
 	createAutoTourFollowCameraTuning,
 	createBackFollowCameraTuning,
+	createCameraFramingConstraint,
 	createCameraPoseTransitionState,
 	resetCameraPoseTransitionState,
 	SceneCameraAvoidanceRuntime,
@@ -442,6 +445,7 @@ import {
 	VehicleDriveController,
 	CharacterAutoTourRuntimeManager,
 	resolveGroundAlignedFollowForward,
+	shouldHoldFollowHeadingForCameraRelativeInput,
 	updateBackFollowCamera,
 } from '@schema/motion'
 import type { FollowCameraMotionState, VehicleDriveRuntimeState, VehicleDriveVehicle } from '@schema/motion'
@@ -2482,7 +2486,13 @@ const protagonistPoseDirection = new THREE.Vector3()
 const protagonistPoseTarget = new THREE.Vector3()
 const characterFollowAnchorPosition = new THREE.Vector3()
 const characterFollowForwardScratch = new THREE.Vector3()
+const characterFollowCameraWorldForwardScratch = new THREE.Vector3()
 const characterFollowGroundNormalScratch = new THREE.Vector3(0, 1, 0)
+const characterCameraFramingBoundsCache = new CameraFramingBoundsCache()
+const characterCameraFramingConstraint = createCameraFramingConstraint({
+	targetMaxSpeedMps: 3,
+})
+const characterCameraFramingPoseConstraint = characterCameraFramingConstraint.createPoseConstraint()
 const tempBox = new THREE.Box3()
 const tempCameraMatrix = new THREE.Matrix4()
 const cameraViewFrustum = new THREE.Frustum()
@@ -8551,6 +8561,8 @@ function resetCharacterControlInputs(): void {
 
 function resetCharacterFollowCameraState(): void {
 	sceneCameraAvoidanceRuntime.resetNode(characterCameraFollowNodeId)
+	characterCameraFramingConstraint.reset(camera ?? undefined)
+	characterCameraFramingBoundsCache.invalidate()
 	characterCameraFollowNodeId = null
 	characterCameraFollowPlacementCache.nodeId = null
 	characterCameraFollowPlacementCache.objectUuid = null
@@ -9079,9 +9091,11 @@ function updateCharacterFollowCamera(
 	immediate = false,
 ): boolean {
 	if (isWatchCameraLocked() || activeCameraLookTween) {
+		characterCameraFramingConstraint.reset(activeCamera)
 		return false
 	}
 	if (vehicleDriveState.active || characterCameraMode.value !== 'follow') {
+		characterCameraFramingConstraint.reset(activeCamera)
 		return false
 	}
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
@@ -9110,6 +9124,7 @@ function updateCharacterFollowCamera(
 	const characterSteeringActive = characterDesiredInputYaw !== null
 		|| Math.abs(characterAuthorityInput.moveZ) > 1e-3
 		|| Math.abs(characterAuthorityInput.turn) > 1e-4
+	characterCameraFramingConstraint.setHoldEngaged(characterSteeringActive)
 	let characterCameraChaseHeadingSpeed = 0
 	const desiredForwardWorld = tempDirection
 	if (!characterFollowCameraState.initialized) {
@@ -9125,17 +9140,34 @@ function updateCharacterFollowCamera(
 		// backward push), hold the current view direction instead of swinging
 		// around and flipping the input.
 		resolveCharacterFollowForwardWorld(characterFollowForwardScratch)
-		characterCameraChaseHeadingSpeed = resolveCharacterCameraChaseHeadingSpeed(activeCamera)
-		if (characterCameraChaseHeadingSpeed <= 1e-4) {
-			activeCamera.getWorldDirection(desiredForwardWorld)
+		activeCamera.getWorldDirection(characterFollowCameraWorldForwardScratch)
+		const holdHeadingForRearInput = characterDesiredInputYaw !== null
+			&& shouldHoldFollowHeadingForCameraRelativeInput(
+				characterFollowCameraWorldForwardScratch,
+				characterDesiredInputYaw,
+			)
+		if (holdHeadingForRearInput) {
+			desiredForwardWorld.copy(characterFollowCameraWorldForwardScratch)
 			resolveGroundAlignedFollowForward(
 				desiredForwardWorld,
 				characterFollowGroundNormalScratch,
 				characterFollowCameraState.heading,
 				desiredForwardWorld,
 			)
+			characterCameraChaseHeadingSpeed = 0
 		} else {
-			desiredForwardWorld.copy(characterFollowForwardScratch)
+			characterCameraChaseHeadingSpeed = resolveCharacterCameraChaseHeadingSpeed(activeCamera)
+			if (characterCameraChaseHeadingSpeed <= 1e-4) {
+				desiredForwardWorld.copy(characterFollowCameraWorldForwardScratch)
+				resolveGroundAlignedFollowForward(
+					desiredForwardWorld,
+					characterFollowGroundNormalScratch,
+					characterFollowCameraState.heading,
+					desiredForwardWorld,
+				)
+			} else {
+				desiredForwardWorld.copy(characterFollowForwardScratch)
+			}
 		}
 	} else {
 		// Idle: smoothly re-center the camera behind the character's facing.
@@ -9149,9 +9181,14 @@ function updateCharacterFollowCamera(
 		characterFollowAnchorPosition,
 	)
 	const characterFollowCameraOffset = resolveCharacterFollowCameraOffset(characterFollowCameraOffsetScratch)
-	const poseConstraint = sceneCameraAvoidanceRuntime.createPoseConstraint(
-		controlledNodeId,
-		bindingNodeId,
+	characterCameraFramingBoundsCache.update(protagonistObject)
+	characterCameraFramingConstraint.setWorldBounds(characterCameraFramingBoundsCache.worldBounds)
+	const poseConstraint = composeCameraFollowPoseConstraints(
+		sceneCameraAvoidanceRuntime.createPoseConstraint(
+			controlledNodeId,
+			bindingNodeId,
+		),
+		characterCameraFramingPoseConstraint,
 	)
 	const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId)
 	const characterFollowTuning = characterAutoTourActive
@@ -9173,6 +9210,10 @@ function updateCharacterFollowCamera(
 				// Smooth the camera position slightly so the physics/visual anchor's
 				// tiny per-frame steps are absorbed instead of reproduced 1:1.
 				positionLerpSpeed: 10,
+				// Bound camera response after collision behaviours or teleports so
+				// one discontinuous actor move cannot turn into a camera snap.
+				positionMaxSpeedMps: 12,
+				targetMaxSpeedMps: 18,
 			}
 	const updated = updateBackFollowCamera({
 		controller: characterFollowCameraController,
@@ -9329,6 +9370,7 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
 }
 
 function refreshCharacterControllerAnimationRuntimeEntries(): void {
+	characterCameraFramingBoundsCache.invalidate()
 	characterControllerAnimationRuntime.refresh({
 		nodeAnimationRuntime,
 		iterNodes: () => previewNodeMap.entries(),
@@ -10618,13 +10660,12 @@ function beginMoveToEvent(
 				resetMoveToCharacterMotionTelemetry(resolvedSubjectNodeId, subjectObject)
 			}
 		}
-		// A non-kinetic move teleports the controlled subject. Synchronize the
-		// active follow camera state immediately to avoid interpolating from the
-		// subject's previous position on the next frame.
+		// A non-kinetic move teleports the controlled subject. Vehicles snap their
+		// camera to the new chassis pose; character cameras must ease into the new
+		// follow pose so collision-driven interaction teleports do not shake the
+		// view by bypassing the follow controller's damping.
 		if (subjectType === 'vehicle') {
 			updateVehicleDriveCamera(0, { immediate: true })
-		} else if (camera) {
-			updateCharacterFollowCamera(0, camera, true)
 		}
 		finalizeMoveToSession({ type: 'continue' })
 		return
@@ -17907,6 +17948,7 @@ function refreshAnimations() {
 }
 
 function refreshSkinRuntime() {
+	characterCameraFramingBoundsCache.invalidate()
 	const activeKeys = new Set<string>()
 	const missingAssetIds = new Set<string>()
 
