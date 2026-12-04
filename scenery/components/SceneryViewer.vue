@@ -4054,9 +4054,9 @@ const punchSummaryTopOffset = computed(() => {
   return topOffset;
 });
 
-const PUNCH_HEART_SIZE_RPX = 40;
+const PUNCH_HEART_SIZE_RPX = 64;
 const PUNCH_HEART_GAP_RPX = 4;
-const PUNCH_SUMMARY_VERTICAL_PADDING_RPX = 20;
+const PUNCH_SUMMARY_VERTICAL_PADDING_RPX = 0;
 const punchSummaryRpxScale = computed(() => (lanternViewportSize.width || 375) / 750);
 const punchSummaryHeightPx = computed(() => {
   const rows = Math.max(punchHeartRowCount.value, 1);
@@ -30058,21 +30058,15 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   max-width: calc(100% - 24px);
-  padding: 10rpx 14rpx;
-  border-radius: 999rpx;
-  border: 1px solid rgba(153, 193, 255, 0.22);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(244, 249, 255, 0.6)),
-    linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(210, 232, 255, 0.1));
-  box-shadow:
-    0 16rpx 36rpx rgba(52, 87, 128, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.26);
-  backdrop-filter: blur(20px) saturate(1.1);
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
   pointer-events: auto;
   color: #15324f;
   overflow: visible;
   box-sizing: border-box;
-  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+  transition: transform 0.14s ease;
 }
 
 .viewer-punch-summary.is-actionable {
@@ -30084,26 +30078,12 @@ onUnmounted(() => {
 }
 
 .viewer-punch-summary.is-open {
-  border-color: rgba(255, 193, 22, 0.48);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(255, 250, 229, 0.78)),
-    linear-gradient(135deg, rgba(255, 235, 154, 0.18), rgba(255, 255, 255, 0.1));
+  background: transparent;
 }
 
 .viewer-punch-summary:focus-visible {
   outline: 3rpx solid rgba(255, 193, 22, 0.86);
   outline-offset: 3rpx;
-}
-
-.viewer-punch-summary::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background:
-    radial-gradient(circle at left center, rgba(111, 214, 255, 0.14), transparent 42%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.12), transparent 45%);
-  pointer-events: none;
 }
 
 .viewer-vehicle-intro-banner {
@@ -30432,8 +30412,8 @@ onUnmounted(() => {
 
 .viewer-punch-summary__heart {
   position: relative;
-  width: 40rpx;
-  height: 40rpx;
+  width: 64rpx;
+  height: 64rpx;
 }
 
 .viewer-punch-summary__heart-image {
@@ -30451,14 +30431,13 @@ onUnmounted(() => {
 
 .viewer-punch-summary__heart-image--checked {
   z-index: 2;
-  transform: scale(0.72);
+  transform: scale(0.875);
 }
 
 @media (max-width: 360px) {
   .viewer-punch-summary {
     left: 10px;
     max-width: calc(100% - 20px);
-    padding: 9rpx 12rpx;
   }
 }
 
