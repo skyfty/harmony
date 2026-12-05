@@ -958,6 +958,12 @@ import {
   createTerrainDatasetHeightSamplerFromScenePackage,
   readTerrainDatasetManifestFromScenePackage,
 } from '../common/utils/terrainDatasetPackage';
+import {
+  createScenePerformanceProbe,
+  formatHarmonyPerfLog,
+  resolveBrowserHarmonyPerfDebugEnabled,
+} from '../common/utils/scenePerformanceProbe';
+import { warmModelGpuResources } from '../common/utils/modelGpuWarmup';
 import { createAssetDownloadWorkerFactory } from '../common/utils/assetDownloadWorkerHost';
 import {
   clearWechatWaypointThumbnailFiles,
@@ -1650,6 +1656,48 @@ function traceSceneRuntime(step: string, details: Record<string, unknown> = {}):
     ...details,
   };
   console.log(`[HarmonyRuntimeTrace] ${JSON.stringify(payload)}`);
+}
+
+const scenePerformanceProbe = createScenePerformanceProbe({
+  enabled: resolveBrowserHarmonyPerfDebugEnabled(),
+});
+if (scenePerformanceProbe.enabled) {
+  console.log(formatHarmonyPerfLog({
+    schema: 'harmony.viewer.performance.v1',
+    time: new Date().toISOString(),
+    event: 'probe.enabled',
+    windowMs: 1000,
+    hint: 'Add ?harmonyPerf=1 to the URL or set localStorage harmony.perfDebug=1, then reload.',
+  }));
+}
+let scenePerformanceLongTaskObserver: PerformanceObserver | null = null;
+if (
+  scenePerformanceProbe.enabled
+  && typeof PerformanceObserver !== 'undefined'
+  && PerformanceObserver.supportedEntryTypes?.includes('longtask')
+) {
+  try {
+    scenePerformanceLongTaskObserver = new PerformanceObserver((list) => {
+      list.getEntries().forEach((entry) => {
+        const attribution = (entry as PerformanceEntry & {
+          attribution?: Array<{
+            containerName?: string;
+            containerType?: string;
+            taskType?: string;
+          }>;
+        }).attribution?.[0] ?? null;
+        scenePerformanceProbe.recordEvent('browser.longTask', entry.duration, {
+          name: entry.name,
+          taskType: attribution?.taskType ?? null,
+          containerType: attribution?.containerType ?? null,
+          containerName: attribution?.containerName ?? null,
+        });
+      });
+    });
+    scenePerformanceLongTaskObserver.observe({ type: 'longtask', buffered: true });
+  } catch (error) {
+    console.warn('[SceneViewer] Failed to start performance long-task observer', error);
+  }
 }
 
 function traceVector(value: THREE.Vector3 | null | undefined): Record<string, number> | null {
@@ -3026,7 +3074,7 @@ const COMPILED_GROUND_MIN_INTERVAL_MS = isWeChatMiniProgram ? 48 : 33;
 // tens of BufferGeometry/texture uploads inside one frame and drops the frame
 // rate. Keeping the batch small spreads the upload across frames; `desired` is
 // distance-sorted, so the nearest tiles still appear first.
-const COMPILED_GROUND_MAX_NEW_TILES_PER_SYNC = isWeChatMiniProgram ? 3 : 6;
+const COMPILED_GROUND_MAX_NEW_TILES_PER_SYNC = isWeChatMiniProgram ? 2 : 3;
 const COMPILED_GROUND_ROT_THRESHOLD_RAD = (COMPILED_GROUND_ROT_THRESHOLD_DEG * Math.PI) / 180;
 const compiledGroundLastCameraPos = new THREE.Vector3();
 const compiledGroundLastCameraQuat = new THREE.Quaternion();
@@ -3471,6 +3519,12 @@ const physicsBridgeHeightfieldAdjustmentInverse = physicsBridgeHeightfieldAdjust
 let physicsBridgeFrameUpdatedParents = new WeakSet<THREE.Object3D>();
 const physicsBridgeBodySyncPositionHelper = new THREE.Vector3();
 const physicsBridgeBodySyncQuaternionHelper = new THREE.Quaternion();
+const physicsBridgeStepPositionScratch = new THREE.Vector3();
+const physicsBridgeStepQuaternionScratch = new THREE.Quaternion();
+const physicsBridgeStepLinearVelocityScratch = new THREE.Vector3();
+// Physics frames arrive every rendered frame while moving; only apply visual
+// transforms for bodies whose pose actually changed.
+const physicsBridgeDirtyVisualNodeIds = new Set<string>();
 const physicsEnvironmentEnabled = ref(true);
 // Reactive gate so the character control UI only appears once the physics
 // bridge scene has finished loading and the character bindings are indexed.
@@ -10515,10 +10569,21 @@ function precompileRuntimeModelAsset(assetId: string): void {
   if (!context) {
     return;
   }
+  const performanceStartedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
   try {
     precompileModelObjectGroup(context.renderer, context.camera, assetId);
   } catch (error) {
     console.warn('[SceneViewer] Failed to precompile runtime model asset', assetId, error);
+  } finally {
+    if (scenePerformanceProbe.enabled) {
+      scenePerformanceProbe.recordEvent(
+        'gpu.compile.runtimeModelAsset',
+        scenePerformanceProbe.now() - performanceStartedAt,
+        { assetId },
+      );
+    }
   }
 }
 
@@ -10529,10 +10594,29 @@ function precompileSceneNodeSubtree(object: THREE.Object3D): void {
   if (!context || !renderer || typeof renderer.compile !== 'function') {
     return;
   }
+  const performanceStartedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
   try {
     renderer.compile(object, context.camera);
   } catch (error) {
     console.warn('[SceneViewer] Failed to precompile scene node subtree', error);
+  } finally {
+    if (scenePerformanceProbe.enabled) {
+      let objectCount = 0;
+      object.traverse(() => {
+        objectCount += 1;
+      });
+      scenePerformanceProbe.recordEvent(
+        'gpu.compile.sceneNodeSubtree',
+        scenePerformanceProbe.now() - performanceStartedAt,
+        {
+          objectCount,
+          name: object.name || null,
+          nodeId: typeof object.userData?.nodeId === 'string' ? object.userData.nodeId : null,
+        },
+      );
+    }
   }
 }
 
@@ -10553,6 +10637,9 @@ async function ensureModelObjectCached(assetId: string, sampleNode: SceneNode | 
     await pendingLodModelLoads.get(assetId);
     return;
   }
+  const performanceStartedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
   const task = (async () => {
     const cache = viewerResourceCache;
     if (!cache) {
@@ -10567,6 +10654,16 @@ async function ensureModelObjectCached(assetId: string, sampleNode: SceneNode | 
     })
     .finally(() => {
       pendingLodModelLoads.delete(assetId);
+      if (scenePerformanceProbe.enabled) {
+        scenePerformanceProbe.recordEvent(
+          'lodAsset.modelLoadAndWarm',
+          scenePerformanceProbe.now() - performanceStartedAt,
+          {
+            assetId,
+            nodeId: sampleNode?.id ?? null,
+          },
+        );
+      }
     });
 
   pendingLodModelLoads.set(assetId, task);
@@ -11413,10 +11510,16 @@ async function prepareInstancedNodesForGraph(
       return;
     }
     tasks.push((async () => {
+      const performanceTaskStartedAt = scenePerformanceProbe.enabled
+        ? scenePerformanceProbe.now()
+        : 0;
       const group = await ensureModelInstanceGroup(assetId, filteredNodes[0] ?? null, resourceCache);
       if (!group || !group.meshes.length) {
         return;
       }
+      const performanceGroupLoadedAt = scenePerformanceProbe.enabled
+        ? scenePerformanceProbe.now()
+        : 0;
       ensureInstancedMeshesRegistered(assetId);
       filteredNodes.forEach((node) => {
         const entry = sceneObjects.get(node.id);
@@ -11439,6 +11542,20 @@ async function prepareInstancedNodesForGraph(
         }
         sceneObjects.set(node.id, { object: proxy, parent: targetParent, index });
       });
+      if (scenePerformanceProbe.enabled) {
+        const performanceReplacedAt = scenePerformanceProbe.now();
+        scenePerformanceProbe.recordEvent(
+          'instancing.prepareAsset',
+          performanceReplacedAt - performanceTaskStartedAt,
+          {
+            assetId,
+            nodeCount: filteredNodes.length,
+            meshCount: group.meshes.length,
+            loadMs: Math.round((performanceGroupLoadedAt - performanceTaskStartedAt) * 100) / 100,
+            replaceMs: Math.round((performanceReplacedAt - performanceGroupLoadedAt) * 100) / 100,
+          },
+        );
+      }
     })());
   });
   await Promise.all(tasks);
@@ -13216,6 +13333,14 @@ function primeSceneryGroundChunkTextureRefresh(root: THREE.Object3D, definition:
   });
 }
 
+let sceneryGpuWarmupQueueTail: Promise<void> = Promise.resolve();
+
+function enqueueSceneryGpuWarmup(task: () => Promise<void>): Promise<void> {
+  const next = sceneryGpuWarmupQueueTail.then(task, task);
+  sceneryGpuWarmupQueueTail = next.then(() => undefined, () => undefined);
+  return next;
+}
+
 function syncSceneryCompiledGroundRenderTiles(camera: THREE.Camera | null | undefined): boolean {
   if (!currentDocument || !camera) {
     clearSceneryCompiledGroundRenderRuntime();
@@ -13253,6 +13378,10 @@ function syncSceneryCompiledGroundRenderTiles(camera: THREE.Camera | null | unde
     ? Math.max(0, Math.trunc(Number(compiledManifest.revision)))
     : 0;
   const workState = getCompiledGroundRenderWorkState(groundObject);
+  const performanceStartedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
+  const context = renderContext;
   syncCompiledGroundRenderTiles({
     groundObject,
     groundDefinition: groundMesh,
@@ -13269,12 +13398,58 @@ function syncSceneryCompiledGroundRenderTiles(camera: THREE.Camera | null | unde
     },
     streamingMode: 'runtime-camera',
     maxNewTilesPerSync: COMPILED_GROUND_MAX_NEW_TILES_PER_SYNC,
+    prepareMeshForRender: context
+      ? (mesh) => enqueueSceneryGpuWarmup(async () => {
+        if (renderContext !== context) {
+          return;
+        }
+        const performanceStartedAt = scenePerformanceProbe.enabled
+          ? scenePerformanceProbe.now()
+          : 0;
+        await warmModelGpuResources({
+          renderer: context.renderer,
+          camera: context.camera,
+          object: mesh,
+          meshes: [],
+          renderScene: context.scene,
+        });
+        if (scenePerformanceProbe.enabled) {
+          scenePerformanceProbe.recordEvent(
+            'gpuWarm.compiledGroundTile',
+            scenePerformanceProbe.now() - performanceStartedAt,
+            {
+              tileKey: typeof mesh.userData?.compiledGroundTileKey === 'string'
+                ? mesh.userData.compiledGroundTileKey
+                : null,
+            },
+          );
+        }
+      })
+      : undefined,
     groundSplatRuntimeProfile: {
       maxLayers: 4,
       enableLayerNormalMap: true,
     },
   });
   const nextWorkState = getCompiledGroundRenderWorkState(groundObject);
+  if (
+    scenePerformanceProbe.enabled
+    && (
+      workState?.pendingLoads !== nextWorkState?.pendingLoads
+      || workState?.loadedChunkKeysVersion !== nextWorkState?.loadedChunkKeysVersion
+    )
+  ) {
+    scenePerformanceProbe.recordEvent(
+      'compiledGround.sync',
+      scenePerformanceProbe.now() - performanceStartedAt,
+      {
+        pendingBefore: workState?.pendingLoads ?? 0,
+        pendingAfter: nextWorkState?.pendingLoads ?? 0,
+        loadedVersionBefore: workState?.loadedChunkKeysVersion ?? -1,
+        loadedVersionAfter: nextWorkState?.loadedChunkKeysVersion ?? -1,
+      },
+    );
+  }
   if (!nextWorkState || nextWorkState.loadedChunkKeysVersion !== lastCompiledGroundLoadedChunkVersion) {
     setInfiniteGroundHiddenChunkKeys(groundObject, collectLoadedCompiledGroundChunkKeys(groundObject, compiledManifest));
     lastCompiledGroundLoadedChunkVersion = nextWorkState?.loadedChunkKeysVersion ?? -1;
@@ -13282,6 +13457,94 @@ function syncSceneryCompiledGroundRenderTiles(camera: THREE.Camera | null | unde
     setInfiniteGroundHiddenChunkKeys(groundObject, collectLoadedCompiledGroundChunkKeys(groundObject, compiledManifest));
   }
   return true;
+}
+
+async function warmCompiledGroundRenderTilesBeforeRenderLoop(token: number): Promise<void> {
+  const camera = renderContext?.camera ?? null;
+  if (!camera) {
+    return;
+  }
+  let lastLoadedVersion = -1;
+  for (let round = 0; round < 64; round += 1) {
+    if (token !== initializeToken) {
+      return;
+    }
+    const updated = syncSceneryCompiledGroundRenderTiles(camera);
+    if (!updated) {
+      return;
+    }
+    const groundNode = resolveCurrentGroundNode();
+    const groundObject = groundNode ? resolveSceneObjectByNodeId(groundNode.id) : null;
+    if (!groundObject) {
+      return;
+    }
+    for (let waitFrame = 0; waitFrame < 30; waitFrame += 1) {
+      await yieldToMainThread();
+      const state = getCompiledGroundRenderWorkState(groundObject);
+      if (!state || state.pendingLoads === 0) {
+        break;
+      }
+    }
+    const state = getCompiledGroundRenderWorkState(groundObject);
+    const loadedVersion = state?.loadedChunkKeysVersion ?? -1;
+    setSceneInitState({
+      stage: 'finalizing',
+      label: '正在预热地形瓦片',
+      detail: `已准备 ${Math.max(0, loadedVersion)} 个地形更新`,
+      stagePercent: Math.min(92, 70 + round),
+      currentIndex: round,
+      currentTotal: 64,
+      currentLabel: '',
+      active: true,
+    });
+    if (state?.pendingLoads === 0 && loadedVersion === lastLoadedVersion) {
+      return;
+    }
+    lastLoadedVersion = loadedVersion;
+  }
+}
+
+async function warmCompleteSceneGpuBeforeRenderLoop(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+): Promise<void> {
+  const renderTarget = new THREE.WebGLRenderTarget(1, 1, {
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
+  const previousTarget = renderer.getRenderTarget();
+  const frustumState: Array<{ object: THREE.Object3D; frustumCulled: boolean }> = [];
+  const instancedState: Array<{
+    mesh: THREE.InstancedMesh;
+    count: number;
+  }> = [];
+  const identityMatrix = new THREE.Matrix4();
+  try {
+    scene.traverse((object) => {
+      frustumState.push({ object, frustumCulled: object.frustumCulled });
+      object.frustumCulled = false;
+      const mesh = object as THREE.InstancedMesh;
+      if (mesh.isInstancedMesh && mesh.count <= 0) {
+        instancedState.push({ mesh, count: mesh.count });
+        mesh.count = 1;
+        mesh.setMatrixAt(0, identityMatrix);
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    });
+    renderer.compile(scene, camera);
+    renderer.setRenderTarget(renderTarget);
+    renderer.render(scene, camera);
+  } finally {
+    instancedState.forEach(({ mesh, count }) => {
+      mesh.count = count;
+    });
+    frustumState.forEach(({ object, frustumCulled }) => {
+      object.frustumCulled = frustumCulled;
+    });
+    renderer.setRenderTarget(previousTarget);
+    renderTarget.dispose();
+  }
 }
 
 async function ensureSceneryPhysicsBridgeReady(): Promise<PhysicsBridge> {
@@ -13646,19 +13909,30 @@ function syncSceneryBridgeVehicleFromFrame(nodeId: string, state: PhysicsBridgeB
 }
 
 function consumeSceneryPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
+  physicsBridgeDirtyVisualNodeIds.clear();
   physicsBridgeCharacterMotorStateByCharacterId.clear();
   frame.characterMotorStates?.forEach((state) => {
     physicsBridgeCharacterMotorStateByCharacterId.set(state.characterId, state);
   });
-  const nextContactsByNodeId = new Map<string, PhysicsContactEvent[]>();
+  // Reuse the contact buckets instead of replacing the map and every bucket on
+  // each 60 Hz physics step.
+  physicsBridgeContactsByNodeId.forEach((contacts) => {
+    contacts.length = 0;
+  });
+  const ensureContactBucket = (nodeId: string): PhysicsContactEvent[] => {
+    let contacts = physicsBridgeContactsByNodeId.get(nodeId);
+    if (!contacts) {
+      contacts = [];
+      physicsBridgeContactsByNodeId.set(nodeId, contacts);
+    }
+    return contacts;
+  };
   const addContact = (bodyId: number, contact: PhysicsContactEvent): void => {
     const nodeId = physicsBridgeNodeIdByBodyId.get(bodyId);
     if (!nodeId) {
       return;
     }
-    const contacts = nextContactsByNodeId.get(nodeId) ?? [];
-    contacts.push(contact);
-    nextContactsByNodeId.set(nodeId, contacts);
+    ensureContactBucket(nodeId).push(contact);
   };
 
   if (frame.bodyCount > 0 && frame.bodyMeta?.length) {
@@ -13666,7 +13940,7 @@ function consumeSceneryPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
       const bodyId = frame.bodyMeta[index];
       const nodeId = typeof bodyId === 'number' ? physicsBridgeNodeIdByBodyId.get(bodyId) : null;
       if (nodeId) {
-        nextContactsByNodeId.set(nodeId, []);
+        ensureContactBucket(nodeId);
       }
     }
   }
@@ -13676,10 +13950,6 @@ function consumeSceneryPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
       addContact(contact.bodyIdB, contact);
     });
   }
-  physicsBridgeContactsByNodeId.clear();
-  nextContactsByNodeId.forEach((contacts, nodeId) => {
-    physicsBridgeContactsByNodeId.set(nodeId, contacts);
-  });
   if (
     frame.bodyCount <= 0
     || frame.bodyTransforms.length === 0
@@ -13687,6 +13957,7 @@ function consumeSceneryPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
   ) {
     return;
   }
+  const stepNowMs = Date.now();
   for (let index = 0; index < frame.bodyCount; index += 1) {
     const bodyId = frame.bodyMeta?.[index];
     const nodeId = typeof bodyId === 'number' ? physicsBridgeNodeIdByBodyId.get(bodyId) : null;
@@ -13695,7 +13966,7 @@ function consumeSceneryPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
     }
 
     const base = index * 8;
-    const nextPosition = new THREE.Vector3(
+    physicsBridgeStepPositionScratch.set(
       frame.bodyTransforms[base] ?? 0,
       frame.bodyTransforms[base + 1] ?? 0,
       frame.bodyTransforms[base + 2] ?? 0,
@@ -13703,53 +13974,66 @@ function consumeSceneryPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
     const pendingSnap = pendingPhysicsBridgeSnapTargets.get(nodeId) ?? null;
     if (!shouldApplyPhysicsBridgeFrameForPendingSnap(
       pendingSnap,
-      nextPosition,
-      Date.now(),
+      physicsBridgeStepPositionScratch,
+      stepNowMs,
     )) {
       continue;
     }
     if (pendingSnap) {
       pendingPhysicsBridgeSnapTargets.delete(nodeId);
     }
-    const nextQuaternion = new THREE.Quaternion(
+    physicsBridgeStepQuaternionScratch.set(
       frame.bodyTransforms[base + 3] ?? 0,
       frame.bodyTransforms[base + 4] ?? 0,
       frame.bodyTransforms[base + 5] ?? 0,
       frame.bodyTransforms[base + 6] ?? 1,
     ).normalize();
     const nextMotionState = frame.bodyTransforms[base + 7] ?? 0;
-    const nextLinearVelocity = frame.bodyLinearVelocities && frame.bodyLinearVelocities.length >= base + 3
-      ? new THREE.Vector3(
-        frame.bodyLinearVelocities[base] ?? 0,
-        frame.bodyLinearVelocities[base + 1] ?? 0,
-        frame.bodyLinearVelocities[base + 2] ?? 0,
-      )
-      : undefined;
+    const linearVelocities = frame.bodyLinearVelocities;
+    const hasLinearVelocity = Boolean(linearVelocities && linearVelocities.length >= base + 3);
+    if (linearVelocities && hasLinearVelocity) {
+      physicsBridgeStepLinearVelocityScratch.set(
+        linearVelocities[base] ?? 0,
+        linearVelocities[base + 1] ?? 0,
+        linearVelocities[base + 2] ?? 0,
+      );
+    }
 
     let existing = physicsBridgeFrameBodiesByNodeId.get(nodeId);
+    let moved = false;
     if (existing) {
       // Motion bookkeeping for the idle step throttle: any real movement (or rotation)
       // keeps the bridge stepping every frame.
-      if (
-        existing.position.distanceToSquared(nextPosition) > PHYSICS_BRIDGE_IDLE_MOVE_EPSILON_SQ
-        || Math.abs(existing.quaternion.dot(nextQuaternion)) < 1 - PHYSICS_BRIDGE_IDLE_MOVE_EPSILON_SQ
-      ) {
-        physicsBridgeLastMovedAtMs = Date.now();
+      moved =
+        existing.position.distanceToSquared(physicsBridgeStepPositionScratch) > PHYSICS_BRIDGE_IDLE_MOVE_EPSILON_SQ
+        || Math.abs(existing.quaternion.dot(physicsBridgeStepQuaternionScratch)) < 1 - PHYSICS_BRIDGE_IDLE_MOVE_EPSILON_SQ;
+      if (moved) {
+        physicsBridgeLastMovedAtMs = stepNowMs;
+        physicsBridgeDirtyVisualNodeIds.add(nodeId);
       }
-      existing.position.copy(nextPosition);
-      existing.quaternion.copy(nextQuaternion);
+      existing.position.copy(physicsBridgeStepPositionScratch);
+      existing.quaternion.copy(physicsBridgeStepQuaternionScratch);
       existing.motionState = nextMotionState;
-      existing.linearVelocity = nextLinearVelocity;
+      if (hasLinearVelocity) {
+        if (existing.linearVelocity) {
+          existing.linearVelocity.copy(physicsBridgeStepLinearVelocityScratch);
+        } else {
+          existing.linearVelocity = physicsBridgeStepLinearVelocityScratch.clone();
+        }
+      } else {
+        existing.linearVelocity = undefined;
+      }
     } else {
       existing  = {
-        position: nextPosition,
-        quaternion: nextQuaternion,
+        position: physicsBridgeStepPositionScratch.clone(),
+        quaternion: physicsBridgeStepQuaternionScratch.clone(),
         motionState: nextMotionState,
       };
-      if (nextLinearVelocity) {
-        existing.linearVelocity = nextLinearVelocity;
+      if (hasLinearVelocity) {
+        existing.linearVelocity = physicsBridgeStepLinearVelocityScratch.clone();
       }
       physicsBridgeFrameBodiesByNodeId.set(nodeId, existing);
+      physicsBridgeDirtyVisualNodeIds.add(nodeId);
     }
     const pendingHandoff = manualDrivePoseHandoff;
     if (
@@ -13768,8 +14052,8 @@ function consumeSceneryPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
         targetPosition: new THREE.Vector3(),
         targetQuaternion: new THREE.Quaternion(),
       };
-      visualState.targetPosition.copy(nextPosition);
-      visualState.targetQuaternion.copy(nextQuaternion);
+      visualState.targetPosition.copy(physicsBridgeStepPositionScratch);
+      visualState.targetQuaternion.copy(physicsBridgeStepQuaternionScratch);
       characterPhysicsBridgeVisualStateByNodeId.set(nodeId, visualState);
     }
     if (!hasPendingManualDrivePoseHandoff(nodeId)) {
@@ -13845,7 +14129,11 @@ function applySceneryPhysicsBridgeFrameToObjects(): void {
     return;
   }
   physicsBridgeFrameUpdatedParents = new WeakSet<THREE.Object3D>();
-  physicsBridgeFrameBodiesByNodeId.forEach((state, nodeId) => {
+  physicsBridgeDirtyVisualNodeIds.forEach((nodeId) => {
+    const state = physicsBridgeFrameBodiesByNodeId.get(nodeId);
+    if (!state) {
+      return;
+    }
     if (isSceneryCharacterPoseLocked(nodeId)) {
       return;
     }
@@ -13916,6 +14204,7 @@ function applySceneryPhysicsBridgeFrameToObjects(): void {
       : null;
     applySceneryPhysicsBridgeTransformToObject(bindingObject, state.position, state.quaternion, orientationAdjustment);
   });
+  physicsBridgeDirtyVisualNodeIds.clear();
 }
 
 function ensurePhysicsBridgeParentWorldMatrix(parent: THREE.Object3D | null): void {
@@ -14055,7 +14344,10 @@ function stepSceneryPhysicsBridge(delta: number): void {
       physicsBridgeAccumulatedDeltaSeconds + delta,
     );
   }
-  if (physicsBridgeStepPromise || physicsBridgeAccumulatedDeltaSeconds < PHYSICS_BRIDGE_FIXED_STEP_DELTA_SECONDS) {
+  if (physicsBridgeStepPromise) {
+    return;
+  }
+  if (physicsBridgeAccumulatedDeltaSeconds < PHYSICS_BRIDGE_FIXED_STEP_DELTA_SECONDS) {
     return;
   }
   // Bridge worker requests are processed strictly in-order, but if a local body
@@ -14076,8 +14368,9 @@ function stepSceneryPhysicsBridge(delta: number): void {
     return;
   }
   const stepNowMs = Date.now();
+  const bridgeIdle = isPhysicsBridgeIdle(stepNowMs);
   if (
-    isPhysicsBridgeIdle(stepNowMs)
+    bridgeIdle
     && stepNowMs - physicsBridgeLastStepIssuedAtMs < PHYSICS_BRIDGE_IDLE_STEP_INTERVAL_MS
   ) {
     return;
@@ -14089,13 +14382,40 @@ function stepSceneryPhysicsBridge(delta: number): void {
     PHYSICS_BRIDGE_FIXED_STEP_DELTA_SECONDS,
     PHYSICS_BRIDGE_MAX_STEP_DELTA_SECONDS,
   );
+  const performanceStepRequestedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
   physicsBridgeStepPromise = bridge.step(stepDeltaSeconds * 1000)
     .then((frame) => {
       if (bridge !== physicsBridge) {
         return;
       }
+      const performanceStepRepliedAt = scenePerformanceProbe.enabled
+        ? scenePerformanceProbe.now()
+        : 0;
+      if (scenePerformanceProbe.enabled) {
+        scenePerformanceProbe.recordEvent(
+          'physicsBridge.stepRoundTrip',
+          performanceStepRepliedAt - performanceStepRequestedAt,
+          {
+            bodyCount: frame.bodyCount,
+            contactCount: frame.contacts?.length ?? 0,
+          },
+        );
+        scenePerformanceProbe.increment('physicsBridge.steps');
+      }
       consumeSceneryPhysicsBridgeStepFrame(frame);
       updateBehaviorCollisions();
+      if (scenePerformanceProbe.enabled) {
+        scenePerformanceProbe.recordEvent(
+          'physicsBridge.consumeAndCollisions',
+          scenePerformanceProbe.now() - performanceStepRepliedAt,
+          {
+            bodyCount: frame.bodyCount,
+            contactCount: frame.contacts?.length ?? 0,
+          },
+        );
+      }
     })
     .catch((error) => {
       console.warn('[SceneViewer] Failed to step physics bridge', error);
@@ -15716,6 +16036,9 @@ function syncInstancedTransformTarget(target: THREE.Object3D): void {
  * @returns 是否成功处理了传入的 nodeId（通常等价于 includeNodeIds 里包含 nodeId 且替换生效）。
  */
 async function applyDeferredInstancingForNode(nodeId: string): Promise<boolean> {
+  const performanceStartedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
   // 只有被标记为“需要延迟 instancing”的节点才会进入处理流程。
   if (!deferredInstancingNodeIds.has(nodeId)) {
     return false;
@@ -15846,6 +16169,21 @@ async function applyDeferredInstancingForNode(nodeId: string): Promise<boolean> 
   // repeat once per node inside the same few frames.
   scheduleSceneRuntimeRefresh();
 
+  if (scenePerformanceProbe.enabled) {
+    scenePerformanceProbe.recordEvent(
+      'lazyAsset.deferredInstancingBuild',
+      scenePerformanceProbe.now() - performanceStartedAt,
+      {
+        nodeId,
+        requestedNodes: includeNodeIds.size,
+        instancedNodes: instancedObjectsByNodeId.size,
+      },
+    );
+    scenePerformanceProbe.increment(
+      'lazyAssets.deferredInstanced',
+      Math.max(1, instancedObjectsByNodeId.size),
+    );
+  }
   return instancedObjectsByNodeId.has(nodeId);
 }
 
@@ -15982,6 +16320,262 @@ function initializeLazyPlaceholders(document: SceneJsonExportDocument | null | u
   });
 }
 
+type DeferredInstancingWarmupCandidate = {
+  nodeId: string;
+  assetId: string;
+  sampleNode: SceneNode;
+};
+
+function collectDeferredInstancingWarmupCandidates(): DeferredInstancingWarmupCandidate[] {
+  const candidatesByAssetId = new Map<string, DeferredInstancingWarmupCandidate>();
+  deferredInstancingNodeIds.forEach((nodeId) => {
+    const node = resolveNodeById(nodeId);
+    const lazyState = lazyPlaceholderStates.get(nodeId) ?? null;
+    const assetId = (lazyState?.assetId ?? node?.sourceAssetId ?? '').trim();
+    if (!node || !assetId || lazyState?.loaded) {
+      return;
+    }
+    if (!candidatesByAssetId.has(assetId)) {
+      candidatesByAssetId.set(assetId, { nodeId, assetId, sampleNode: node });
+    }
+  });
+  return Array.from(candidatesByAssetId.values());
+}
+
+type LodPrewarmModelTarget = {
+  assetId: string;
+  sampleNode: SceneNode;
+};
+
+function collectLodPrewarmTargets(): {
+  models: LodPrewarmModelTarget[];
+  billboards: string[];
+} {
+  const modelsByAssetId = new Map<string, LodPrewarmModelTarget>();
+  const billboardAssetIds = new Set<string>();
+  nodeObjectMap.forEach((_object, nodeId) => {
+    const node = resolveNodeById(nodeId);
+    const component = node?.components?.[LOD_COMPONENT_TYPE] as
+      | SceneNodeComponentState<LodComponentProps>
+      | undefined;
+    if (!node || !component?.enabled) {
+      return;
+    }
+    const levels = clampLodComponentProps(component.props).levels;
+    levels.forEach((level) => {
+      const assetId = getLodLevelAssetId(level);
+      if (!assetId) {
+        return;
+      }
+      if (getLodLevelKind(level) === 'billboard') {
+        billboardAssetIds.add(assetId);
+        return;
+      }
+      if (!modelsByAssetId.has(assetId)) {
+        modelsByAssetId.set(assetId, { assetId, sampleNode: node });
+      }
+    });
+  });
+  return {
+    models: Array.from(modelsByAssetId.values()),
+    billboards: Array.from(billboardAssetIds),
+  };
+}
+
+async function warmDeferredInstancedAssetsBeforeRenderLoop(
+  resourceCache: ResourceCache | null,
+  token: number,
+): Promise<void> {
+  const context = renderContext;
+  if (!resourceCache || !context) {
+    return;
+  }
+  const candidates = collectDeferredInstancingWarmupCandidates();
+  if (!candidates.length) {
+    return;
+  }
+  const total = candidates.length;
+  setSceneInitState({
+    stage: 'finalizing',
+    label: '正在预热延迟实例资源',
+    detail: `正在准备 0 / ${total} 个模型组`,
+    stagePercent: 70,
+    currentIndex: 0,
+    currentTotal: total,
+    currentLabel: '',
+    active: true,
+  });
+  for (let index = 0; index < total; index += 1) {
+    const candidate = candidates[index];
+    if (!candidate || token !== initializeToken) {
+      return;
+    }
+    setSceneInitState({
+      stage: 'finalizing',
+      label: '正在预热延迟实例资源',
+      detail: `正在准备 ${index + 1} / ${total} 个模型组`,
+      stagePercent: 70 + ((index / total) * 25),
+      currentIndex: index,
+      currentTotal: total,
+      currentLabel: candidate.assetId,
+      active: true,
+    });
+    const performanceStartedAt = scenePerformanceProbe.enabled
+      ? scenePerformanceProbe.now()
+      : 0;
+    try {
+      const applied = await applyDeferredInstancingForNode(candidate.nodeId);
+      const group = applied ? getCachedModelObject(candidate.assetId) : null;
+      if (group) {
+        const warmup = await warmModelGpuResources({
+          renderer: context.renderer,
+          camera: context.camera,
+          object: group.object,
+          meshes: group.meshes,
+          renderScene: context.scene,
+        });
+        if (scenePerformanceProbe.enabled) {
+          scenePerformanceProbe.recordEvent(
+            'lazyAsset.prewarm',
+            scenePerformanceProbe.now() - performanceStartedAt,
+            {
+              assetId: candidate.assetId,
+              meshes: group.meshes.length,
+              applied,
+              ...warmup,
+            },
+          );
+        }
+      }
+    } catch (error) {
+      console.warn('[SceneViewer] Failed to prewarm deferred instancing asset', candidate.assetId, error);
+    }
+    await yieldToMainThread();
+  }
+  setSceneInitState({
+    stage: 'finalizing',
+    label: '延迟实例资源已预热',
+    detail: `已准备 ${total} 个模型组`,
+    stagePercent: 95,
+    currentIndex: total,
+    currentTotal: total,
+    currentLabel: '',
+    active: true,
+  });
+}
+
+async function warmLodAssetsBeforeRenderLoop(
+  resourceCache: ResourceCache | null,
+  token: number,
+): Promise<void> {
+  const context = renderContext;
+  if (!resourceCache || !context) {
+    return;
+  }
+  const targets = collectLodPrewarmTargets();
+  const total = targets.models.length + targets.billboards.length;
+  traceSceneRuntime('scene.lod.prewarm.start', {
+    modelCount: targets.models.length,
+    billboardCount: targets.billboards.length,
+    modelAssetIds: targets.models.map((target) => target.assetId),
+    billboardAssetIds: targets.billboards,
+  });
+  if (!total) {
+    return;
+  }
+  setSceneInitState({
+    stage: 'finalizing',
+    label: '正在预热 LOD 资源',
+    detail: `正在准备 0 / ${total} 个 LOD 资源`,
+    stagePercent: 82,
+    currentIndex: 0,
+    currentTotal: total,
+    currentLabel: '',
+    active: true,
+  });
+  let currentIndex = 0;
+  for (const target of targets.models) {
+    if (token !== initializeToken) {
+      return;
+    }
+    setSceneInitState({
+      stage: 'finalizing',
+      label: '正在预热 LOD 资源',
+      detail: `正在准备 ${currentIndex + 1} / ${total} 个 LOD 资源`,
+      stagePercent: 82 + ((currentIndex / total) * 12),
+      currentIndex,
+      currentTotal: total,
+      currentLabel: target.assetId,
+      active: true,
+    });
+    try {
+      const group = await ensureModelInstanceGroup(
+        target.assetId,
+        target.sampleNode,
+        resourceCache,
+      );
+      if (group) {
+        await warmModelGpuResources({
+          renderer: context.renderer,
+          camera: context.camera,
+          object: group.object,
+          meshes: group.meshes,
+          renderScene: context.scene,
+        });
+      }
+    } catch (error) {
+      console.warn('[SceneViewer] Failed to prewarm LOD model asset', target.assetId, error);
+    }
+    currentIndex += 1;
+    await yieldToMainThread();
+  }
+  for (const assetId of targets.billboards) {
+    if (token !== initializeToken) {
+      return;
+    }
+    setSceneInitState({
+      stage: 'finalizing',
+      label: '正在预热 LOD 资源',
+      detail: `正在准备 ${currentIndex + 1} / ${total} 个 LOD 资源`,
+      stagePercent: 82 + ((currentIndex / total) * 12),
+      currentIndex,
+      currentTotal: total,
+      currentLabel: assetId,
+      active: true,
+    });
+    try {
+      const group = await ensureBillboardInstanceGroup(assetId, resourceCache);
+      if (group) {
+        await warmModelGpuResources({
+          renderer: context.renderer,
+          camera: context.camera,
+          object: group.mesh,
+          meshes: [group.mesh],
+          renderScene: context.scene,
+        });
+      }
+    } catch (error) {
+      console.warn('[SceneViewer] Failed to prewarm LOD billboard asset', assetId, error);
+    }
+    currentIndex += 1;
+    await yieldToMainThread();
+  }
+  setSceneInitState({
+    stage: 'finalizing',
+    label: 'LOD 资源已预热',
+    detail: `已准备 ${total} 个 LOD 资源`,
+    stagePercent: 95,
+    currentIndex: total,
+    currentTotal: total,
+    currentLabel: '',
+    active: true,
+  });
+  traceSceneRuntime('scene.lod.prewarm.complete', {
+    modelCount: targets.models.length,
+    billboardCount: targets.billboards.length,
+  });
+}
+
 function updateLazyPlaceholders(_delta: number): void {
   const camera = renderContext?.camera;
   if (!lazyLoadMeshesEnabled || !camera || lazyPlaceholderStates.size === 0) {
@@ -16106,9 +16700,28 @@ function resolveWorldBoundingSphereForPlaceholder(state: LazyPlaceholderState, o
 }
 
 async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promise<void> {
+  const performanceStartedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
+  const recordLazyAssetPerformance = (result: string): void => {
+    if (!scenePerformanceProbe.enabled) {
+      return;
+    }
+    scenePerformanceProbe.recordEvent(
+      'lazyAsset.loadAndReveal',
+      scenePerformanceProbe.now() - performanceStartedAt,
+      {
+        nodeId: state.nodeId,
+        assetId: state.assetId,
+        result,
+      },
+    );
+    scenePerformanceProbe.increment('lazyAssets.loadAttempts');
+  };
   const resourceCache = viewerResourceCache;
   const context = renderContext;
   if (!resourceCache || !context) {
+    recordLazyAssetPerformance('context-missing');
     return;
   }
   const nodeId = state.nodeId;
@@ -16130,6 +16743,7 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
   const node = resolveNodeById(nodeId);
   if (!node) {
     cleanupState();
+    recordLazyAssetPerformance('node-missing');
     return;
   }
   if (deferredInstancingNodeIds.has(nodeId)) {
@@ -16146,6 +16760,7 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
     if (instanced) {
       state.loaded = true;
       lazyPlaceholderStates.delete(nodeId);
+      recordLazyAssetPerformance('instanced');
       traceSceneRuntime('scene.lazy.load.instanced', {
         nodeId,
         assetId: state.assetId,
@@ -16159,6 +16774,7 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
     const detailed = await loadNodeObject(resourceCache, state.assetId, node.importMetadata ?? null);
     if (!detailed) {
       cleanupState();
+      recordLazyAssetPerformance('load-empty');
       return;
     }
     detailed.position.set(0, 0, 0);
@@ -16201,6 +16817,7 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
     removeRigidbodyInstance(nodeId);
     registerSceneSubtree(detailed);
     markLoadedAndCleanup();
+    recordLazyAssetPerformance('detailed');
     traceSceneRuntime('scene.lazy.load.complete', {
       nodeId,
       assetId: state.assetId,
@@ -16217,6 +16834,7 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
     });
     console.warn('[SceneViewer] 延迟资源加载失败', error);
     cleanupState();
+    recordLazyAssetPerformance('failed');
   }
 }
 
@@ -19878,6 +20496,24 @@ function updateBehaviorCollisions(): void {
   }
 
   const subjectKey = `${subject.nodeId}:${subject.bodyId ?? 'bounds'}`;
+  // Bounds-mode candidates share one subject object and box, but the previous
+  // implementation rebuilt both once per candidate on every physics step.
+  let subjectBoundsPrepared = false;
+  let subjectBoundsFinite = false;
+  const prepareSubjectBounds = (): void => {
+    if (subjectBoundsPrepared) {
+      return;
+    }
+    subjectBoundsPrepared = true;
+    subject.object.updateWorldMatrix(true, true);
+    behaviorCollisionSubjectBoxScratch.setFromObject(subject.object);
+    subjectBoundsFinite = Number.isFinite(behaviorCollisionSubjectBoxScratch.min.x)
+      && Number.isFinite(behaviorCollisionSubjectBoxScratch.min.y)
+      && Number.isFinite(behaviorCollisionSubjectBoxScratch.min.z)
+      && Number.isFinite(behaviorCollisionSubjectBoxScratch.max.x)
+      && Number.isFinite(behaviorCollisionSubjectBoxScratch.max.y)
+      && Number.isFinite(behaviorCollisionSubjectBoxScratch.max.z);
+  };
   behaviorCollisionCandidates.forEach((nodeId) => {
     const node = previewNodeMap.get(nodeId) ?? null;
     const targetObject = nodeObjectMap.get(nodeId) ?? null;
@@ -19900,24 +20536,15 @@ function updateBehaviorCollisions(): void {
     } else {
       detectionMode = 'bounds';
       targetObject.updateWorldMatrix(true, true);
-      subject.object.updateWorldMatrix(true, true);
       behaviorCollisionTargetBoxScratch.setFromObject(targetObject);
-      behaviorCollisionSubjectBoxScratch.setFromObject(subject.object);
-      const hasFiniteBounds = [
-        behaviorCollisionTargetBoxScratch.min.x,
-        behaviorCollisionTargetBoxScratch.min.y,
-        behaviorCollisionTargetBoxScratch.min.z,
-        behaviorCollisionTargetBoxScratch.max.x,
-        behaviorCollisionTargetBoxScratch.max.y,
-        behaviorCollisionTargetBoxScratch.max.z,
-        behaviorCollisionSubjectBoxScratch.min.x,
-        behaviorCollisionSubjectBoxScratch.min.y,
-        behaviorCollisionSubjectBoxScratch.min.z,
-        behaviorCollisionSubjectBoxScratch.max.x,
-        behaviorCollisionSubjectBoxScratch.max.y,
-        behaviorCollisionSubjectBoxScratch.max.z,
-      ].every((value) => Number.isFinite(value));
-      if (hasFiniteBounds) {
+      prepareSubjectBounds();
+      const hasFiniteTargetBounds = Number.isFinite(behaviorCollisionTargetBoxScratch.min.x)
+        && Number.isFinite(behaviorCollisionTargetBoxScratch.min.y)
+        && Number.isFinite(behaviorCollisionTargetBoxScratch.min.z)
+        && Number.isFinite(behaviorCollisionTargetBoxScratch.max.x)
+        && Number.isFinite(behaviorCollisionTargetBoxScratch.max.y)
+        && Number.isFinite(behaviorCollisionTargetBoxScratch.max.z);
+      if (subjectBoundsFinite && hasFiniteTargetBounds) {
         inside = behaviorCollisionTargetBoxScratch.intersectsBox(behaviorCollisionSubjectBoxScratch);
         if (inside) {
           behaviorCollisionTargetBoxScratch.getCenter(behaviorCollisionPointScratch);
@@ -28674,6 +29301,19 @@ function startRenderLoop(
   renderScope.run(() => {
     watchEffect((onCleanup) => {
       const { cancel } = result.useFrame((delta: number) => {
+        const performanceFrameStartedAt = scenePerformanceProbe.enabled
+          ? scenePerformanceProbe.now()
+          : 0;
+        let performanceStageStartedAt = performanceFrameStartedAt;
+        const markPerformanceStage = (stage: string): void => {
+          if (!scenePerformanceProbe.enabled) {
+            return;
+          }
+          const stageEndedAt = scenePerformanceProbe.now();
+          scenePerformanceProbe.recordStage(stage, stageEndedAt - performanceStageStartedAt);
+          performanceStageStartedAt = stageEndedAt;
+        };
+
         syncGameplayInputBlockState();
         const deltaSecondsRaw = normalizeFrameDelta(delta);
         accumulatedDelta += deltaSecondsRaw;
@@ -28710,6 +29350,7 @@ function startRenderLoop(
           }
         }
         syncWatchTransitionBusyState();
+        markPerformanceStage('inputAndCameraControls');
 
         if (deltaSeconds > 0) {
           const watchCameraLocked = isWatchCameraLocked();
@@ -28757,6 +29398,7 @@ function startRenderLoop(
             }
             applyBehaviorSoundVolume(instance);
           });
+          markPerformanceStage('runtimeAnimations');
 
           autoTourRuntime.update(deltaSeconds);
           completePendingAutoTourManualDriveTransition();
@@ -28769,6 +29411,7 @@ function startRenderLoop(
             }
           }
           stepPhysicsWorld(deltaSeconds);
+          markPerformanceStage('vehicleAndLocalPhysics');
           syncSceneryPhysicsBridgeVehicleInput();
           // Integrate the current joystick turn before sending the character
           // input, otherwise physics receives the previous frame's yaw.
@@ -28776,7 +29419,9 @@ function startRenderLoop(
           syncSceneryPhysicsBridgeCharacterInput();
           syncSceneryPhysicsBridgeBodyTransforms();
           stepSceneryPhysicsBridge(deltaSeconds);
+          markPerformanceStage('physicsBridgeScheduling');
           updateCharacterPhysicsBridgeVisuals(deltaSeconds);
+          markPerformanceStage('characterVisualInterpolation');
           // Also run while a non-zero speed is still displayed, so removing the last
           // vehicle still drives the readout back to 0.
           if (
@@ -28795,6 +29440,7 @@ function startRenderLoop(
           updateRemoteSharedEntityTransforms(deltaSeconds);
           retryPendingVehicleDriveIfNeeded();
           activatePendingDefaultSteerDriveIfNeeded();
+          markPerformanceStage('vehicleTelemetryAndMultiplayer');
         }
 
         // NOTE: keep this call unconditional — it also discovers script-triggered
@@ -28818,6 +29464,7 @@ function startRenderLoop(
         if (!isWatchCameraLocked()) {
           applyVehicleDriveCameraHandoff(deltaSeconds);
         }
+        markPerformanceStage('followAndDriveCamera');
         updateBillboardInstanceCameraWorldPosition(camera.position);
 
         updateBehaviorProximity();
@@ -28833,10 +29480,12 @@ function startRenderLoop(
           syncSceneSignboardsWithReference(overlayReference);
           updatePurposeControlsPlacement(camera);
         }
+        markPerformanceStage('behaviorAndOverlayPlacement');
         applyFogSettings(activeEnvironmentSettings, camera);
         ensureSlowroadsEnvironmentRuntime();
         slowroadsEnvironment?.update(deltaSeconds);
         syncSceneryCameraFarForFog(camera);
+        markPerformanceStage('environment');
 
         // Keep chunked ground meshes in sync with camera position.
         const cachedGround = dynamicGroundCache;
@@ -28902,29 +29551,89 @@ function startRenderLoop(
           cancel();
           return;
         }
+        markPerformanceStage('groundStreamingAndCollision');
 
         if (instancingNow - lazyPlaceholderLastScanAtMs >= LAZY_PLACEHOLDER_SCAN_INTERVAL_MS) {
           lazyPlaceholderLastScanAtMs = instancingNow;
           updateLazyPlaceholders(deltaSeconds);
         }
+        markPerformanceStage('lazyPlaceholders');
         if (!vehicleDriveIntroState.active && vehicleDriveIntroPendingState.active) {
           tryStartPendingVehicleDriveIntro();
         }
         if (shouldRunTerrainScatterUpdate(cameraFrameSnapshot)) {
           terrainScatterRuntime.update(camera, resolveGroundMeshObject);
         }
+        markPerformanceStage('terrainScatter');
         if (shouldRunInstancedCulling(camera, instancingNow)) {
           updateInstancedCullingAndLod();
         }
+        markPerformanceStage('instancedCullingAndLod');
         scheduleLodPrefetch();
         // Throttled update of instanced mesh bounding spheres when instance matrices changed.
         tickInstancedBounds(deltaSeconds);
         updateAttachedTerrainTextureStreams(scene, camera);
         tickSignboardBillboardMotion(instancingNow / 1000);
+        markPerformanceStage('assetStreamingAndBillboards');
         renderer.render(scene, camera);
+        markPerformanceStage('render');
         // Pull renderer.info after rendering so calls/triangles reflect the current frame.
         if (debugEnabled.value && debugMode.value === 'full') {
           syncRendererDebug(renderer, scene, canvasResult?.canvas ?? null);
+        }
+        markPerformanceStage('debugOverlay');
+        if (scenePerformanceProbe.enabled) {
+          const renderInfo = renderer.info;
+          scenePerformanceProbe.setContext({
+            moving: Boolean(
+              vehicleDriveActive.value
+              || characterPadInput.active
+              || characterAuthorityInput.moveX !== 0
+              || characterAuthorityInput.moveZ !== 0
+              || characterAuthorityInput.turn !== 0
+              || characterAuthorityInput.jump
+              || characterAuthorityInput.crouch
+              || characterAuthorityInput.interact
+            ),
+            controlledCharacterNodeId: characterInputYawNodeId,
+            vehicleDriveNodeId: vehicleDriveActive.value ? vehicleDriveNodeId.value : null,
+            physicsEnvironmentEnabled: physicsEnvironmentEnabled.value,
+            physicsBridgeSceneLoaded,
+            physicsBridgeIdle: isPhysicsBridgeIdle(scenePerformanceProbe.now()),
+          });
+          scenePerformanceProbe.finishFrame(performanceFrameStartedAt, {
+            deltaMs: Math.round(deltaSeconds * 1000 * 100) / 100,
+            input: {
+              moveX: characterAuthorityInput.moveX,
+              moveZ: characterAuthorityInput.moveZ,
+              turn: characterAuthorityInput.turn,
+              jump: characterAuthorityInput.jump,
+              crouch: characterAuthorityInput.crouch,
+              interact: characterAuthorityInput.interact,
+            },
+            counts: {
+              sceneNodes: nodeObjectMap.size,
+              physicsBodies: physicsBridgeBodyIdByNodeId.size,
+              physicsFrameBodies: physicsBridgeFrameBodiesByNodeId.size,
+              characterVisualTargets: characterPhysicsBridgeVisualStateByNodeId.size,
+              animationControllers: nodeAnimationRuntime.size,
+              characterAnimations: characterControllerAnimationRuntime.size,
+            },
+            physics: {
+              stepPending: Boolean(physicsBridgeStepPromise),
+              accumulatedDeltaMs: Math.round(physicsBridgeAccumulatedDeltaSeconds * 1000 * 100) / 100,
+              dirtyVisualNodes: physicsBridgeDirtyVisualNodeIds.size,
+            },
+            renderer: {
+              calls: renderInfo.render.calls,
+              triangles: renderInfo.render.triangles,
+              lines: renderInfo.render.lines,
+              points: renderInfo.render.points,
+              geometries: renderInfo.memory.geometries,
+              textures: renderInfo.memory.textures,
+              programs: renderInfo.programs?.length ?? 0,
+            },
+          });
         }
       });
       onCleanup(() => {
@@ -29198,6 +29907,16 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
 
   // Phase 4: mount the graph and synchronously initialize scene-dependent subsystems.
   await mountGraphAndSyncSubsystems(payload, graph.root, resourceCache, canvas, camera, token);
+  if (!isWeChatMiniProgram) {
+    await warmDeferredInstancedAssetsBeforeRenderLoop(resourceCache, token);
+    if (token !== initializeToken || sceneGraphRoot !== graph.root) {
+      return;
+    }
+    await warmLodAssetsBeforeRenderLoop(resourceCache, token);
+    if (token !== initializeToken || sceneGraphRoot !== graph.root) {
+      return;
+    }
+  }
   applyNominateOverridesForCurrentScene();
   await flushPendingRuntimePrefabSpawnRequests();
 
@@ -29211,6 +29930,10 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
   guideWaypointMenuContextRevision.value += 1;
   void refreshGuideWaypointMenuDestinations(true);
   updateCharacterFollowCamera(0, { immediate: true });
+  await warmCompiledGroundRenderTilesBeforeRenderLoop(token);
+  if (token !== initializeToken || sceneGraphRoot !== graph.root) {
+    return;
+  }
   markInstancedCullingDirty();
 
   // Phase 6: prewarm GPU programs/buffers for cached instanced model groups
@@ -29219,7 +29942,19 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
   // avoids a hitch on the first visible frame after a node's LOD model loads.
   try {
     await yieldToMainThread();
+    const performancePrecompileStartedAt = scenePerformanceProbe.enabled
+      ? scenePerformanceProbe.now()
+      : 0;
     precompileModelInstanceGroup(renderer, camera);
+    if (scenePerformanceProbe.enabled) {
+      scenePerformanceProbe.recordEvent(
+        'gpu.compile.initialCachedModelGroups',
+        scenePerformanceProbe.now() - performancePrecompileStartedAt,
+      );
+    }
+    if (!isWeChatMiniProgram) {
+      await warmCompleteSceneGpuBeforeRenderLoop(renderer, scene, camera);
+    }
   } catch (caughtError) {
     console.warn('[SceneViewer] Failed to precompile model instance groups', caughtError);
   }
@@ -29657,6 +30392,8 @@ function cleanupRuntime(): void {
 }
 
 onUnmounted(() => {
+  scenePerformanceLongTaskObserver?.disconnect();
+  scenePerformanceLongTaskObserver = null;
   viewerEnvironmentSwitchToken += 1;
   viewerEnvironmentSwitchPhase.value = 'idle';
   guideWaypointMenuRefreshRevision += 1;

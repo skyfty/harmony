@@ -50,6 +50,7 @@ type SyncCompiledGroundRenderTilesParams = {
   /** Max tiles whose geometry may be built per sync call. Default 4. */
   maxNewTilesPerSync?: number
   groundSplatRuntimeProfile?: GroundSplatRuntimeProfile | null
+  prepareMeshForRender?: (mesh: THREE.Mesh) => Promise<void> | void
 }
 
 const DEFAULT_MAX_NEW_TILES_PER_SYNC = 4
@@ -740,7 +741,7 @@ export function syncCompiledGroundRenderTiles(params: SyncCompiledGroundRenderTi
     }
     queuedThisSync += 1
     const pending = params.loadTileData(record)
-      .then((buffer) => {
+      .then(async (buffer) => {
         const activeRuntime = renderRuntimeMap.get(params.groundObject)
         if (!activeRuntime || activeRuntime.sourceId !== params.sourceId || activeRuntime.revision !== params.revision) {
           return
@@ -786,9 +787,15 @@ export function syncCompiledGroundRenderTiles(params: SyncCompiledGroundRenderTi
             if (!latestRuntime || latestRuntime.meshes.get(record.key) !== mesh) {
               return
             }
-            latestRuntime.loadedChunkKeysVersion += 1
+            void Promise.resolve(params.prepareMeshForRender?.(mesh)).finally(() => {
+              const refreshedRuntime = renderRuntimeMap.get(params.groundObject)
+              if (refreshedRuntime?.meshes.get(record.key) === mesh) {
+                refreshedRuntime.loadedChunkKeysVersion += 1
+              }
+            })
           })
         }
+        await params.prepareMeshForRender?.(mesh)
         activeRuntime.group.add(mesh)
         activeRuntime.meshes.set(record.key, mesh)
         activeRuntime.loadedChunkKeysVersion += 1
