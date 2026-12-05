@@ -80,6 +80,7 @@ import { buildFloorMesh as buildFloorDynamicMesh } from './sceneGraph/dynamicMes
 import { buildGuideRouteMesh as buildGuideRouteDynamicMesh } from './sceneGraph/dynamicMeshes/guideRoute';
 import { createThreeLightFromLightNode } from './lightsRuntime';
 import { applyMirroredScaleToObject } from './mirror';
+import { applyImportedMeshRenderPolicy } from './importedMeshRenderPolicy';
 import {
   createCompiledStaticMeshRuntimeMesh,
   extractCompiledStaticMeshMetadataFromUserData,
@@ -2193,14 +2194,13 @@ class SceneGraphBuilder {
   }
 
   private prepareImportedObject(object: THREE.Object3D): void {
-    // Only the shadow flags are applied here. `side` stays exactly as the file
-    // authored it (glTF `doubleSided` / FBX double-sided flag): forcing a side
-    // here made the runtime disagree with the editor and lose back faces.
+    // Material side stays exactly as the file authored it (glTF `doubleSided`
+    // / FBX double-sided flag). Large imported meshes stay out of the shadow
+    // pass because their contribution is minor compared with the cost.
     object.traverse((child: THREE.Object3D) => {
       const mesh = child as unknown as THREE.Mesh;
       if (mesh && (mesh as any).isMesh) {
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
+        applyImportedMeshRenderPolicy(mesh);
       }
     });
   }

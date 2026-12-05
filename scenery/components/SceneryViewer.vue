@@ -963,6 +963,13 @@ import {
   formatHarmonyPerfLog,
   resolveBrowserHarmonyPerfDebugEnabled,
 } from '../common/utils/scenePerformanceProbe';
+import {
+  applyImportedMeshRenderPolicy,
+} from '@harmony/schema/importedMeshRenderPolicy';
+import {
+  createViewerAdaptivePerformanceController,
+  type ViewerAdaptivePerformanceMode,
+} from '../common/utils/viewerAdaptivePerformance';
 import { warmModelGpuResources } from '../common/utils/modelGpuWarmup';
 import { createAssetDownloadWorkerFactory } from '../common/utils/assetDownloadWorkerHost';
 import {
@@ -1661,6 +1668,8 @@ function traceSceneRuntime(step: string, details: Record<string, unknown> = {}):
 const scenePerformanceProbe = createScenePerformanceProbe({
   enabled: resolveBrowserHarmonyPerfDebugEnabled(),
 });
+const viewerAdaptivePerformance = createViewerAdaptivePerformanceController();
+let viewerAdaptivePerformanceMode: ViewerAdaptivePerformanceMode = viewerAdaptivePerformance.mode;
 if (scenePerformanceProbe.enabled) {
   console.log(formatHarmonyPerfLog({
     schema: 'harmony.viewer.performance.v1',
@@ -1709,6 +1718,13 @@ function traceVector(value: THREE.Vector3 | null | undefined): Record<string, nu
     y: Number(value.y.toFixed(4)),
     z: Number(value.z.toFixed(4)),
   };
+}
+
+function isPerformancePageVisible(): boolean {
+  if (typeof document === 'undefined') {
+    return true;
+  }
+  return document.visibilityState !== 'hidden';
 }
 
 function describeRuntimeObjectForTrace(object: THREE.Object3D | null | undefined): Record<string, unknown> | null {
@@ -2811,8 +2827,12 @@ function applyViewerRenderBudget(): void {
     profile: activeDeviceAdaptationProfile,
     memoryState: runtimeMemoryGuard.state.state,
   });
-  context.renderer.setPixelRatio(budget.pixelRatio);
-  context.renderer.shadowMap.enabled = budget.shadowsEnabled;
+  const pixelRatio = viewerAdaptivePerformanceMode === 'reduced-resolution'
+    ? Math.min(budget.pixelRatio, viewerAdaptivePerformance.reducedPixelRatioCap)
+    : budget.pixelRatio;
+  context.renderer.setPixelRatio(pixelRatio);
+  context.renderer.shadowMap.enabled = budget.shadowsEnabled
+    && viewerAdaptivePerformanceMode === 'full';
 }
 
 function supportsFloatTextureLinearFiltering(): boolean {
@@ -16843,20 +16863,9 @@ function prepareImportedObjectForPreview(object: THREE.Object3D): void {
     if (!(child instanceof THREE.Mesh)) {
       return;
     }
-    const mesh = child as THREE.Mesh & { material?: THREE.Material | THREE.Material[] };
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    materials.forEach((material) => {
-      if (!material) {
-        return;
-      }
-      const typed = material as THREE.Material & { side?: number };
-      if (typeof typed.side !== 'undefined') {
-        typed.side = THREE.DoubleSide;
-      }
-      typed.needsUpdate = true;
-    });
+    applyImportedMeshRenderPolicy(
+      child as THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>,
+    );
   });
 }
 
@@ -29582,19 +29591,33 @@ function startRenderLoop(
           syncRendererDebug(renderer, scene, canvasResult?.canvas ?? null);
         }
         markPerformanceStage('debugOverlay');
+        const performanceMoving = Boolean(
+          vehicleDriveActive.value
+          || characterPadInput.active
+          || characterAuthorityInput.moveX !== 0
+          || characterAuthorityInput.moveZ !== 0
+          || characterAuthorityInput.turn !== 0
+          || characterAuthorityInput.jump
+          || characterAuthorityInput.crouch
+          || characterAuthorityInput.interact
+        );
+        const adaptivePerformanceNow = typeof performance !== 'undefined'
+          && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now();
+        const adaptivePerformanceChange = viewerAdaptivePerformance.observeFrame({
+          nowMs: adaptivePerformanceNow,
+          moving: performanceMoving,
+          visible: isPerformancePageVisible(),
+        });
+        if (adaptivePerformanceChange) {
+          viewerAdaptivePerformanceMode = adaptivePerformanceChange.to;
+          applyViewerRenderBudget();
+        }
         if (scenePerformanceProbe.enabled) {
           const renderInfo = renderer.info;
           scenePerformanceProbe.setContext({
-            moving: Boolean(
-              vehicleDriveActive.value
-              || characterPadInput.active
-              || characterAuthorityInput.moveX !== 0
-              || characterAuthorityInput.moveZ !== 0
-              || characterAuthorityInput.turn !== 0
-              || characterAuthorityInput.jump
-              || characterAuthorityInput.crouch
-              || characterAuthorityInput.interact
-            ),
+            moving: performanceMoving,
             controlledCharacterNodeId: characterInputYawNodeId,
             vehicleDriveNodeId: vehicleDriveActive.value ? vehicleDriveNodeId.value : null,
             physicsEnvironmentEnabled: physicsEnvironmentEnabled.value,
@@ -29648,9 +29671,12 @@ function cleanupForUnrelatedSceneSwitch(): void {
   viewerEnvironmentSwitchPhase.value = 'idle';
   viewerEnvironmentSwitchProgress.value = 0;
   viewerEnvironmentMenu.value = null;
+  viewerAdaptivePerformance.reset();
+  viewerAdaptivePerformanceMode = viewerAdaptivePerformance.mode;
   if (!renderContext) {
     return;
   }
+  applyViewerRenderBudget();
   const preservePrewarmedSkinAssets = skinAssetsPrewarmedForInitializationToken === initializeToken;
 
   clearVehicleDriveIntroState();

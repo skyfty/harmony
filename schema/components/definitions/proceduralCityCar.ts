@@ -33,6 +33,7 @@ import { LoftGeometry } from 'three/examples/jsm/geometries/LoftGeometry.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 import { applyCitySurfaceShader, toGlslColor, toGlslFloat } from './proceduralCityGlsl'
+import { applyImportedMeshRenderPolicy } from '../../importedMeshRenderPolicy'
 import { part } from './proceduralCityPartGeometry'
 
 /** The material-zone codes baked per vertex into a merged car model. */
@@ -525,12 +526,11 @@ export function buildProceduralCityCarGroup( cars: ProceduralCityCarPlacement[] 
 
 		const mesh = new InstancedMesh( geometry, material, instances.length )
 		mesh.name = `Car_${type}`
-		mesh.castShadow = true
-		mesh.receiveShadow = true
 
 		for ( let i = 0; i < instances.length; i ++ ) mesh.setMatrixAt( i, instances[ i ]!.matrix )
 		mesh.instanceMatrix.needsUpdate = true
 		mesh.computeBoundingSphere()
+		applyImportedMeshRenderPolicy( mesh )
 
 		group.add( mesh )
 

@@ -18,6 +18,8 @@
     "type-check": "node ./node_modules/vue-tsc/bin/vue-tsc.js -p tsconfig.app.json --noEmit",
     "test:render-budget": "node --experimental-strip-types --test tests/renderBudget.test.mts",
     "test:performance-probe": "node --experimental-strip-types --test tests/scenePerformanceProbe.test.mts",
+    "test:imported-mesh-policy": "node --experimental-strip-types --test tests/importedMeshRenderPolicy.test.mts",
+    "test:adaptive-performance": "node --experimental-strip-types --test tests/viewerAdaptivePerformance.test.mts",
     "test:model-gpu-warmup": "node --experimental-strip-types --test tests/modelGpuWarmup.test.mts",
     "test:monotonic-clock": "node --experimental-strip-types --test tests/monotonicClock.test.mts",
     "test:waypoint-carousel": "node --experimental-strip-types --test tests/waypointCarouselScroll.test.mts",
