@@ -897,6 +897,7 @@ export type BehaviorScriptType =
   | 'punch'
   | 'coupon'
   | 'blockInput'
+  | 'lockCharacterAndMove'
 
 export interface DelayBehaviorParams {
   /** Duration to wait before continuing, measured in seconds. */
@@ -1248,6 +1249,18 @@ export interface InputBlockBehaviorParams {
   durationSeconds: number
 }
 
+export interface LockCharacterAndMoveBehaviorParams {
+  /** Duration in seconds during which character controls remain locked. */
+  durationSeconds: number
+  /** Scene node that supplies the destination pose for the character. */
+  targetNodeId: string | null
+  /**
+   * Animation node whose held behavior pose should be released before moving.
+   * Null leaves any active pose ownership untouched.
+   */
+  releaseAnimationTargetNodeId: string | null
+}
+
 export interface LoadSceneBehaviorParams {
   /** Target scene id that should be opened by the runtime. */
   scene: string
@@ -1426,6 +1439,10 @@ export type SceneBehaviorScriptBinding =
   | {
       type: 'blockInput'
       params: InputBlockBehaviorParams
+    }
+  | {
+      type: 'lockCharacterAndMove'
+      params: LockCharacterAndMoveBehaviorParams
     }
 
 export interface SceneBehavior {

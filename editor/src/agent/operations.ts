@@ -1983,6 +1983,49 @@ async function executeDomainOperation(
             }
             step.script = ensureBehaviorParams(script)
           }
+          if (script.type === 'lockCharacterAndMove') {
+            const params = script.params
+            if (
+              !isRecord(params)
+              || typeof params.durationSeconds !== 'number'
+              || !Number.isFinite(params.durationSeconds)
+              || params.durationSeconds < 0
+            ) {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                'Lock character and move durationSeconds must be a non-negative finite number',
+              )
+            }
+            if (typeof params.targetNodeId !== 'string' || !params.targetNodeId.trim()) {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                'Lock character and move targetNodeId is required',
+              )
+            }
+            if (!store.getNodeById(params.targetNodeId.trim())) {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                `Lock character and move target node ${params.targetNodeId} was not found`,
+              )
+            }
+            const releaseId = params.releaseAnimationTargetNodeId
+            if (releaseId !== undefined && releaseId !== null && typeof releaseId !== 'string') {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                'Lock character and move releaseAnimationTargetNodeId must be a node id or null',
+              )
+            }
+            if (typeof releaseId === 'string' && releaseId.trim()) {
+              const releaseNode = store.getNodeById(releaseId.trim())
+              if (!releaseNode) {
+                throw new AgentBridgeError(
+                  'VALIDATION_FAILED',
+                  `Lock character and move release animation node ${releaseId} was not found`,
+                )
+              }
+            }
+            step.script = ensureBehaviorParams(script)
+          }
         }
         const node = findNodeOrThrow(store, nodeId)
         const added = store.addNodeComponent(nodeId, 'behavior')

@@ -32,7 +32,6 @@ export type CharacterControllerAnimationRuntimeEntry = {
 	behaviorOverrideTokens: Set<string>
 	behaviorOverrideAwaitingNeutralInput: Set<string>
 	behaviorOverrideNeutralSinceMs: Map<string, number>
-	behaviorOverrideDeferredMovementLogged: Set<string>
 	lastAutoClipName: string | null
 	lastAutoLoop: boolean | null
 	lastLocomotionSlot: CharacterLocomotionSlot | null
@@ -78,16 +77,6 @@ export type CharacterControllerAnimationRuntimeHost = {
 	resolveGroundContacts: (nodeId: string) => readonly PhysicsContactEvent[] | null | undefined
 	resolveCharacterMotorState?: (nodeId: string) => CharacterControllerMotorGroundState | null | undefined
 	interruptBehaviorAnimations?: (nodeId: string, tokens: readonly string[]) => void
-	trace?: (step: string, details: Record<string, unknown>) => void
-	log?: (message: string) => void
-}
-
-export type CharacterControllerBehaviorOverrideDebugState = {
-	ownerNodeId: string
-	animationNodeId: string
-	tokens: string[]
-	awaitingNeutralInputTokens: string[]
-	neutralSinceMsByToken: Record<string, number>
 }
 
 const CHARACTER_JUMP_START_FALLBACK_MS = 180
@@ -207,36 +196,6 @@ export class CharacterControllerAnimationRuntimeManager {
 		return Array.from(tokens)
 	}
 
-	getBehaviorOverrideDebugState(nodeId: string): CharacterControllerBehaviorOverrideDebugState[] {
-		return this.resolveBehaviorOverrideNodeIds(nodeId).flatMap((ownerNodeId) => {
-			const entry = this.entries.get(ownerNodeId)
-			if (!entry) {
-				return []
-			}
-			const neutralSinceMsByToken: Record<string, number> = {}
-			entry.behaviorOverrideNeutralSinceMs.forEach((timestampMs, token) => {
-				neutralSinceMsByToken[token] = timestampMs
-			})
-			return [{
-				ownerNodeId,
-				animationNodeId: entry.animationNodeId,
-				tokens: Array.from(entry.behaviorOverrideTokens),
-				awaitingNeutralInputTokens: Array.from(entry.behaviorOverrideAwaitingNeutralInput),
-				neutralSinceMsByToken,
-			}]
-		})
-	}
-
-	getBehaviorOverrideDebugStateForToken(
-		token: string | null | undefined,
-	): CharacterControllerBehaviorOverrideDebugState[] {
-		if (!token) {
-			return []
-		}
-		return Array.from(this.overrideNodeIdsByToken.get(token) ?? [])
-			.flatMap((ownerNodeId) => this.getBehaviorOverrideDebugState(ownerNodeId))
-	}
-
 	clear(): void {
 		this.entries.clear()
 		this.overrideNodeIdsByToken.clear()
@@ -261,7 +220,6 @@ export class CharacterControllerAnimationRuntimeManager {
 				return
 			}
 			entry.behaviorOverrideTokens.add(token)
-			entry.behaviorOverrideDeferredMovementLogged.delete(token)
 			if (options.deferMovementInterruptUntilNeutral === true) {
 				entry.behaviorOverrideAwaitingNeutralInput.add(token)
 				entry.behaviorOverrideNeutralSinceMs.delete(token)
@@ -286,7 +244,6 @@ export class CharacterControllerAnimationRuntimeManager {
 			const entry = this.entries.get(ownerNodeId)
 			entry?.behaviorOverrideAwaitingNeutralInput.delete(token)
 			entry?.behaviorOverrideNeutralSinceMs.delete(token)
-			entry?.behaviorOverrideDeferredMovementLogged.delete(token)
 			if (entry?.behaviorOverrideTokens.delete(token)) {
 				this.scheduleResync(ownerNodeId)
 			}
@@ -322,8 +279,6 @@ export class CharacterControllerAnimationRuntimeManager {
 					previous?.behaviorOverrideAwaitingNeutralInput ?? new Set<string>(),
 				behaviorOverrideNeutralSinceMs:
 					previous?.behaviorOverrideNeutralSinceMs ?? new Map<string, number>(),
-				behaviorOverrideDeferredMovementLogged:
-					previous?.behaviorOverrideDeferredMovementLogged ?? new Set<string>(),
 				lastAutoClipName: previous?.lastAutoClipName ?? null,
 				lastAutoLoop: previous?.lastAutoLoop ?? null,
 				lastLocomotionSlot: previous?.lastLocomotionSlot ?? null,
@@ -374,44 +329,11 @@ export class CharacterControllerAnimationRuntimeManager {
 								&& nowMs - neutralSinceMs >= CHARACTER_BEHAVIOR_NEUTRAL_REARM_MS
 						})
 					if (interruptibleTokens.length > 0) {
-						host.trace?.('character.behaviorOverride.movement.interrupted', {
-							nodeId,
-							animationNodeId: entry.animationNodeId,
-							input,
-							movementMagnitude,
-							tokens: interruptibleTokens,
-							neutralSinceMsByToken: Object.fromEntries(entry.behaviorOverrideNeutralSinceMs),
-							nowMs,
-						})
 						interruptibleTokens.forEach((token) => {
 							entry.behaviorOverrideAwaitingNeutralInput.delete(token)
 							entry.behaviorOverrideNeutralSinceMs.delete(token)
-							entry.behaviorOverrideDeferredMovementLogged.delete(token)
 						})
 						host.interruptBehaviorAnimations?.(nodeId, interruptibleTokens)
-					} else {
-						const newlyDeferredTokens = Array.from(entry.behaviorOverrideAwaitingNeutralInput)
-							.filter((token) => !entry.behaviorOverrideDeferredMovementLogged.has(token))
-						if (newlyDeferredTokens.length > 0) {
-							newlyDeferredTokens.forEach((token) => {
-								entry.behaviorOverrideDeferredMovementLogged.add(token)
-							})
-							host.trace?.('character.behaviorOverride.movement.deferred', {
-								nodeId,
-								animationNodeId: entry.animationNodeId,
-								reason: newlyDeferredTokens.some((token) => (
-									entry.behaviorOverrideNeutralSinceMs.has(token)
-								))
-									? 'neutral-too-brief'
-									: 'movement-already-held-at-acquire',
-								input,
-								movementMagnitude,
-								tokens: newlyDeferredTokens,
-								neutralSinceMsByToken: Object.fromEntries(entry.behaviorOverrideNeutralSinceMs),
-								rearmThresholdMs: CHARACTER_BEHAVIOR_NEUTRAL_REARM_MS,
-								nowMs,
-							})
-						}
 					}
 				} else {
 					/**
@@ -420,25 +342,11 @@ export class CharacterControllerAnimationRuntimeManager {
 					 * the physical key remains down, so require neutral input to
 					 * persist before re-arming movement interruption.
 					 */
-					const newlyArmedTokens: string[] = []
 					entry.behaviorOverrideAwaitingNeutralInput.forEach((token) => {
 						if (!entry.behaviorOverrideNeutralSinceMs.has(token)) {
 							entry.behaviorOverrideNeutralSinceMs.set(token, nowMs)
-							entry.behaviorOverrideDeferredMovementLogged.delete(token)
-							newlyArmedTokens.push(token)
 						}
 					})
-					if (newlyArmedTokens.length > 0) {
-						host.trace?.('character.behaviorOverride.neutral.armed', {
-							nodeId,
-							animationNodeId: entry.animationNodeId,
-							tokens: newlyArmedTokens,
-							input,
-							movementMagnitude,
-							rearmThresholdMs: CHARACTER_BEHAVIOR_NEUTRAL_REARM_MS,
-							nowMs,
-						})
-					}
 				}
 				if (entry.behaviorOverrideTokens.size > 0) {
 					return

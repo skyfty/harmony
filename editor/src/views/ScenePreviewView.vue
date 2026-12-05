@@ -391,6 +391,7 @@ import { characterControllerComponentDefinition } from '@schema/components/defin
 import { CharacterControllerAnimationRuntimeManager } from '@schema/characterControllerAnimationRuntime'
 import { CharacterPoseLockRuntime } from '@schema/behaviors/characterPoseLockRuntime'
 import { InputBlockRuntime } from '@schema/inputBlockBehaviorRuntime'
+import { CharacterControlLockRuntime } from '@schema/lockCharacterAndMoveRuntime'
 import { resolveKeyboardCharacterGait } from '@schema/characterControlRuntime'
 import {
 	collectCachedExternalAnimationClips,
@@ -598,6 +599,7 @@ import {
 	handleBehaviorDelayEvent,
 	handleBehaviorPlayAnimationEvent,
 	handleBehaviorStopAnimationEvent,
+	buildBehaviorAnimationPlaybackToken,
 	dispatchPerformBehaviorEvent,
 } from '@schema/behaviors/eventHelpers'
 import { resolvePerformSequenceLabel } from '@schema/behaviors/sequenceOptions'
@@ -1538,6 +1540,171 @@ function resetGameplayInputBlock(): void {
 	updateCanvasCursor()
 }
 
+function refreshCharacterControlLockState(nowMs = getVehicleSpeedDisplayNowMs()): void {
+	const blocked = characterControlLockRuntime.isBlocked(nowMs)
+	if (characterControlLocked.value === blocked) {
+		return
+	}
+	characterControlLocked.value = blocked
+	if (blocked) {
+		resetCharacterControlInputs()
+	}
+}
+
+function releaseCharacterControlLock(
+	sequenceId: string,
+	options: { releaseAnimation?: boolean } = {},
+): void {
+	const active = activeCharacterControlLocks.get(sequenceId)
+	if (!active) {
+		return
+	}
+	if (active.timeoutHandle !== null) {
+		window.clearTimeout(active.timeoutHandle)
+	}
+	if (options.releaseAnimation && active.releaseAnimationTargetNodeId) {
+		stopBehaviorAnimation(buildBehaviorAnimationPlaybackToken(active.releaseAnimationTargetNodeId))
+	}
+	activeCharacterControlLocks.delete(sequenceId)
+	characterControlLockRuntime.release(sequenceId)
+	refreshCharacterControlLockState()
+}
+
+function resetCharacterControlLocks(): void {
+	activeCharacterControlLocks.forEach((active) => {
+		if (active.timeoutHandle !== null) {
+			window.clearTimeout(active.timeoutHandle)
+		}
+	})
+	activeCharacterControlLocks.clear()
+	characterControlLockRuntime.reset()
+	characterControlLocked.value = false
+}
+
+function failCharacterControlMove(
+	event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+	message: string,
+): void {
+	console.warn('[ScenePreview] Lock character and move failed', {
+		sequenceId: event.sequenceId,
+		targetNodeId: event.targetNodeId,
+		releaseAnimationTargetNodeId: event.releaseAnimationTargetNodeId,
+		message,
+	})
+	releaseCharacterControlLock(event.sequenceId, { releaseAnimation: true })
+	resolveBehaviorToken(event.token, { type: 'fail', message })
+}
+
+function completeCharacterControlMove(
+	event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+	controlledNodeId: string,
+	targetPose: ReturnType<typeof buildMoveToTargetPose>,
+): void {
+	if (!activeCharacterControlLocks.has(event.sequenceId)) {
+		return
+	}
+	const object = resolveMoveToSubjectObject(controlledNodeId)
+	if (!object) {
+		failCharacterControlMove(event, 'Controlled character object is unavailable.')
+		return
+	}
+	applyMoveToSubjectTargetPose(controlledNodeId, targetPose)
+	resetMoveToCharacterMotionTelemetry(controlledNodeId, object)
+	releaseCharacterControlLock(event.sequenceId)
+	syncMoveToControlledCharacterCamera('character', controlledNodeId)
+	resolveBehaviorToken(event.token, { type: 'continue' })
+}
+
+function finishCharacterControlMove(
+	event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+): void {
+	const active = activeCharacterControlLocks.get(event.sequenceId)
+	if (!active) {
+		return
+	}
+	const nowMs = getVehicleSpeedDisplayNowMs()
+	if (characterControlLockRuntime.isSequenceActive(event.sequenceId, nowMs)) {
+		const deadlineMs = characterControlLockRuntime.getDeadlineMs(event.sequenceId)
+		const remainingMs = deadlineMs === null ? 0 : Math.max(1, Math.ceil(deadlineMs - nowMs))
+		active.timeoutHandle = window.setTimeout(() => finishCharacterControlMove(event), remainingMs)
+		return
+	}
+
+	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+	if (!controlledNodeId) {
+		failCharacterControlMove(event, 'No controlled character is available.')
+		return
+	}
+	if (
+		event.releaseAnimationTargetNodeId
+		&& !nodeObjectMap.has(event.releaseAnimationTargetNodeId)
+	) {
+		failCharacterControlMove(event, 'Animation release target is unavailable.')
+		return
+	}
+	if (event.releaseAnimationTargetNodeId) {
+		stopBehaviorAnimation(buildBehaviorAnimationPlaybackToken(event.releaseAnimationTargetNodeId))
+	}
+	const targetObject = event.targetNodeId ? nodeObjectMap.get(event.targetNodeId) ?? null : null
+	if (!targetObject) {
+		failCharacterControlMove(event, 'Move target object is unavailable.')
+		return
+	}
+
+	const targetPose = resolveMoveToTargetPoseFromObject(targetObject)
+	void resolveMoveToCharacterTargetPoseForEvent(controlledNodeId, targetPose)
+		.then((subjectTargetPose) => {
+			completeCharacterControlMove(event, controlledNodeId, subjectTargetPose)
+		})
+		.catch((error) => {
+			console.warn('[ScenePreview] Lock character target pose resolution failed', error)
+			failCharacterControlMove(event, 'Unable to resolve the character move target.')
+		})
+}
+
+function beginCharacterControlMove(
+	event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+): void {
+	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+	if (!controlledNodeId) {
+		failCharacterControlMove(event, 'No controlled character is available.')
+		return
+	}
+	if (!event.targetNodeId || !nodeObjectMap.has(event.targetNodeId)) {
+		failCharacterControlMove(event, 'Move target object is unavailable.')
+		return
+	}
+	if (
+		event.releaseAnimationTargetNodeId
+		&& !nodeObjectMap.has(event.releaseAnimationTargetNodeId)
+	) {
+		failCharacterControlMove(event, 'Animation release target is unavailable.')
+		return
+	}
+
+	releaseCharacterControlLock(event.sequenceId, { releaseAnimation: true })
+	const nowMs = getVehicleSpeedDisplayNowMs()
+	characterControlLockRuntime.block(
+		event.sequenceId,
+		event.token,
+		event.durationSeconds,
+		nowMs,
+	)
+	refreshCharacterControlLockState(nowMs)
+	const active: ActiveCharacterControlLock = {
+		token: event.token,
+		targetNodeId: event.targetNodeId,
+		releaseAnimationTargetNodeId: event.releaseAnimationTargetNodeId,
+		timeoutHandle: null,
+	}
+	activeCharacterControlLocks.set(event.sequenceId, active)
+	const deadlineMs = characterControlLockRuntime.getDeadlineMs(event.sequenceId) ?? nowMs
+	active.timeoutHandle = window.setTimeout(
+		() => finishCharacterControlMove(event),
+		Math.max(0, Math.ceil(deadlineMs - nowMs)),
+	)
+}
+
 function clearBehaviorSoundTimers(instance: BehaviorSoundInstance): void {
 	if (instance.startTimer !== null) {
 		window.clearTimeout(instance.startTimer)
@@ -2397,6 +2564,14 @@ const nodeAnimationRuntime = new SceneAnimationRuntimeManager()
 const characterControllerAnimationRuntime = new CharacterControllerAnimationRuntimeManager()
 const characterPoseLockRuntime = new CharacterPoseLockRuntime()
 const gameplayInputBlockRuntime = new InputBlockRuntime()
+const characterControlLockRuntime = new CharacterControlLockRuntime()
+type ActiveCharacterControlLock = {
+	token: string
+	targetNodeId: string
+	releaseAnimationTargetNodeId: string | null
+	timeoutHandle: number | null
+}
+const activeCharacterControlLocks = new Map<string, ActiveCharacterControlLock>()
 type CharacterBehaviorPoseExitState = {
 	ownerNodeId: string
 	bodyId: number | null
@@ -3954,6 +4129,7 @@ function resolveClickBehaviorAncestorNodeId(nodeId: string | null): string | nul
 }
 
 const gameplayInputBlocked = ref(false)
+const characterControlLocked = ref(false)
 
 const runtimePanelUi = computed(() => {
 	const characterNodeId = resolveDefaultControlledCharacterNodeId()
@@ -9393,6 +9569,19 @@ function resolveScenePreviewCharacterAnimationInput(nodeId: string): {
 	locallyControlled: boolean
 	gait: PhysicsCharacterGait
 } {
+	const isLocallyControlled = resolveDefaultControlledCharacterNodeId() === nodeId
+	if (isLocallyControlled && characterControlLocked.value) {
+		return {
+			moveX: 0,
+			moveZ: 0,
+			turn: 0,
+			jump: false,
+			crouch: false,
+			interact: false,
+			locallyControlled: true,
+			gait: 'analog',
+		}
+	}
 	const pathFollowInput = characterAutoTourRuntime.getInput(nodeId)
 	if (
 		pathFollowInput
@@ -9411,7 +9600,6 @@ function resolveScenePreviewCharacterAnimationInput(nodeId: string): {
 			gait: 'analog',
 		}
 	}
-	const isLocallyControlled = resolveDefaultControlledCharacterNodeId() === nodeId
 	return {
 		moveX: isLocallyControlled ? characterAuthorityInput.moveX : 0,
 		moveZ: isLocallyControlled ? characterAuthorityInput.moveZ : 0,
@@ -9805,6 +9993,9 @@ const behaviorRuntimeListener: BehaviorRuntimeListener = {
 		syncInteractionLayersForNode(nodeId)
 	},
 	onSequenceFinished(event) {
+		releaseCharacterControlLock(event.sequenceId, {
+			releaseAnimation: event.status !== 'success',
+		})
 		behaviorProximityRuntime.handleSequenceFinished(event.sequenceId)
 		const autoTourTransition = pendingGuideTransitionAutoTourNodes.get(event.sequenceId)
 		if (autoTourTransition) {
@@ -11899,7 +12090,7 @@ function handleVehicleDriveKeyboardInput(event: KeyboardEvent, pressed: boolean)
 }
 
 function setCharacterControlFlag(action: CharacterControlAction, pressed: boolean): void {
-	if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
+	if (watchExclusiveUiActive.value || gameplayInputBlocked.value || characterControlLocked.value) {
 		return
 	}
 	if (pressed) {
@@ -13247,6 +13438,9 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
 		case 'block-input':
 			beginGameplayInputBlock(event.durationSeconds)
 			break
+		case 'lock-character-and-move':
+			beginCharacterControlMove(event)
+			break
 		case 'exit-scene':
 			void handleExitSceneEvent()
 			break
@@ -13696,6 +13890,10 @@ function handleKeyDown(event: KeyboardEvent) {
 		gameplayInputBlocked.value
 		&& (vehicleDriveKeyboardMap[event.code] || characterControlKeyboardMap[event.code])
 	) {
+		event.preventDefault()
+		return
+	}
+	if (characterControlLocked.value && characterControlKeyboardMap[event.code]) {
 		event.preventDefault()
 		return
 	}
@@ -14236,6 +14434,7 @@ function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
 	resetSkinRuntime()
 	clearBehaviorDelayTimers()
 	resetGameplayInputBlock()
+	resetCharacterControlLocks()
 	clearBehaviorSounds()
 	setSlowroadsSceneViewDistanceScale(1)
 	currentScenePreviewEnvironmentSettings = null
@@ -18833,6 +19032,7 @@ onBeforeUnmount(() => {
 	activeBehaviorDelayTimers.forEach((handle) => window.clearTimeout(handle))
 	activeBehaviorDelayTimers.clear()
 	resetGameplayInputBlock()
+	resetCharacterControlLocks()
 	activeBehaviorAnimations.forEach((cancel) => {
 		try {
 			cancel()
@@ -19791,7 +19991,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-arrow-up-circle"
 							title="Jump (Space)"
 							aria-label="Jump"
-							:disabled="gameplayInputBlocked"
+							:disabled="gameplayInputBlocked || characterControlLocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('jump', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('jump', false, $event)"
@@ -19807,7 +20007,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-run-fast"
 							title="Run (Shift)"
 							aria-label="Run"
-							:disabled="gameplayInputBlocked"
+							:disabled="gameplayInputBlocked || characterControlLocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('run', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('run', false, $event)"
@@ -19823,7 +20023,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-human-male-height-variant"
 							title="Crouch (Ctrl)"
 							aria-label="Crouch"
-							:disabled="gameplayInputBlocked"
+							:disabled="gameplayInputBlocked || characterControlLocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('crouch', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('crouch', false, $event)"
@@ -19839,7 +20039,7 @@ watch(watchExclusiveUiActive, (active) => {
 							icon="mdi-hand-pointing-up"
 							title="Interact (E)"
 							aria-label="Interact"
-							:disabled="gameplayInputBlocked"
+							:disabled="gameplayInputBlocked || characterControlLocked"
 							@click.prevent
 							@pointerdown.prevent="handleCharacterControlPointer('interact', true, $event)"
 							@pointerup.prevent="handleCharacterControlPointer('interact', false, $event)"

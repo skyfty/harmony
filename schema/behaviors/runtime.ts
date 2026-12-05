@@ -35,6 +35,7 @@ import type {
   CouponBehaviorParams,
   PunchBehaviorParams,
   InputBlockBehaviorParams,
+  LockCharacterAndMoveBehaviorParams,
 } from '../core'
 import { normalizeControlNodeTransitionPreset, normalizeWatchRestorePositionSource } from '../core'
 import {
@@ -417,6 +418,18 @@ export type BehaviorRuntimeEvent =
       behaviorSequenceId: string
       behaviorId: string
       durationSeconds: number
+    }
+  | {
+      type: 'lock-character-and-move'
+      nodeId: string
+      action: BehaviorEventType
+      sequenceId: string
+      behaviorSequenceId: string
+      behaviorId: string
+      durationSeconds: number
+      targetNodeId: string | null
+      releaseAnimationTargetNodeId: string | null
+      token: string
     }
   | {
       type: 'sequence-complete'
@@ -1367,6 +1380,38 @@ function createInputBlockEvent(
   }
 }
 
+function createLockCharacterAndMoveEvent(
+  state: BehaviorSequenceState,
+  behavior: SceneBehavior,
+): Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }> {
+  const token = createToken(state.id, state.index)
+  pendingTokens.set(token, {
+    token,
+    sequenceId: state.id,
+    stepIndex: state.index,
+  })
+  state.status = 'waiting'
+  const params = behavior.script.params as Partial<LockCharacterAndMoveBehaviorParams> | undefined
+  return {
+    type: 'lock-character-and-move',
+    nodeId: state.nodeId,
+    action: state.action,
+    sequenceId: state.id,
+    behaviorSequenceId: state.behaviorSequenceId,
+    behaviorId: behavior.id,
+    durationSeconds: Math.max(0, params?.durationSeconds ?? 0),
+    targetNodeId: typeof params?.targetNodeId === 'string' && params.targetNodeId.trim().length
+      ? params.targetNodeId.trim()
+      : null,
+    releaseAnimationTargetNodeId:
+      typeof params?.releaseAnimationTargetNodeId === 'string'
+      && params.releaseAnimationTargetNodeId.trim().length
+        ? params.releaseAnimationTargetNodeId.trim()
+        : null,
+    token,
+  }
+}
+
 function advanceSequence(state: BehaviorSequenceState): BehaviorRuntimeEvent[] {
   const events: BehaviorRuntimeEvent[] = []
   while (state.status === 'running' && state.index < state.steps.length) {
@@ -1546,6 +1591,9 @@ function advanceSequence(state: BehaviorSequenceState): BehaviorRuntimeEvent[] {
         events.push(createInputBlockEvent(state, behavior))
         state.index += 1
         continue
+      case 'lockCharacterAndMove':
+        events.push(createLockCharacterAndMoveEvent(state, behavior))
+        return events
       default:
         break
     }

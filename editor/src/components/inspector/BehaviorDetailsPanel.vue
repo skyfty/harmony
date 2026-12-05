@@ -46,6 +46,7 @@ import DebusParams from '@/components/inspector/behavior/DebusParams.vue'
 import PunchParams from '@/components/inspector/behavior/PunchParams.vue'
 import CouponParams from '@/components/inspector/behavior/CouponParams.vue'
 import BlockInputParams from '@/components/inspector/behavior/BlockInputParams.vue'
+import LockCharacterAndMoveParams from '@/components/inspector/behavior/LockCharacterAndMoveParams.vue'
 import ShowCockpitParams from '@/components/inspector/behavior/ShowCockpitParams.vue'
 import HideCockpitParams from '@/components/inspector/behavior/HideCockpitParams.vue'
 import LoadSceneParams from '@/components/inspector/behavior/LoadSceneParams.vue'
@@ -137,6 +138,7 @@ const PARAMETER_COMPONENTS: Partial<Record<BehaviorScriptType, unknown>> = {
   punch: PunchParams,
   coupon: CouponParams,
   blockInput: BlockInputParams,
+  lockCharacterAndMove: LockCharacterAndMoveParams,
 }
 
 function isBehaviorAssetDrag(event: DragEvent): boolean {

@@ -87,7 +87,7 @@ export type HandleBehaviorStopAnimationEventDeps = {
 	stopNodeAnimation: (nodeId: string, options: { restoreDefault: boolean }) => void
 }
 
-function buildBehaviorAnimationPlaybackToken(targetNodeId: string): string {
+export function buildBehaviorAnimationPlaybackToken(targetNodeId: string): string {
 	return `behavior-animation:${targetNodeId}`
 }
 
@@ -151,7 +151,6 @@ export type HandleBehaviorPlayAnimationEventDeps<TRetryHandle = ReturnType<typeo
 	warnFailedToLockPose?: () => void
 	scheduleAnimationRetry?: (callback: () => void, delayMs: number) => TRetryHandle
 	cancelAnimationRetry?: (handle: TRetryHandle) => void
-	trace?: (step: string, details: Record<string, unknown>) => void
 }
 
 const ANIMATION_RETRY_DELAY_MS = 100
@@ -169,15 +168,6 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 		deps.warnNoTarget()
 		return
 	}
-	deps.trace?.('behavior.play.start', {
-		targetNodeId,
-		clipName: event.clipName,
-		loop: event.loop,
-		waitForCompletion: event.waitForCompletion,
-		holdCharacterPose: Boolean(event.holdCharacterPose),
-		poseAnchorNodeId: event.poseAnchorNodeId ?? null,
-		poseExitAnchorNodeId: event.poseExitAnchorNodeId ?? null,
-	})
 	const playbackToken = buildBehaviorAnimationPlaybackToken(targetNodeId)
 	deps.stopBehaviorAnimation(playbackToken)
 	let controller: { mixer: THREE.AnimationMixer } | null = null
@@ -209,10 +199,6 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 		}
 		mixer?.removeEventListener('finished', onFinished)
 		if (shouldLockCharacterPose) {
-			deps.trace?.('behavior.play.finished.hold-pose', {
-				targetNodeId,
-				playbackToken,
-			})
 			if (event.token) {
 				deps.resolveBehaviorToken(event.token, { type: 'continue' })
 			}
@@ -220,10 +206,6 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 		}
 		deps.activeBehaviorAnimations.delete(playbackToken)
 		releaseBehaviorOwnership()
-		deps.trace?.('behavior.play.finished.released', {
-			targetNodeId,
-			playbackToken,
-		})
 		if (!isCharacterControlledTarget) {
 			deps.restartDefaultAnimation(targetNodeId)
 		}
@@ -261,11 +243,6 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 							: 'Unable to start animation.',
 			})
 		}
-		deps.trace?.('behavior.play.failed', {
-			targetNodeId,
-			failureReason,
-			retryCount,
-		})
 		if (failureReason === 'target-unavailable') {
 			deps.warnTargetUnavailable(targetNodeId)
 		} else if (failureReason === 'clip-unavailable') {
@@ -280,15 +257,6 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 	const scheduleRetry = () => {
 		if (retryCount < ANIMATION_RETRY_LIMIT && deps.scheduleAnimationRetry) {
 			retryCount += 1
-			if (retryCount === 1 || retryCount === 2 || retryCount % 10 === 0) {
-				deps.trace?.('behavior.play.retry', {
-					targetNodeId,
-					clipName: event.clipName,
-					failureReason,
-					retryCount,
-					retryLimit: ANIMATION_RETRY_LIMIT,
-				})
-			}
 			retryHandle = deps.scheduleAnimationRetry(attemptPlayback, ANIMATION_RETRY_DELAY_MS)
 			return
 		}
@@ -310,15 +278,6 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 		mixer = controller.mixer
 		isCharacterControlledTarget = deps.isCharacterControllerAnimationNode(targetNodeId)
 		shouldLockCharacterPose = Boolean(event.holdCharacterPose) && isCharacterControlledTarget
-		deps.trace?.('behavior.play.prepare', {
-			targetNodeId,
-			clipName: clip.name,
-			playbackToken,
-			isCharacterControlledTarget,
-			holdCharacterPose: Boolean(event.holdCharacterPose),
-			shouldLockCharacterPose,
-			deferMovementInterruptUntilNeutral: shouldLockCharacterPose,
-		})
 		if (isCharacterControlledTarget && !behaviorOverrideAcquired) {
 			deps.acquireCharacterControllerBehaviorOverride(targetNodeId, playbackToken, {
 				deferMovementInterruptUntilNeutral: shouldLockCharacterPose,
@@ -354,15 +313,6 @@ export function handleBehaviorPlayAnimationEvent<TRetryHandle = ReturnType<typeo
 			scheduleRetry()
 			return
 		}
-		deps.trace?.('behavior.play.success', {
-			targetNodeId,
-			clipName: clip?.name ?? event.clipName,
-			loop: Boolean(event.loop),
-			poseLockAcquired,
-			behaviorOverrideAcquired,
-			deferMovementInterruptUntilNeutral: shouldLockCharacterPose,
-			actionRunning: action.isRunning(),
-		})
 		if (!event.waitForCompletion) {
 			return
 		}

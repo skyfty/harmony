@@ -46,6 +46,7 @@ import type {
   DebusBehaviorParams,
   CouponBehaviorParams,
   InputBlockBehaviorParams,
+  LockCharacterAndMoveBehaviorParams,
   LoadSceneBehaviorParams,
   ExitSceneBehaviorParams,
   PunchBehaviorParams,
@@ -61,6 +62,10 @@ import {
   DEFAULT_INPUT_BLOCK_DURATION_SECONDS,
   normalizeInputBlockBehaviorParams,
 } from '../inputBlockBehaviorRuntime'
+import {
+  DEFAULT_LOCK_CHARACTER_AND_MOVE_DURATION_SECONDS,
+  normalizeLockCharacterAndMoveBehaviorParams,
+} from '../lockCharacterAndMoveRuntime'
 
 export interface BehaviorActionDefinition {
   id: BehaviorEventType
@@ -825,6 +830,19 @@ const scriptDefinitions: BehaviorScriptDefinition[] = [
       }
     },
   },
+  {
+    id: 'lockCharacterAndMove',
+    label: '锁定角色并移动',
+    description: '锁定角色操作，计时结束后释放坐姿并瞬移到目标节点。',
+    icon: 'mdi-account-lock-outline',
+    createDefaultParams(): LockCharacterAndMoveBehaviorParams {
+      return {
+        durationSeconds: DEFAULT_LOCK_CHARACTER_AND_MOVE_DURATION_SECONDS,
+        targetNodeId: null,
+        releaseAnimationTargetNodeId: null,
+      }
+    },
+  },
 ]
 
 let sequenceIdCounter = 0
@@ -1338,6 +1356,13 @@ function cloneScriptBinding(binding: SceneBehaviorScriptBinding): SceneBehaviorS
           binding.params as Partial<InputBlockBehaviorParams> | undefined,
         ),
       }
+    case 'lockCharacterAndMove':
+      return {
+        type: 'lockCharacterAndMove',
+        params: normalizeLockCharacterAndMoveBehaviorParams(
+          binding.params as Partial<LockCharacterAndMoveBehaviorParams> | undefined,
+        ),
+      }
     case 'trigger': {
       const params = binding.params as TriggerBehaviorParams | undefined
       return {
@@ -1844,6 +1869,13 @@ export function ensureBehaviorParams(
           type: 'blockInput',
           params: normalizeInputBlockBehaviorParams(
             script.params as Partial<InputBlockBehaviorParams> | undefined,
+          ),
+        }
+      case 'lockCharacterAndMove':
+        return {
+          type: 'lockCharacterAndMove',
+          params: normalizeLockCharacterAndMoveBehaviorParams(
+            script.params as Partial<LockCharacterAndMoveBehaviorParams> | undefined,
           ),
         }
       case 'trigger': {

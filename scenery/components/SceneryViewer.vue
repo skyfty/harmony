@@ -618,7 +618,7 @@
               hover-class="none"
               :aria-label="button.label"
               :aria-pressed="button.pressed"
-              :disabled="gameplayInputBlocked"
+              :disabled="gameplayInputBlocked || characterControlLocked"
               data-control-skip="character-actions"
               @tap.stop.prevent="handleCharacterActionButtonTap(button.slot)"
               @touchstart.stop.prevent="handleCharacterActionButtonPressStart(button.slot)"
@@ -1067,6 +1067,7 @@ import {
 import { CharacterControllerAnimationRuntimeManager } from '@harmony/schema/characterControllerAnimationRuntime';
 import { CharacterPoseLockRuntime } from '@harmony/schema/behaviors/characterPoseLockRuntime';
 import { InputBlockRuntime } from '@harmony/schema/inputBlockBehaviorRuntime';
+import { CharacterControlLockRuntime } from '@harmony/schema/lockCharacterAndMoveRuntime';
 import { resolveKeyboardCharacterGait } from '@harmony/schema/characterControlRuntime';
 import {
   collectCachedExternalAnimationClips,
@@ -1542,6 +1543,7 @@ import {
   handleBehaviorDelayEvent,
   handleBehaviorPlayAnimationEvent,
   handleBehaviorStopAnimationEvent,
+  buildBehaviorAnimationPlaybackToken,
   dispatchPerformBehaviorEvent,
 } from '@harmony/schema/behaviors/eventHelpers';
 import { resolvePerformSequenceLabel } from '@harmony/schema/behaviors/sequenceOptions';
@@ -1653,18 +1655,6 @@ const emit = defineEmits<{
   'watch-snapshot-saved': [payload: WatchSnapshotSavedPayload];
 }>();
 
-const HARMONY_RUNTIME_TRACE_VERSION = 'character-pose-refresh-v4';
-
-function traceSceneRuntime(step: string, details: Record<string, unknown> = {}): void {
-  const payload = {
-    runtimeTraceVersion: HARMONY_RUNTIME_TRACE_VERSION,
-    time: new Date().toISOString(),
-    step,
-    ...details,
-  };
-  console.log(`[HarmonyRuntimeTrace] ${JSON.stringify(payload)}`);
-}
-
 const scenePerformanceProbe = createScenePerformanceProbe({
   enabled: resolveBrowserHarmonyPerfDebugEnabled(),
 });
@@ -1709,17 +1699,6 @@ if (
   }
 }
 
-function traceVector(value: THREE.Vector3 | null | undefined): Record<string, number> | null {
-  if (!value) {
-    return null;
-  }
-  return {
-    x: Number(value.x.toFixed(4)),
-    y: Number(value.y.toFixed(4)),
-    z: Number(value.z.toFixed(4)),
-  };
-}
-
 function isPerformancePageVisible(): boolean {
   if (typeof document === 'undefined') {
     return true;
@@ -1727,52 +1706,9 @@ function isPerformancePageVisible(): boolean {
   return document.visibilityState !== 'hidden';
 }
 
-function describeRuntimeObjectForTrace(object: THREE.Object3D | null | undefined): Record<string, unknown> | null {
-  if (!object) {
-    return null;
-  }
-  let objectCount = 0;
-  let boneCount = 0;
-  let skinnedMeshCount = 0;
-  const targetNames: string[] = [];
-  object.traverse((child) => {
-    objectCount += 1;
-    if (child.type === 'Bone') {
-      boneCount += 1;
-    }
-    if ((child as THREE.SkinnedMesh).isSkinnedMesh) {
-      skinnedMeshCount += 1;
-    }
-    if (child.name && targetNames.length < 20) {
-      targetNames.push(child.name);
-    }
-  });
-  const lazyData = object.userData?.lazyAsset as { placeholder?: boolean; assetId?: string | null } | undefined;
-  return {
-    name: object.name || null,
-    type: object.type,
-    uuid: object.uuid,
-    objectCount,
-    boneCount,
-    skinnedMeshCount,
-    placeholder: lazyData?.placeholder === true,
-    lazyAssetId: lazyData?.assetId ?? null,
-    sourceAssetId: typeof object.userData?.sourceAssetId === 'string' ? object.userData.sourceAssetId : null,
-    instancedAssetId: typeof object.userData?.instancedAssetId === 'string' ? object.userData.instancedAssetId : null,
-    targetNames,
-  };
-}
-
-function traceRuntimeNode(nodeId: string, step: string, extra: Record<string, unknown> = {}): void {
-  const node = resolveNodeById(nodeId);
-  traceSceneRuntime(step, {
-    nodeId,
-    nodeName: node?.name ?? null,
-    nodeType: node?.nodeType ?? null,
-    componentTypes: node ? Object.keys(node.components ?? {}) : [],
-    runtimeObject: describeRuntimeObjectForTrace(nodeObjectMap.get(nodeId) ?? null),
-    ...extra,
-  });
+function isRuntimeObjectPlaceholder(object: THREE.Object3D | null | undefined): boolean {
+  const lazyData = object?.userData?.lazyAsset as { placeholder?: boolean } | undefined;
+  return lazyData?.placeholder === true;
 }
 
 type ResolvedAssetUrl = { url: string; mimeType?: string | null; dispose?: () => void }
@@ -3635,6 +3571,13 @@ const networkSyncNodeEntries = new Map<string, NetworkSyncNodeRuntimeEntry>();
 const characterControllerAnimationRuntime = new CharacterControllerAnimationRuntimeManager();
 const characterPoseLockRuntime = new CharacterPoseLockRuntime();
 const gameplayInputBlockRuntime = new InputBlockRuntime();
+const characterControlLockRuntime = new CharacterControlLockRuntime();
+type ActiveCharacterControlLock = {
+  token: string;
+  releaseAnimationTargetNodeId: string | null;
+  timeoutHandle: ReturnType<typeof setTimeout> | null;
+};
+const activeCharacterControlLocks = new Map<string, ActiveCharacterControlLock>();
 type CharacterBehaviorPoseExitState = {
   ownerNodeId: string;
   bodyId: number | null;
@@ -4526,6 +4469,7 @@ function getVehicleSpeedDisplayNowMs(): number {
 }
 
 const gameplayInputBlocked = ref(false);
+const characterControlLocked = ref(false);
 
 function syncSceneryGameplayInputBlockControls(): void {
   const controls = renderContext?.controls;
@@ -4541,29 +4485,13 @@ function syncGameplayInputBlockState(nowMs = getVehicleSpeedDisplayNowMs()): voi
   }
   gameplayInputBlocked.value = nextBlocked;
   syncSceneryGameplayInputBlockControls();
-  traceSceneRuntime('input.block.state', {
-    blocked: nextBlocked,
-    nowMs,
-    deadlineMs: gameplayInputBlockRuntime.getDeadlineMs(),
-  });
 }
 
 function beginGameplayInputBlock(durationSeconds: number): void {
   const nowMs = getVehicleSpeedDisplayNowMs();
   const wasBlocked = gameplayInputBlocked.value;
   const deadlineMs = gameplayInputBlockRuntime.block(durationSeconds, nowMs);
-  traceSceneRuntime('input.block.begin', {
-    durationSeconds,
-    nowMs,
-    deadlineMs,
-    wasBlocked,
-    characterKeyState: { ...characterKeyState },
-  });
   if (deadlineMs <= nowMs) {
-    traceSceneRuntime('input.block.ignored', {
-      durationSeconds,
-      reason: 'non-positive-deadline',
-    });
     return;
   }
   if (!wasBlocked) {
@@ -4572,10 +4500,6 @@ function beginGameplayInputBlock(durationSeconds: number): void {
   }
   gameplayInputBlocked.value = true;
   syncSceneryGameplayInputBlockControls();
-  traceSceneRuntime('input.block.active', {
-    deadlineMs,
-    characterKeyState: { ...characterKeyState },
-  });
 }
 
 function resetGameplayInputBlock(): void {
@@ -4585,6 +4509,170 @@ function resetGameplayInputBlock(): void {
   }
   gameplayInputBlocked.value = false;
   syncSceneryGameplayInputBlockControls();
+}
+
+function refreshCharacterControlLockState(nowMs = getVehicleSpeedDisplayNowMs()): void {
+  const blocked = characterControlLockRuntime.isBlocked(nowMs);
+  if (characterControlLocked.value === blocked) {
+    return;
+  }
+  characterControlLocked.value = blocked;
+  if (blocked) {
+    resetCharacterControlInputs();
+  }
+}
+
+function releaseCharacterControlLock(
+  sequenceId: string,
+  options: { releaseAnimation?: boolean } = {},
+): void {
+  const active = activeCharacterControlLocks.get(sequenceId);
+  if (!active) {
+    return;
+  }
+  if (active.timeoutHandle !== null) {
+    clearTimeout(active.timeoutHandle);
+  }
+  if (options.releaseAnimation && active.releaseAnimationTargetNodeId) {
+    stopBehaviorAnimation(buildBehaviorAnimationPlaybackToken(active.releaseAnimationTargetNodeId));
+  }
+  activeCharacterControlLocks.delete(sequenceId);
+  characterControlLockRuntime.release(sequenceId);
+  refreshCharacterControlLockState();
+}
+
+function resetCharacterControlLocks(): void {
+  activeCharacterControlLocks.forEach((active) => {
+    if (active.timeoutHandle !== null) {
+      clearTimeout(active.timeoutHandle);
+    }
+  });
+  activeCharacterControlLocks.clear();
+  characterControlLockRuntime.reset();
+  characterControlLocked.value = false;
+}
+
+function failCharacterControlMove(
+  event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+  message: string,
+): void {
+  console.warn('角色锁定移动失败', {
+    sequenceId: event.sequenceId,
+    targetNodeId: event.targetNodeId,
+    releaseAnimationTargetNodeId: event.releaseAnimationTargetNodeId,
+    message,
+  });
+  releaseCharacterControlLock(event.sequenceId, { releaseAnimation: true });
+  resolveBehaviorToken(event.token, { type: 'fail', message });
+}
+
+function completeCharacterControlMove(
+  event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+  controlledNodeId: string,
+  targetPose: ReturnType<typeof buildMoveToTargetPose>,
+): void {
+  if (!activeCharacterControlLocks.has(event.sequenceId)) {
+    return;
+  }
+  const object = resolveMoveToSubjectObject(controlledNodeId);
+  if (!object) {
+    failCharacterControlMove(event, '受控角色不可用');
+    return;
+  }
+  applyMoveToSubjectTargetPose(controlledNodeId, targetPose);
+  resetMoveToCharacterMotionTelemetry(controlledNodeId, object);
+  releaseCharacterControlLock(event.sequenceId);
+  syncMoveToControlledCharacterCamera('character', controlledNodeId);
+  resolveBehaviorToken(event.token, { type: 'continue' });
+}
+
+function finishCharacterControlMove(
+  event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+): void {
+  const active = activeCharacterControlLocks.get(event.sequenceId);
+  if (!active) {
+    return;
+  }
+  const nowMs = getVehicleSpeedDisplayNowMs();
+  if (characterControlLockRuntime.isSequenceActive(event.sequenceId, nowMs)) {
+    const deadlineMs = characterControlLockRuntime.getDeadlineMs(event.sequenceId);
+    const remainingMs = deadlineMs === null ? 0 : Math.max(1, Math.ceil(deadlineMs - nowMs));
+    active.timeoutHandle = setTimeout(() => finishCharacterControlMove(event), remainingMs);
+    return;
+  }
+
+  const controlledNodeId = resolveDefaultControlledCharacterNodeId();
+  if (!controlledNodeId) {
+    failCharacterControlMove(event, '没有可控制的角色');
+    return;
+  }
+  if (
+    event.releaseAnimationTargetNodeId
+    && !nodeObjectMap.has(event.releaseAnimationTargetNodeId)
+  ) {
+    failCharacterControlMove(event, '坐姿动画节点不可用');
+    return;
+  }
+  if (event.releaseAnimationTargetNodeId) {
+    stopBehaviorAnimation(buildBehaviorAnimationPlaybackToken(event.releaseAnimationTargetNodeId));
+  }
+  const targetObject = event.targetNodeId ? nodeObjectMap.get(event.targetNodeId) ?? null : null;
+  if (!targetObject) {
+    failCharacterControlMove(event, '移动目标节点不可用');
+    return;
+  }
+
+  const targetPose = resolveMoveToTargetPoseFromObject(targetObject);
+  void resolveMoveToCharacterTargetPoseForEvent(controlledNodeId, targetPose)
+    .then((subjectTargetPose) => {
+      completeCharacterControlMove(event, controlledNodeId, subjectTargetPose);
+    })
+    .catch((error) => {
+      console.warn('角色锁定移动目标姿势解析失败', error);
+      failCharacterControlMove(event, '无法解析角色移动目标位置');
+    });
+}
+
+function beginCharacterControlMove(
+  event: Extract<BehaviorRuntimeEvent, { type: 'lock-character-and-move' }>,
+): void {
+  const controlledNodeId = resolveDefaultControlledCharacterNodeId();
+  if (!controlledNodeId) {
+    failCharacterControlMove(event, '没有可控制的角色');
+    return;
+  }
+  if (!event.targetNodeId || !nodeObjectMap.has(event.targetNodeId)) {
+    failCharacterControlMove(event, '移动目标节点不可用');
+    return;
+  }
+  if (
+    event.releaseAnimationTargetNodeId
+    && !nodeObjectMap.has(event.releaseAnimationTargetNodeId)
+  ) {
+    failCharacterControlMove(event, '坐姿动画节点不可用');
+    return;
+  }
+
+  releaseCharacterControlLock(event.sequenceId, { releaseAnimation: true });
+  const nowMs = getVehicleSpeedDisplayNowMs();
+  characterControlLockRuntime.block(
+    event.sequenceId,
+    event.token,
+    event.durationSeconds,
+    nowMs,
+  );
+  refreshCharacterControlLockState(nowMs);
+  const active: ActiveCharacterControlLock = {
+    token: event.token,
+    releaseAnimationTargetNodeId: event.releaseAnimationTargetNodeId,
+    timeoutHandle: null,
+  };
+  activeCharacterControlLocks.set(event.sequenceId, active);
+  const deadlineMs = characterControlLockRuntime.getDeadlineMs(event.sequenceId) ?? nowMs;
+  active.timeoutHandle = setTimeout(
+    () => finishCharacterControlMove(event),
+    Math.max(0, Math.ceil(deadlineMs - nowMs)),
+  );
 }
 
 function getCharacterAnimationNowMs(): number {
@@ -7494,14 +7582,9 @@ async function warmSceneEntryAnimationAssets(
 ): Promise<void> {
   const assetIds = collectSceneExternalAnimationAssetIds(preparedPayload.document.nodes);
   if (!assetIds.length) {
-    traceSceneRuntime('scene.preload.animation.skip', { reason: 'no-external-animation-assets' });
     return;
   }
 
-  traceSceneRuntime('scene.preload.animation.start', {
-    assetCount: assetIds.length,
-    assetIds,
-  });
   resourcePreload.active = true;
   resourcePreload.total = assetIds.length;
   resourcePreload.loaded = 0;
@@ -7532,29 +7615,13 @@ async function warmSceneEntryAnimationAssets(
     if (!object || !clips.length) {
       failures.push(assetId);
     }
-    let precompiled = false;
     if (object && renderContext) {
       try {
         renderContext.renderer.compile(object, renderContext.camera);
-        precompiled = true;
-      } catch (error) {
+      } catch {
         failures.push(`compile:${assetId}`);
-        traceSceneRuntime('scene.preload.animation.compile', {
-          assetId,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
       }
     }
-    traceSceneRuntime('scene.preload.animation.asset', {
-      assetId,
-      loaded,
-      total: assetIds.length,
-      ok: Boolean(object && clips.length),
-      precompiled,
-      clipNames: clips.map((clip) => clip.name),
-      object: describeRuntimeObjectForTrace(object),
-    });
     resourcePreload.loaded = loaded;
     setSceneInitState({
       stage: 'preparingAnimations',
@@ -7572,23 +7639,14 @@ async function warmSceneEntryAnimationAssets(
     return;
   }
   if (failures.length) {
-    traceSceneRuntime('scene.preload.animation.failed', {
-      failures,
-    });
     resourcePreload.active = false;
     throw new Error(`角色外部动画资产预加载失败: ${failures.join(', ')}`);
   }
   resourcePreload.loaded = assetIds.length;
   resourcePreload.active = false;
-  traceSceneRuntime('scene.preload.animation.complete', {
-    assetCount: assetIds.length,
-    clipNames: assetIds.flatMap((assetId) => (
-      collectCachedExternalAnimationClips(assetId).map((clip) => `${assetId}:${clip.name}`)
-    )),
-  });
 }
 
-function collectSceneNodesForRuntimeTrace(
+function collectSceneNodesForRuntimeVerification(
   document: SceneJsonExportDocument | null | undefined,
 ): SceneNode[] {
   const result: SceneNode[] = [];
@@ -7612,7 +7670,7 @@ async function verifySceneRuntimeAssetsReadyForEntry(
   token: number,
 ): Promise<void> {
   const failures: string[] = [];
-  const nodes = collectSceneNodesForRuntimeTrace(document);
+  const nodes = collectSceneNodesForRuntimeVerification(document);
   const skinOverrides = collectSkinSlotOverrides();
   const characterSkinTargetNodeIds = Object.keys(skinOverrides).length
     ? collectCharacterSkinTargetNodeIds(document)
@@ -7621,18 +7679,10 @@ async function verifySceneRuntimeAssetsReadyForEntry(
   for (const node of nodes) {
     if (requiresImmediateRuntimeModel(node)) {
       const runtimeObject = nodeObjectMap.get(node.id) ?? null;
-      const runtimeDescription = describeRuntimeObjectForTrace(runtimeObject);
-      const isPlaceholder = runtimeDescription?.placeholder === true;
+      const isPlaceholder = isRuntimeObjectPlaceholder(runtimeObject);
       if (!runtimeObject || isPlaceholder) {
         failures.push(`runtime-model-placeholder:${node.id}`);
       }
-      traceSceneRuntime('scene.runtime.controlNode.verify', {
-        nodeId: node.id,
-        nodeName: node.name,
-        runtimeObject: runtimeDescription,
-        placeholder: isPlaceholder,
-        ok: Boolean(runtimeObject) && !isPlaceholder,
-      });
     }
 
     const animationComponent = node.components?.[ANIMATION_COMPONENT_TYPE] as
@@ -7653,7 +7703,7 @@ async function verifySceneRuntimeAssetsReadyForEntry(
       if (missingAssets.length) {
         failures.push(`animation-asset:${node.id}:${missingAssets.join(',')}`);
       }
-      if (!runtimeObject || describeRuntimeObjectForTrace(runtimeObject)?.placeholder === true) {
+      if (!runtimeObject || isRuntimeObjectPlaceholder(runtimeObject)) {
         failures.push(`animation-root-placeholder:${node.id}`);
       }
       if (!controller) {
@@ -7674,17 +7724,6 @@ async function verifySceneRuntimeAssetsReadyForEntry(
       if (unresolvedClips.length) {
         failures.push(`animation-tracks:${node.id}:${unresolvedClips.map((entry) => entry.clipName).join(',')}`);
       }
-      traceSceneRuntime('scene.runtime.animation.verify', {
-        nodeId: node.id,
-        nodeName: node.name,
-        runtimeObject: describeRuntimeObjectForTrace(runtimeObject),
-        externalAssetChecks,
-        clipNames: controller?.clips.map((clip) => clip.name) ?? [],
-        defaultClipName: animationProps.defaultClipName,
-        activeClipName: controller?.activeClipName ?? null,
-        unresolvedClips,
-        ok: !missingAssets.length && Boolean(runtimeObject) && Boolean(controller) && !unresolvedClips.length,
-      });
     }
 
     const skinComponent = node.components?.[SKIN_COMPONENT_TYPE] as
@@ -7699,21 +7738,10 @@ async function verifySceneRuntimeAssetsReadyForEntry(
       if (missingSkinAssetIds.length) {
         failures.push(`skin-assets:${node.id}:${missingSkinAssetIds.join(',')}`);
       }
-      traceSceneRuntime('scene.runtime.skin.verify', {
-        nodeId: node.id,
-        nodeName: node.name,
-        runtimeObject: describeRuntimeObjectForTrace(nodeObjectMap.get(node.id) ?? null),
-        assetIds: SKIN_SLOT_DESCRIPTORS
-          .map((slot) => effectiveProps[slot.key])
-          .filter((assetId): assetId is string => typeof assetId === 'string' && assetId.trim().length > 0),
-        missingSkinAssetIds,
-        ok: missingSkinAssetIds.length === 0,
-      });
     }
   }
 
   if (failures.length) {
-    traceSceneRuntime('scene.runtime.verify.failed', { failures });
     throw new Error(`运行时模型资源未就绪: ${failures.join('; ')}`);
   }
   if (token !== initializeToken) {
@@ -7721,21 +7749,9 @@ async function verifySceneRuntimeAssetsReadyForEntry(
   }
   const context = renderContext;
   if (context) {
-    traceSceneRuntime('scene.runtime.precompile.start', {
-      nodeCount: nodes.length,
-      object: describeRuntimeObjectForTrace(root),
-    });
     context.renderer.compile(root, context.camera);
     context.renderer.render(context.scene, context.camera);
-    traceSceneRuntime('scene.runtime.precompile.complete', {
-      nodeCount: nodes.length,
-    });
   }
-  traceSceneRuntime('scene.runtime.verify.complete', {
-    nodeCount: nodes.length,
-    animationControllerCount: nodeAnimationRuntime.size,
-    precompiled: Boolean(context),
-  });
 }
 
 async function warmSceneEntrySkinAssets(
@@ -7749,13 +7765,8 @@ async function warmSceneEntrySkinAssets(
     collectExternalSkinAssetIds(props.skins),
   );
   if (!assetIds.length) {
-    traceSceneRuntime('scene.preload.skin.skip', { reason: 'no-skin-assets' });
     return;
   }
-  traceSceneRuntime('scene.preload.skin.start', {
-    assetCount: assetIds.length,
-    assetIds,
-  });
   skinAssetsPrewarmedForInitializationToken = token;
   const bytesByAssetId = new Map<string, number>();
   (preparedPayload.document.resourceSummary?.assets ?? []).forEach((entry) => {
@@ -7803,13 +7814,6 @@ async function warmSceneEntrySkinAssets(
     if (!object) {
       failures.push(assetId);
     }
-    traceSceneRuntime('scene.preload.skin.asset', {
-      assetId,
-      loaded,
-      total: assetIds.length,
-      ok: Boolean(object),
-      object: describeRuntimeObjectForTrace(object),
-    });
     resourcePreload.loaded = loaded;
     resourcePreload.loadedBytes = loadedBytes;
     resourcePreload.label = `角色外观 ${loaded} / ${assetIds.length}`;
@@ -7838,32 +7842,19 @@ async function warmSceneEntrySkinAssets(
       }
       try {
         context.renderer.compile(object, context.camera);
-        traceSceneRuntime('scene.preload.skin.compile', {
-          assetId,
-          ok: true,
-        });
       } catch (error) {
         failures.push(`compile:${assetId}`);
-        traceSceneRuntime('scene.preload.skin.compile', {
-          assetId,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
         console.warn('[SceneViewer] Failed to precompile skin asset', assetId, error);
       }
     });
   }
 
   if (failures.length) {
-    traceSceneRuntime('scene.preload.skin.failed', { failures });
     resourcePreload.active = false;
     throw new Error(`角色外观资产预加载失败: ${failures.join(', ')}`);
   }
   resourcePreload.loaded = assetIds.length;
   resourcePreload.active = false;
-  traceSceneRuntime('scene.preload.skin.complete', {
-    assetCount: assetIds.length,
-  });
 }
 
 async function warmSceneEntryLargeAssetBytes(
@@ -10006,8 +9997,20 @@ function resolveSceneryCharacterAnimationInput(nodeId: string): {
   yaw?: number | null;
   locallyControlled: boolean;
 } {
-  const pathFollowInput = characterAutoTourRuntime.getInput(nodeId);
   const controlledNodeId = resolveDefaultControlledCharacterNodeId();
+  if (controlledNodeId === nodeId && characterControlLocked.value) {
+    return {
+      moveX: 0,
+      moveZ: 0,
+      turn: 0,
+      jump: false,
+      gait: 'analog',
+      crouch: false,
+      interact: false,
+      locallyControlled: true,
+    };
+  }
+  const pathFollowInput = characterAutoTourRuntime.getInput(nodeId);
   if (
     pathFollowInput
     && (
@@ -10096,37 +10099,11 @@ function acquireCharacterControllerBehaviorOverride(
   token: string | null | undefined,
   options: { deferMovementInterruptUntilNeutral?: boolean } = {},
 ): void {
-  traceSceneRuntime('character.behaviorOverride.acquire.request', {
-    nodeId,
-    token: token ?? null,
-    deferMovementInterruptUntilNeutral: options.deferMovementInterruptUntilNeutral === true,
-    options,
-    input: resolveSceneryCharacterAnimationInput(nodeId),
-    stateBefore: characterControllerAnimationRuntime.getBehaviorOverrideDebugState(nodeId),
-  });
   characterControllerAnimationRuntime.acquireBehaviorOverride(nodeId, token, options);
-  traceSceneRuntime('character.behaviorOverride.acquire.complete', {
-    nodeId,
-    token: token ?? null,
-    deferMovementInterruptUntilNeutral: options.deferMovementInterruptUntilNeutral === true,
-    stateAfter: characterControllerAnimationRuntime.getBehaviorOverrideDebugState(nodeId),
-  });
 }
 
 function releaseCharacterControllerBehaviorOverride(token: string | null | undefined): void {
-  const stateBefore = characterControllerAnimationRuntime.getBehaviorOverrideDebugStateForToken(token);
-  traceSceneRuntime('character.behaviorOverride.release.request', {
-    token: token ?? null,
-    stateBefore,
-  });
   characterControllerAnimationRuntime.releaseBehaviorOverride(token);
-  traceSceneRuntime('character.behaviorOverride.release.complete', {
-    token: token ?? null,
-    stateAfter: stateBefore.map((state) => ({
-      ownerNodeId: state.ownerNodeId,
-      state: characterControllerAnimationRuntime.getBehaviorOverrideDebugState(state.ownerNodeId),
-    })),
-  });
 }
 
 function refreshCharacterControllerAnimationRuntimeEntries(): void {
@@ -10195,16 +10172,7 @@ function updateCharacterControllerAnimations(deltaSeconds: number): void {
     resolveInput: (nodeId) => resolveSceneryCharacterAnimationInput(nodeId),
     resolveGroundContacts: (nodeId) => physicsBridgeContactsByNodeId.get(nodeId) ?? null,
     resolveCharacterMotorState: resolveSceneryPhysicsBridgeCharacterMotorState,
-    trace: traceSceneRuntime,
-    interruptBehaviorAnimations: (nodeId, tokens) => {
-      traceSceneRuntime('behavior.pose.interrupt', {
-        nodeId,
-        tokens,
-        input: resolveSceneryCharacterAnimationInput(nodeId),
-        overrideTokens: characterControllerAnimationRuntime.getBehaviorOverrideTokens(nodeId),
-        overrideState: characterControllerAnimationRuntime.getBehaviorOverrideDebugState(nodeId),
-        activeBehaviorAnimationTokens: Array.from(activeBehaviorAnimations.keys()),
-      });
+    interruptBehaviorAnimations: (_nodeId, tokens) => {
       tokens.forEach(stopBehaviorAnimation);
     },
   }, getCharacterAnimationNowMs());
@@ -12614,11 +12582,6 @@ function indexSceneObjects(root: THREE.Object3D) {
       nodeObjectMap.set(nodeId, object);
       attachRuntimeForNode(nodeId, object);
       const nodeState = resolveNodeById(nodeId);
-      if (nodeState && requiresImmediateRuntimeModel(nodeState)) {
-        traceRuntimeNode(nodeId, 'scene.runtimeModel.index', {
-          requiresImmediateRuntimeModel: true,
-        });
-      }
       const guideboardVisibility = resolveGuideboardInitialVisibility(nodeState);
       if (guideboardVisibility !== null) {
         object.visible = guideboardVisibility;
@@ -12692,11 +12655,6 @@ function registerSceneSubtree(root: THREE.Object3D): void {
       ensureInstancedMeshesRegistered(instancedAssetId);
     }
     const nodeState = resolveNodeById(nodeId);
-    if (nodeState && requiresImmediateRuntimeModel(nodeState)) {
-      traceRuntimeNode(nodeId, 'scene.runtimeModel.register', {
-        requiresImmediateRuntimeModel: true,
-      });
-    }
     syncSteerBindingIndexForNode(nodeState);
     const guideboardVisibility = resolveGuideboardInitialVisibility(nodeState);
     if (guideboardVisibility !== null) {
@@ -14179,8 +14137,6 @@ function applySceneryPhysicsBridgeFrameToObjects(): void {
         if (rigidbodyEntry.syncObjectFromBody === false || !rigidbodyEntry.object) {
           return;
         }
-        if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
-        }
         applySceneryPhysicsBridgeTransformToObject(
           rigidbodyEntry.object,
           state.position,
@@ -14191,8 +14147,6 @@ function applySceneryPhysicsBridgeFrameToObjects(): void {
       }
       if (rigidbodyEntry.syncObjectFromBody === false || !rigidbodyEntry.object) {
         return;
-      }
-      if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
       }
       applySceneryPhysicsBridgeTransformToObject(
         rigidbodyEntry.object,
@@ -14213,8 +14167,6 @@ function applySceneryPhysicsBridgeFrameToObjects(): void {
       : (characterControllerNodeId ? (nodeObjectMap.get(characterControllerNodeId) ?? null) : (physicsBridgeCharacterIdByNodeId.has(nodeId) ? (nodeObjectMap.get(nodeId) ?? null) : null));
     if (!bindingObject) {
       return;
-    }
-    if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
     }
     const orientationAdjustment = node && isGroundDynamicMesh(node.dynamicMesh)
       ? {
@@ -14503,8 +14455,6 @@ function syncSceneryPhysicsBridgeBodyTransforms(): void {
           physicsBridgePendingBodySyncRevisionByNodeId.delete(nodeId);
           return;
         }
-        if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
-        }
         // Character visuals are driven by updateCharacterPhysicsBridgeVisuals
         // with interpolation. Snapping here on every full-body-sync interval
         // (250ms) would apply the accumulated interpolation lag in one frame
@@ -14540,8 +14490,6 @@ function syncSceneryPhysicsBridgeBodyTransforms(): void {
         return;
       }
       const frameState = physicsBridgeFrameBodiesByNodeId.get(nodeId);
-      if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
-      }
       if (isPhysicsTransformClose(entry.body.position, entry.body.quaternion, frameState)) {
         physicsBridgeDirtyBodyNodeIds.delete(nodeId);
         physicsBridgeBodyDirtyRevisionByNodeId.delete(nodeId);
@@ -14579,8 +14527,6 @@ function syncSceneryPhysicsBridgeBodyTransforms(): void {
     object.getWorldPosition(physicsBridgeBodySyncPositionHelper);
     object.getWorldQuaternion(physicsBridgeBodySyncQuaternionHelper).normalize();
     const frameState = physicsBridgeFrameBodiesByNodeId.get(nodeId);
-    if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
-    }
     if (isPhysicsTransformClose(physicsBridgeBodySyncPositionHelper, physicsBridgeBodySyncQuaternionHelper, frameState)) {
       physicsBridgeDirtyBodyNodeIds.delete(nodeId);
       physicsBridgeBodyDirtyRevisionByNodeId.delete(nodeId);
@@ -14871,7 +14817,6 @@ function syncSceneryPhysicsBridgeCharacterInput(): void {
     let crouch = input.crouch;
     let interact = input.interact;
     const poseLocked = characterPoseLockRuntime.isNodeLocked(controllerNodeId);
-    const wasSuppressed = poseLockedInputSuppressionNodeIds.has(controllerNodeId);
     if (!poseLocked) {
       poseLockedInputSuppressionNodeIds.delete(controllerNodeId);
     }
@@ -14905,22 +14850,6 @@ function syncSceneryPhysicsBridgeCharacterInput(): void {
       }
     } else if (typeof input.yaw === 'number' && Number.isFinite(input.yaw)) {
       yaw = input.yaw;
-    }
-    if (poseLocked !== wasSuppressed) {
-      traceSceneRuntime('physics.character.inputSuppression', {
-        controllerNodeId,
-        bodyNodeId,
-        suppressed: poseLocked,
-        rawInput: input,
-        appliedInput: {
-          moveX,
-          moveZ,
-          jump,
-          gait,
-          crouch,
-          interact,
-        },
-      });
     }
     const snapshot: PhysicsBridgeCharacterInputSnapshot = {
       characterId,
@@ -16494,12 +16423,6 @@ async function warmLodAssetsBeforeRenderLoop(
   }
   const targets = collectLodPrewarmTargets();
   const total = targets.models.length + targets.billboards.length;
-  traceSceneRuntime('scene.lod.prewarm.start', {
-    modelCount: targets.models.length,
-    billboardCount: targets.billboards.length,
-    modelAssetIds: targets.models.map((target) => target.assetId),
-    billboardAssetIds: targets.billboards,
-  });
   if (!total) {
     return;
   }
@@ -16589,10 +16512,6 @@ async function warmLodAssetsBeforeRenderLoop(
     currentTotal: total,
     currentLabel: '',
     active: true,
-  });
-  traceSceneRuntime('scene.lod.prewarm.complete', {
-    modelCount: targets.models.length,
-    billboardCount: targets.billboards.length,
   });
 }
 
@@ -16745,12 +16664,6 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
     return;
   }
   const nodeId = state.nodeId;
-  traceSceneRuntime('scene.lazy.load.start', {
-    nodeId,
-    assetId: state.assetId,
-    placeholder: describeRuntimeObjectForTrace(state.placeholder),
-    deferredInstancing: deferredInstancingNodeIds.has(nodeId),
-  });
   const cleanupState = () => {
     lazyPlaceholderStates.delete(nodeId);
     deferredInstancingNodeIds.delete(nodeId);
@@ -16781,11 +16694,6 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
       state.loaded = true;
       lazyPlaceholderStates.delete(nodeId);
       recordLazyAssetPerformance('instanced');
-      traceSceneRuntime('scene.lazy.load.instanced', {
-        nodeId,
-        assetId: state.assetId,
-        runtimeObject: describeRuntimeObjectForTrace(nodeObjectMap.get(nodeId) ?? null),
-      });
       return;
     }
     deferredInstancingNodeIds.delete(nodeId);
@@ -16838,20 +16746,10 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
     registerSceneSubtree(detailed);
     markLoadedAndCleanup();
     recordLazyAssetPerformance('detailed');
-    traceSceneRuntime('scene.lazy.load.complete', {
-      nodeId,
-      assetId: state.assetId,
-      runtimeObject: describeRuntimeObjectForTrace(nodeObjectMap.get(nodeId) ?? null),
-    });
     // Coalesced: see scheduleSceneRuntimeRefresh. Revealing several placeholders
     // in one frame must not cost several whole-scene sweeps.
     scheduleSceneRuntimeRefresh();
   } catch (error) {
-    traceSceneRuntime('scene.lazy.load.failed', {
-      nodeId,
-      assetId: state.assetId,
-      error: error instanceof Error ? error.message : String(error),
-    });
     console.warn('[SceneViewer] 延迟资源加载失败', error);
     cleanupState();
     recordLazyAssetPerformance('failed');
@@ -17117,12 +17015,6 @@ function resolveBehaviorToken(token: string, resolution: BehaviorEventResolution
   clearDelayTimer(token);
   stopBehaviorAnimation(token);
   const followUps = resolveBehaviorEvent(token, resolution);
-  traceSceneRuntime('behavior.token.resolve', {
-    token,
-    resolution,
-    followUpEventTypes: followUps.map((entry) => entry.type),
-    activeBehaviorAnimationTokens: Array.from(activeBehaviorAnimations.keys()),
-  });
   processBehaviorEvents(followUps);
   const resolver = uiBehaviorTokenResolvers.get(token);
   if (resolver) {
@@ -19811,8 +19703,6 @@ function applyRemoteMultiuserPeerSkins(entry: RemoteMultiuserPeerEntry, userId: 
     overrides = entry.defaultSkinOverrides;
   }
   const signature = getMultiuserSkinSignature(skins);
-  if (signature !== entry.lastAppliedSkinSignature) {
-  }
   const remoteProps = clampSkinComponentProps(null);
   overrides.forEach((override) => {
     if (override.slotKey in remoteProps && override.assetId) {
@@ -19876,8 +19766,6 @@ function handleRemoteMultiuserPeerSnapshot(peer: MultiuserPeerSnapshot): void {
     return;
   }
   const nextEntry = existing ?? createRemoteMultiuserPeerPlaceholderEntry(peer.state);
-  if (!existing) {
-  }
   nextEntry.signature = signature;
   nextEntry.displayName = displayName;
   nextEntry.targetState = cloneRemoteMultiuserPeerState(peer.state);
@@ -20343,6 +20231,9 @@ const behaviorRuntimeListener: BehaviorRuntimeListener = {
     syncInteractionLayersForNode(nodeId);
   },
   onSequenceFinished(event) {
+    releaseCharacterControlLock(event.sequenceId, {
+      releaseAnimation: event.status !== 'success',
+    });
     behaviorProximityRuntime.handleSequenceFinished(event.sequenceId);
     const autoTourTransition = pendingGuideTransitionAutoTourNodes.get(event.sequenceId);
     if (autoTourTransition) {
@@ -20569,16 +20460,6 @@ function updateBehaviorCollisions(): void {
       return;
     }
 
-    traceSceneRuntime('behavior.collision.enter', {
-      subjectNodeId: subject.nodeId,
-      subjectBodyId: subject.bodyId,
-      targetNodeId: nodeId,
-      targetName: node.name,
-      detectionMode,
-      collisionPoint: collisionPoint ? traceVector(collisionPoint) : null,
-      subjectObject: describeRuntimeObjectForTrace(subject.object),
-      targetObject: describeRuntimeObjectForTrace(targetObject),
-    });
     const results = triggerBehaviorAction(nodeId, 'collision', {
       payload: {
         otherNodeId: subject.nodeId,
@@ -20587,10 +20468,6 @@ function updateBehaviorCollisions(): void {
           ? { x: collisionPoint.x, y: collisionPoint.y, z: collisionPoint.z }
           : null,
       },
-    });
-    traceSceneRuntime('behavior.collision.events', {
-      targetNodeId: nodeId,
-      eventTypes: results.map((entry) => entry.type),
     });
     processBehaviorEvents(results);
   });
@@ -20705,12 +20582,6 @@ function rebindAnimationControllerForNode(nodeId: string, clipName: string | nul
   const component = node?.components?.[ANIMATION_COMPONENT_TYPE] as SceneNodeComponentState<AnimationComponentProps> | undefined;
   const runtimeObject = nodeObjectMap.get(nodeId) ?? null;
   if (!node || !component || component.enabled === false || !runtimeObject) {
-    traceRuntimeNode(nodeId, 'animation.rebind.unavailable', {
-      requestedClipName: clipName,
-      hasNode: Boolean(node),
-      hasAnimationComponent: Boolean(component),
-      componentEnabled: component?.enabled !== false,
-    });
     nodeAnimationRuntime.unregister(nodeId);
     return;
   }
@@ -20720,14 +20591,6 @@ function rebindAnimationControllerForNode(nodeId: string, clipName: string | nul
   if (currentController?.mixer.getRoot() === runtimeObject && hasRequestedClip) {
     return;
   }
-  traceRuntimeNode(nodeId, 'animation.rebind.apply', {
-    requestedClipName: clipName,
-    hasRequestedClip: Boolean(hasRequestedClip),
-    previousRoot: describeRuntimeObjectForTrace(
-      currentController?.mixer.getRoot() as THREE.Object3D | null | undefined,
-    ),
-    previousClipNames: currentController?.clips.map((clip) => clip.name) ?? [],
-  });
   const animationProps = clampAnimationComponentProps(component.props);
   const externalClips: THREE.AnimationClip[] = [];
   animationProps.animationAssetIds.forEach((assetId) => {
@@ -20742,10 +20605,6 @@ function rebindAnimationControllerForNode(nodeId: string, clipName: string | nul
     autoplay: animationProps.autoplay,
     loop: animationProps.loop,
     timeScale: animationProps.timeScale,
-  });
-  traceRuntimeNode(nodeId, 'animation.rebind.complete', {
-    requestedClipName: clipName,
-    controllerClips: nodeAnimationRuntime.get(nodeId)?.clips.map((clip) => clip.name) ?? [],
   });
 }
 
@@ -20769,14 +20628,8 @@ function collectActiveBehaviorAnimationTokensByNodeId(): Map<string, string[]> {
 }
 
 function refreshAnimationControllers(root: THREE.Object3D): void {
-  void root;
   const activeBehaviorAnimationTokensByNodeId = collectActiveBehaviorAnimationTokensByNodeId();
-  traceSceneRuntime('animation.refresh.start', {
-    nodeObjectCount: nodeObjectMap.size,
-    activeBehaviorAnimationTokensByNodeId: Object.fromEntries(activeBehaviorAnimationTokensByNodeId),
-  });
   const missingExternalAssetIds = new Set<string>();
-  const syncedNodeIds: string[] = [];
   const preservedActiveBehaviorNodeIds = new Set<string>();
   nodeObjectMap.forEach((_object, nodeId) => {
     const node = resolveNodeById(nodeId);
@@ -20795,14 +20648,6 @@ function refreshAnimationControllers(root: THREE.Object3D): void {
       && currentController?.mixer.getRoot() === runtimeObject
     ) {
       preservedActiveBehaviorNodeIds.add(nodeId);
-      syncedNodeIds.push(nodeId);
-      traceSceneRuntime('animation.refresh.preserveActiveBehavior', {
-        nodeId,
-        runtimeObject: describeRuntimeObjectForTrace(runtimeObject),
-        activeBehaviorTokens,
-        activeClipName: currentController.activeClipName,
-        clipNames: currentController.clips.map((clip) => clip.name),
-      });
       return;
     }
     const animationProps = clampAnimationComponentProps(component.props);
@@ -20824,58 +20669,21 @@ function refreshAnimationControllers(root: THREE.Object3D): void {
       loop: animationProps.loop,
       timeScale: animationProps.timeScale,
     });
-    syncedNodeIds.push(nodeId);
-    const controller = nodeAnimationRuntime.get(nodeId);
-    traceSceneRuntime('animation.refresh.entry', {
-      nodeId,
-      nodeName: node.name,
-      runtimeObject: describeRuntimeObjectForTrace(runtimeObject),
-      animationAssetIds: externalAssetIds,
-      cachedExternalAssetIds: externalAssetIds.filter((assetId) => hasCachedExternalAnimationObject(assetId)),
-      clipNames: controller?.clips.map((clip) => clip.name) ?? [],
-      defaultClipName: animationProps.defaultClipName,
-      activeClipName: controller?.activeClipName ?? null,
-      autoplay: animationProps.autoplay,
-      loop: animationProps.loop,
-    });
   });
-  const removedAnimationNodeIds = nodeAnimationRuntime.retainNodeIds(nodeObjectMap.keys());
-  const releasedActiveBehaviorNodeIds: string[] = [];
+  void nodeAnimationRuntime.retainNodeIds(nodeObjectMap.keys());
   activeBehaviorAnimationTokensByNodeId.forEach((tokens, nodeId) => {
     if (preservedActiveBehaviorNodeIds.has(nodeId)) {
       return;
     }
-    releasedActiveBehaviorNodeIds.push(nodeId);
-    traceSceneRuntime('animation.refresh.releaseInvalidatedBehavior', {
-      nodeId,
-      tokens,
-      controllerAvailable: nodeAnimationRuntime.has(nodeId),
-      reason: nodeObjectMap.has(nodeId) ? 'runtime-controller-rebuilt' : 'runtime-node-removed',
-    });
     tokens.forEach(stopBehaviorAnimation);
-  });
-  traceSceneRuntime('animation.refresh.controllers', {
-    preservedActiveBehaviorNodeIds: Array.from(preservedActiveBehaviorNodeIds),
-    removedAnimationNodeIds,
-    releasedActiveBehaviorNodeIds,
   });
   if (missingExternalAssetIds.size && viewerResourceCache) {
     const resourceCache = viewerResourceCache;
     const requestedIds = Array.from(missingExternalAssetIds);
-    traceSceneRuntime('animation.externalAssets.load.start', {
-      assetIds: requestedIds,
-    });
     void (async () => {
       await Promise.all(requestedIds.map((assetId) => (
         getOrLoadExternalAnimationObject(assetId, () => loadAssetObject(resourceCache, assetId))
       )));
-      traceSceneRuntime('animation.externalAssets.load.complete', {
-        assets: requestedIds.map((assetId) => ({
-          assetId,
-          cached: hasCachedExternalAnimationObject(assetId),
-          clipNames: collectCachedExternalAnimationClips(assetId).map((clip) => clip.name),
-        })),
-      });
       // 外部动画资产加载完成后重新同步，使外部 clip 进入对应动画节点的运行时。
       refreshAnimationControllers(root);
     })();
@@ -20883,11 +20691,6 @@ function refreshAnimationControllers(root: THREE.Object3D): void {
   refreshCharacterControllerAnimationRuntimeEntries();
   refreshCharacterPathFollowRuntimeEntries();
   refreshEffectRuntimeTickers();
-  traceSceneRuntime('animation.refresh.complete', {
-    syncedNodeIds,
-    missingExternalAssetIds: Array.from(missingExternalAssetIds),
-    characterAnimationControllerCount: characterControllerAnimationRuntime.size,
-  });
 }
 
 function collectSkinSlotOverrides(): Partial<Record<SkinSlotKey, string>> {
@@ -21039,10 +20842,6 @@ function refreshSkinRuntime(): void {
   const activeKeys = new Set<string>();
   const missingAssetIds = new Set<string>();
   const skinOverrides = collectSkinSlotOverrides();
-  traceSceneRuntime('skin.refresh.start', {
-    nodeObjectCount: nodeObjectMap.size,
-    overrideSlots: Object.keys(skinOverrides),
-  });
   const characterSkinTargetNodeIds = Object.keys(skinOverrides).length
     ? collectCharacterSkinTargetNodeIds(currentDocument)
     : new Set<string>();
@@ -21069,13 +20868,6 @@ function refreshSkinRuntime(): void {
       // Keep the currently mounted appearance while every new slot loads.
       // syncSkinRuntimeForNode() detaches old attachments before checking the
       // cache, which must never be allowed to expose a partially dressed actor.
-      traceRuntimeNode(nodeId, 'skin.mount.pending', {
-        componentId: component.id,
-        unreadySkinAssetIds,
-        assetIds: SKIN_SLOT_DESCRIPTORS
-          .map((slot) => effectiveProps[slot.key])
-          .filter((assetId): assetId is string => typeof assetId === 'string' && assetId.trim().length > 0),
-      });
       return;
     }
     syncSkinRuntimeForNode({
@@ -21086,12 +20878,6 @@ function refreshSkinRuntime(): void {
       loadAsset: (assetId) => (
         viewerResourceCache ? loadAssetObject(viewerResourceCache, assetId) : Promise.resolve(null)
       ),
-    });
-    traceRuntimeNode(nodeId, 'skin.mount.complete', {
-      componentId: component.id,
-      assetIds: SKIN_SLOT_DESCRIPTORS
-        .map((slot) => effectiveProps[slot.key])
-        .filter((assetId): assetId is string => typeof assetId === 'string' && assetId.trim().length > 0),
     });
   });
   // 多人在线远端角色使用合成的 nodeId/componentId 挂载皮肤，纳入 activeKeys 防止被清理；
@@ -21116,9 +20902,6 @@ function refreshSkinRuntime(): void {
   if (missingAssetIds.size && viewerResourceCache) {
     const resourceCache = viewerResourceCache;
     const requestedIds = Array.from(missingAssetIds);
-    traceSceneRuntime('skin.externalAssets.load.start', {
-      assetIds: requestedIds,
-    });
     void (async () => {
       await Promise.all(requestedIds.map((assetId) => (
         getOrLoadSkinAsset(assetId, () => loadAssetObject(resourceCache, assetId))
@@ -21126,12 +20909,6 @@ function refreshSkinRuntime(): void {
       if (generation !== skinRuntimeRefreshGeneration) {
         return;
       }
-      traceSceneRuntime('skin.externalAssets.load.complete', {
-        assets: requestedIds.map((assetId) => ({
-          assetId,
-          cached: getCachedSkinAsset(assetId) !== undefined,
-        })),
-      });
       // 外部换装资产加载完成后重新同步，使槽位挂件进入对应角色节点。
       refreshSkinRuntime();
       // 远端角色皮肤资产首次应用时可能未缓存而跳过挂载，加载完成后补挂。
@@ -21142,10 +20919,6 @@ function refreshSkinRuntime(): void {
       });
     })();
   }
-  traceSceneRuntime('skin.refresh.complete', {
-    activeSkinKeys: Array.from(activeKeys),
-    missingAssetIds: Array.from(missingAssetIds),
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -21266,42 +21039,17 @@ function acquireCharacterBehaviorPoseLock(
   poseOffset: { x: number; y: number; z: number },
   exitAnchorNodeId: string | null,
 ): boolean {
-  traceSceneRuntime('pose.lock.acquire.start', {
-    animationNodeId,
-    token,
-    anchorNodeId,
-    exitAnchorNodeId,
-    poseOffset,
-  });
   const ownerNodeId = characterControllerAnimationRuntime
     .getControllerNodeIdsForAnimationNode(animationNodeId)[0] ?? null;
   if (!ownerNodeId) {
-    traceSceneRuntime('pose.lock.acquire.failed', {
-      animationNodeId,
-      token,
-      reason: 'owner-node-missing',
-    });
     return false;
   }
   const object = resolveMoveToSubjectObject(ownerNodeId);
   if (!object) {
-    traceSceneRuntime('pose.lock.acquire.failed', {
-      animationNodeId,
-      token,
-      ownerNodeId,
-      reason: 'owner-object-missing',
-    });
     return false;
   }
   const anchorObject = anchorNodeId ? nodeObjectMap.get(anchorNodeId) ?? null : null;
   if (anchorNodeId && !anchorObject) {
-    traceSceneRuntime('pose.lock.acquire.failed', {
-      animationNodeId,
-      token,
-      ownerNodeId,
-      anchorNodeId,
-      reason: 'anchor-missing',
-    });
     return false;
   }
   const exitAnchorObject = exitAnchorNodeId ? nodeObjectMap.get(exitAnchorNodeId) ?? null : null;
@@ -21326,12 +21074,6 @@ function acquireCharacterBehaviorPoseLock(
     },
   });
   if (!acquired) {
-    traceSceneRuntime('pose.lock.acquire.failed', {
-      animationNodeId,
-      token,
-      ownerNodeId,
-      reason: 'runtime-rejected',
-    });
     return false;
   }
 
@@ -21345,17 +21087,6 @@ function acquireCharacterBehaviorPoseLock(
   if (typeof bodyId === 'number') {
     acquireCharacterBehaviorCollisionLock(token, bodyId);
   }
-  traceSceneRuntime('pose.lock.acquire.complete', {
-    animationNodeId,
-    token,
-    ownerNodeId,
-    bodyId,
-    anchorNodeId,
-    exitAnchorNodeId,
-    ownerObject: describeRuntimeObjectForTrace(object),
-    anchorObject: describeRuntimeObjectForTrace(anchorObject),
-    exitAnchorObject: describeRuntimeObjectForTrace(exitAnchorObject),
-  });
   return true;
 }
 
@@ -21404,10 +21135,6 @@ function releaseCharacterBehaviorCollisionLock(token: string, bodyId: number): v
 }
 
 function releaseCharacterBehaviorPoseLock(token: string, restorePosition = true): void {
-  traceSceneRuntime('pose.lock.release.start', {
-    token,
-    restorePosition,
-  });
   const exitState = characterBehaviorPoseExitStates.get(token);
   if (exitState) {
     if (restorePosition) {
@@ -21438,16 +21165,6 @@ function releaseCharacterBehaviorPoseLock(token: string, restorePosition = true)
           exitPose.position,
           alignedQuaternion,
         );
-        traceSceneRuntime('pose.lock.release.exitPose', {
-          token,
-          ownerNodeId: exitState.ownerNodeId,
-          position: {
-            x: exitPose.position.x,
-            y: exitPose.position.y,
-            z: exitPose.position.z,
-          },
-          usedExitAnchor: exitPose.usedExitAnchor,
-        });
       } else {
         console.warn('[SceneViewer] Character pose exit could not resolve a safe standing pose.', {
           token,
@@ -21469,10 +21186,6 @@ function releaseCharacterBehaviorPoseLock(token: string, restorePosition = true)
     }
   }
   characterPoseLockRuntime.release(token);
-  traceSceneRuntime('pose.lock.release.complete', {
-    token,
-    hadExitState: Boolean(exitState),
-  });
 }
 
 function clearCharacterBehaviorPoseExitStates(): void {
@@ -21970,26 +21683,6 @@ function beginMoveToEvent(
   subjectTargetPose: ReturnType<typeof buildMoveToTargetPose>,
 ): void {
   const resolvedSubjectNodeId = subjectNodeId ?? '';
-  traceSceneRuntime('behavior.moveTo.begin', {
-    targetNodeId,
-    targetName: resolveNodeById(targetNodeId)?.name ?? null,
-    subjectType,
-    subjectNodeId,
-    kinetics: Boolean(event.kinetics),
-    targetPose: {
-      position: traceVector(targetPose.position),
-      forward: traceVector(targetPose.forward),
-      up: traceVector(targetPose.up),
-    },
-    subjectTargetPose: {
-      position: traceVector(subjectTargetPose.position),
-      forward: traceVector(subjectTargetPose.forward),
-      up: traceVector(subjectTargetPose.up),
-    },
-    subjectObject: describeRuntimeObjectForTrace(
-      subjectNodeId ? resolveMoveToSubjectObject(subjectNodeId) : null,
-    ),
-  });
   resetMoveToRuntimeSession(moveToRuntimeSession);
   moveToRuntimeSession.active = true;
   moveToRuntimeSession.token = event.token;
@@ -22028,12 +21721,6 @@ function beginMoveToEvent(
     } else {
       syncMoveToControlledCharacterCamera(subjectType, subjectNodeId);
     }
-    traceSceneRuntime('behavior.moveTo.teleported', {
-      targetNodeId,
-      subjectType,
-      subjectNodeId,
-      finalPose: getMoveToSubjectCurrentPose(resolvedSubjectNodeId),
-    });
     finalizeMoveToSession({ type: 'continue' });
   }
 }
@@ -22041,22 +21728,7 @@ function beginMoveToEvent(
 function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>): void {
   const targetNodeId = event.targetNodeId || event.nodeId;
   const targetObject = targetNodeId ? nodeObjectMap.get(targetNodeId) ?? null : null;
-  traceSceneRuntime('behavior.moveTo.start', {
-    sequenceId: event.sequenceId,
-    behaviorSequenceId: event.behaviorSequenceId,
-    behaviorId: event.behaviorId,
-    nodeId: event.nodeId,
-    targetNodeId,
-    targetName: resolveNodeById(targetNodeId)?.name ?? null,
-    targetObject: describeRuntimeObjectForTrace(targetObject),
-    controlledCharacterNodeId: resolveDefaultControlledCharacterNodeId(),
-    vehicleActive: vehicleDriveStateBridge.active,
-  });
   if (!targetObject) {
-    traceSceneRuntime('behavior.moveTo.failed', {
-      targetNodeId,
-      reason: 'target-object-missing',
-    });
     resolveBehaviorToken(event.token, { type: 'fail', message: '未找到目标节点' });
     return;
   }
@@ -22067,20 +21739,9 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
   });
   const subjectNodeId = subjectType === 'camera' ? null : resolveMoveToSubjectNodeId();
   if (subjectType !== 'camera' && !subjectNodeId) {
-    traceSceneRuntime('behavior.moveTo.failed', {
-      targetNodeId,
-      subjectType,
-      reason: 'subject-node-missing',
-    });
     resolveBehaviorToken(event.token, { type: 'fail', message: '没有可移动的主控对象' });
     return;
   }
-  traceSceneRuntime('behavior.moveTo.resolved', {
-    targetNodeId,
-    subjectType,
-    subjectNodeId,
-    subjectPose: subjectNodeId ? getMoveToSubjectCurrentPose(subjectNodeId) : null,
-  });
   // 位移生效前先记录当前位置；角色表面探测是异步的，快照必须早于探测。
   captureMoveToSubjectRestorePose(subjectType, subjectNodeId);
   const resolutionVersion = ++moveToTargetResolutionVersion;
@@ -22090,12 +21751,6 @@ function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to
   }
   void resolveMoveToCharacterTargetPoseForEvent(subjectNodeId, targetPose).then((subjectTargetPose) => {
     if (resolutionVersion !== moveToTargetResolutionVersion) {
-      traceSceneRuntime('behavior.moveTo.resolve.stale', {
-        targetNodeId,
-        subjectNodeId,
-        resolutionVersion,
-        latestResolutionVersion: moveToTargetResolutionVersion,
-      });
       return;
     }
     beginMoveToEvent(event, targetNodeId, targetPose, subjectType, subjectNodeId, subjectTargetPose);
@@ -22134,7 +21789,6 @@ function handlePlayAnimationEvent(event: Extract<BehaviorRuntimeEvent, { type: '
     warnFailedToLockPose: () => console.warn('Play animation skipped: unable to lock character pose.'),
     scheduleAnimationRetry: (callback, delayMs) => setTimeout(callback, delayMs),
     cancelAnimationRetry: (handle) => clearTimeout(handle),
-    trace: traceSceneRuntime,
   });
 }
 
@@ -23076,7 +22730,7 @@ function resolveJoystickCharacterInput(x: number = characterPadInput.rawX, y: nu
 }
 
 function updateCharacterAuthorityInputFromKeys(): void {
-  if (watchExclusiveUiActive.value) {
+  if (watchExclusiveUiActive.value || characterControlLocked.value) {
     characterDesiredInputYaw = null;
     characterAuthorityInput.moveX = 0;
     characterAuthorityInput.moveZ = 0;
@@ -23179,7 +22833,7 @@ function applyCharacterHoldActionState(slot: CharacterAnimationSlot, pressed: bo
 }
 
 function triggerCharacterJumpAction(): void {
-  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value || characterControlLocked.value) {
     return;
   }
   clearCharacterActionJumpReleaseTimer();
@@ -23193,7 +22847,7 @@ function triggerCharacterJumpAction(): void {
 }
 
 function triggerCharacterSlotAnimation(slot: CharacterAnimationSlot): void {
-  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value || characterControlLocked.value) {
     return;
   }
   const controlledNodeId = resolveDefaultControlledCharacterNodeId();
@@ -23249,7 +22903,7 @@ function resetCharacterActionButtonState(): void {
 }
 
 function handleCharacterActionButtonPressStart(slot: CharacterAnimationSlot): void {
-  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value || characterControlLocked.value) {
     return;
   }
   const activeTourNodeId = activeCharacterAutoTourNodeIds.values().next().value;
@@ -23268,7 +22922,7 @@ function handleCharacterActionButtonPressEnd(slot: CharacterAnimationSlot): void
 }
 
 function handleCharacterActionButtonTap(slot: CharacterAnimationSlot): void {
-  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value || characterControlLocked.value) {
     return;
   }
   const activeTourNodeId = activeCharacterAutoTourNodeIds.values().next().value;
@@ -23286,13 +22940,7 @@ function handleCharacterActionButtonTap(slot: CharacterAnimationSlot): void {
 }
 
 function setCharacterKeyState(key: string, pressed: boolean): void {
-  if (watchExclusiveUiActive.value || gameplayInputBlocked.value) {
-    traceSceneRuntime('input.character.key.ignored', {
-      key,
-      pressed,
-      watchExclusiveUiActive: watchExclusiveUiActive.value,
-      gameplayInputBlocked: gameplayInputBlocked.value,
-    });
+  if (watchExclusiveUiActive.value || gameplayInputBlocked.value || characterControlLocked.value) {
     return;
   }
   const normalized = key.toLowerCase();
@@ -23316,23 +22964,8 @@ function setCharacterKeyState(key: string, pressed: boolean): void {
   } else {
     return;
   }
-  const previous = characterKeyState[stateKey];
   characterKeyState[stateKey] = pressed;
   updateCharacterAuthorityInputFromKeys();
-  if (previous !== pressed) {
-    traceSceneRuntime('input.character.key', {
-      key,
-      stateKey,
-      pressed,
-      keyState: { ...characterKeyState },
-      authority: {
-        moveX: characterAuthorityInput.moveX,
-        moveZ: characterAuthorityInput.moveZ,
-        turn: characterAuthorityInput.turn,
-        gait: characterAuthorityInput.gait,
-      },
-    });
-  }
 }
 
 function updateVehicleKeyboardSteeringTarget(): void {
@@ -23449,12 +23082,6 @@ function handleWindowKeyDown(event: KeyboardEvent): void {
       || CHARACTER_CONTROL_KEY_NAMES.has(event.key.toLowerCase())
     )
   ) {
-    traceSceneRuntime('input.character.keydown.blocked', {
-      key: event.key,
-      code: event.code,
-      deadlineMs: gameplayInputBlockRuntime.getDeadlineMs(),
-      keyState: { ...characterKeyState },
-    });
     event.preventDefault();
     return;
   }
@@ -26642,21 +26269,6 @@ async function handleRestoreControlNodeEvent(
 }
 
 function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
-  traceSceneRuntime('behavior.event', {
-    eventType: event.type,
-    nodeId: typeof (event as { nodeId?: unknown }).nodeId === 'string'
-      ? (event as { nodeId: string }).nodeId
-      : null,
-    sequenceId: typeof (event as { sequenceId?: unknown }).sequenceId === 'string'
-      ? (event as { sequenceId: string }).sequenceId
-      : null,
-    behaviorSequenceId: typeof (event as { behaviorSequenceId?: unknown }).behaviorSequenceId === 'string'
-      ? (event as { behaviorSequenceId: string }).behaviorSequenceId
-      : null,
-    behaviorId: typeof (event as { behaviorId?: unknown }).behaviorId === 'string'
-      ? (event as { behaviorId: string }).behaviorId
-      : null,
-  });
   switch (event.type) {
     case 'delay':
       handleDelayEvent(event);
@@ -26786,29 +26398,17 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
     case 'block-input':
       beginGameplayInputBlock(event.durationSeconds);
       break;
+    case 'lock-character-and-move':
+      beginCharacterControlMove(event);
+      break;
     case 'sequence-complete':
       resetLanternOverlay();
-      traceSceneRuntime('behavior.sequence.complete', {
-        sequenceId: event.sequenceId,
-        behaviorSequenceId: event.behaviorSequenceId,
-        nodeId: event.nodeId,
-        status: event.status,
-        behaviorId: event.behaviorId,
-        message: event.message ?? null,
-      });
       if (event.status === 'failure' || event.status === 'aborted') {
         console.warn('行为序列结束', event);
       }
       break;
     case 'sequence-error':
       resetLanternOverlay();
-      traceSceneRuntime('behavior.sequence.error', {
-        sequenceId: event.sequenceId,
-        behaviorSequenceId: event.behaviorSequenceId,
-        nodeId: event.nodeId,
-        behaviorId: event.behaviorId,
-        message: event.message,
-      });
       console.error('行为序列执行出错', event.message);
       break;
     default:
@@ -27922,6 +27522,7 @@ function resetSceneDownloadState(): void {
 
 function resetScenePreviewRuntimeState(): void {
   resetGameplayInputBlock();
+  resetCharacterControlLocks();
   teardownRenderer();
   resetRemovedSkyState();
   clearSceneInitState();
@@ -28046,14 +27647,6 @@ async function startRenderIfReady() {
   initializeToken += 1;
   const token = initializeToken;
   beginSceneSwitchTransition(token);
-  traceSceneRuntime('viewer.initialize.start', {
-    token,
-    projectId: props.projectId ?? null,
-    packageUrl: props.packageUrl ?? null,
-    sceneId: payload.document.id ?? null,
-    sceneName: payload.document.name ?? null,
-    skinSelectionReady: props.skinsReady,
-  });
 
   try {
     await ensureRendererContext(canvas);
@@ -28075,36 +27668,18 @@ async function startRenderIfReady() {
       token,
     );
     if (!warmReady) {
-      traceSceneRuntime('viewer.initialize.aborted', {
-        token,
-        stage: 'warmRuntimePrefabAssetsForSceneEntry',
-      });
       return;
     }
     const rendered = await commitSceneEntryRendering(preparedPayload, canvas, token);
     if (rendered) {
       hasRenderedSceneOnce = true;
-      traceSceneRuntime('viewer.initialize.loaded', {
-        token,
-        sceneId: payload.document.id ?? null,
-      });
       emit('loaded');
     } else {
-      traceSceneRuntime('viewer.initialize.renderNotCommitted', {
-        token,
-        sceneId: payload.document.id ?? null,
-      });
     }
   } catch (initializationError) {
     if (initializationError instanceof CooperativeTaskAbortedError) {
       return;
     }
-    traceSceneRuntime('viewer.initialize.failed', {
-      token,
-      errorName: initializationError instanceof Error ? initializationError.name : typeof initializationError,
-      errorMessage: initializationError instanceof Error ? initializationError.message : String(initializationError),
-      stack: initializationError instanceof Error ? initializationError.stack ?? null : null,
-    });
     console.error('Renderer initialization failed', initializationError);
     console.error(initializationError);
     if (isCurrentInitializationToken(token)) {
@@ -28322,6 +27897,7 @@ function teardownRenderer() {
   previewComponentManager.reset();
   resetBehaviorRuntime();
   resetGameplayInputBlock();
+  resetCharacterControlLocks();
   resetBehaviorProximity();
   activeBehaviorDelayTimers.forEach((handle) => clearTimeout(handle));
   activeBehaviorDelayTimers.clear();
@@ -28957,12 +28533,6 @@ async function mountGraphAndSyncSubsystems(
   camera: THREE.PerspectiveCamera,
   token: number,
 ): Promise<void> {
-  traceSceneRuntime('scene.mount.start', {
-    sceneId: payload.document.id ?? null,
-    sceneName: payload.document.name ?? null,
-    nodeCount: collectSceneNodesForRuntimeTrace(payload.document).length,
-    runtimeObject: describeRuntimeObjectForTrace(root),
-  });
   sceneGraphRoot = root;
   renderContext?.scene?.add(root);
 
@@ -29265,13 +28835,6 @@ async function mountGraphAndSyncSubsystems(
     currentTotal: 4,
     currentLabel: '',
     active: false,
-  });
-  traceSceneRuntime('scene.mount.ready', {
-    sceneId: payload.document.id ?? null,
-    sceneName: payload.document.name ?? null,
-    nodeObjectCount: nodeObjectMap.size,
-    animationControllerCount: nodeAnimationRuntime.size,
-    renderContextReady: Boolean(renderContext),
   });
 }
 
@@ -30384,6 +29947,7 @@ function cleanupRuntime(): void {
   dismissBehaviorBubble({ type: 'continue' });
   removeBehaviorRuntimeListener(behaviorRuntimeListener);
   resetGameplayInputBlock();
+  resetCharacterControlLocks();
   teardownRenderer();
   if (resizeListener) {
     uni.offWindowResize(handleResize);

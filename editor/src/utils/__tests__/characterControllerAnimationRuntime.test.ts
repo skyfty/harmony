@@ -661,7 +661,6 @@ describe('CharacterControllerAnimationRuntimeManager', () => {
     const motorState = createCharacterMotorState(true)
     const characterRuntime = new CharacterControllerAnimationRuntimeManager()
     const activeBehaviorAnimations = new Map<string, () => void>()
-    const traceEvents: Array<{ step: string; details: Record<string, unknown> }> = []
     let input: CharacterControllerAnimationInputState = {
       moveX: 0,
       moveZ: 1,
@@ -685,9 +684,6 @@ describe('CharacterControllerAnimationRuntimeManager', () => {
       resolveCharacterMotorState: () => motorState,
       interruptBehaviorAnimations: (_nodeId: string, tokens: readonly string[]) => {
         tokens.forEach(stopBehaviorAnimation)
-      },
-      trace: (step: string, details: Record<string, unknown>) => {
-        traceEvents.push({ step, details })
       },
     }
 
@@ -738,28 +734,13 @@ describe('CharacterControllerAnimationRuntimeManager', () => {
     characterRuntime.update(host, 1200)
     expect(characterRuntime.getBehaviorOverrideTokens('animation')).toEqual(['behavior-animation:animation'])
     expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Sit')
-    expect(traceEvents).toContainEqual(expect.objectContaining({
-      step: 'character.behaviorOverride.movement.deferred',
-      details: expect.objectContaining({
-        reason: 'movement-already-held-at-acquire',
-      }),
-    }))
 
     input = { ...input, moveZ: 0, gait: 'analog' }
     characterRuntime.update(host, 1250)
-    expect(traceEvents).toContainEqual(expect.objectContaining({
-      step: 'character.behaviorOverride.neutral.armed',
-    }))
     input = { ...input, moveZ: 1, gait: 'walk' }
     characterRuntime.update(host, 1260)
     expect(characterRuntime.getBehaviorOverrideTokens('animation')).toEqual(['behavior-animation:animation'])
     expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Sit')
-    expect(traceEvents).toContainEqual(expect.objectContaining({
-      step: 'character.behaviorOverride.movement.deferred',
-      details: expect.objectContaining({
-        reason: 'neutral-too-brief',
-      }),
-    }))
 
     input = { ...input, moveZ: 0, gait: 'analog' }
     characterRuntime.update(host, 1300)
@@ -769,9 +750,6 @@ describe('CharacterControllerAnimationRuntimeManager', () => {
     expect(characterRuntime.getBehaviorOverrideTokens('animation')).toEqual([])
     expect(activeBehaviorAnimations.size).toBe(0)
     expect(nodeAnimationRuntime.get('animation')?.activeClipName).toBe('Walk')
-    expect(traceEvents).toContainEqual(expect.objectContaining({
-      step: 'character.behaviorOverride.movement.interrupted',
-    }))
   })
 
   it('releases a waited one-shot at completion and resumes controller idle', () => {
