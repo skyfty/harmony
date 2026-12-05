@@ -8900,6 +8900,7 @@ function setCameraOffsetOverride(
 	distance: number,
 	height: number,
 	cameraFront = false,
+	immediate = false,
 ): void {
 	const targetNodeId = nodeId.trim()
 	if (!targetNodeId) {
@@ -8911,13 +8912,17 @@ function setCameraOffsetOverride(
 	if (!base) {
 		return
 	}
+	const targetDistance = Math.max(0.1, distance)
+	const targetHeight = Math.max(0, height)
+	const targetFrontBlend = cameraFront ? 1 : 0
+	const existing = cameraOffsetOverrides.get(targetNodeId)
 	cameraOffsetOverrides.set(targetNodeId, {
-		distance: base.distance,
-		height: base.height,
-		targetDistance: Math.max(0.1, distance),
-		targetHeight: Math.max(0, height),
-		frontBlend: cameraOffsetOverrides.get(targetNodeId)?.frontBlend ?? 0,
-		targetFrontBlend: cameraFront ? 1 : 0,
+		distance: immediate ? targetDistance : base.distance,
+		height: immediate ? targetHeight : base.height,
+		targetDistance,
+		targetHeight,
+		frontBlend: immediate ? targetFrontBlend : existing?.frontBlend ?? 0,
+		targetFrontBlend,
 		kind: 'offset',
 	})
 }
@@ -9374,6 +9379,9 @@ function updateCharacterFollowCamera(
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
 	if (!controlledNodeId) {
 		resetCharacterFollowCameraState()
+		return false
+	}
+	if (characterPoseLockRuntime.isNodeLocked(controlledNodeId) && !immediate) {
 		return false
 	}
 	const protagonistObject = findDefaultControlledCharacterObject()
@@ -11544,7 +11552,11 @@ function handleCameraOffsetEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
 		event.cameraFollowDistance,
 		event.cameraFollowHeight,
 		event.cameraFront,
+		true,
 	)
+	if (camera) {
+		updateCharacterFollowCamera(0, camera, true)
+	}
 	resolveBehaviorToken(event.token, { type: 'continue' })
 }
 
