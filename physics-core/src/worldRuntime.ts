@@ -20,7 +20,11 @@ import type {
   PhysicsVehicleInputCommand,
   PhysicsWorldSettings,
 } from './types'
-import type { PhysicsCharacterMotorFrameState, PhysicsStepFrame } from './protocol'
+import type {
+  PhysicsCharacterMotorFrameState,
+  PhysicsStepFrame,
+  PhysicsStepTimings,
+} from './protocol'
 import {
   stepPhysicsVehicleSpeedGovernor,
   shouldWakePhysicsVehicle,
@@ -38,6 +42,26 @@ const PARKED_VEHICLE_BRAKE_THRESHOLD = 0.95
 const PARKED_VEHICLE_THROTTLE_DEADZONE = 0.01
 const PARKED_VEHICLE_SPEED_THRESHOLD_MPS = 0.35
 const PARKED_VEHICLE_STABLE_SECONDS = 1
+
+function resolvePhysicsStepNowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+function createPhysicsStepTimings(): PhysicsStepTimings {
+  return {
+    totalMs: 0,
+    applyVehicleInputsMs: 0,
+    applyCharacterInputsMs: 0,
+    characterGroundProbeMs: 0,
+    characterMotorMs: 0,
+    stepWorldMs: 0,
+    holdParkedVehiclesMs: 0,
+    readFrameMs: 0,
+    collectContactsMs: 0,
+  }
+}
 
 export type PhysicsWorldBodyState<TBody> = {
   desc: PhysicsBodyDesc
@@ -126,17 +150,31 @@ export abstract class PhysicsWorldBase<
       return createEmptyPhysicsStepFrame(this.frame)
     }
 
+    const stepStartedAt = resolvePhysicsStepNowMs()
+    const timings = createPhysicsStepTimings()
     this.frame += 1
+
+    let sectionStartedAt = stepStartedAt
     this.applyVehicleInputs()
-    const characterMotorStates = this.applyCharacterInputs(deltaMs)
+    timings.applyVehicleInputsMs = resolvePhysicsStepNowMs() - sectionStartedAt
+
+    sectionStartedAt = resolvePhysicsStepNowMs()
+    const characterMotorStates = this.applyCharacterInputs(deltaMs, timings)
+    timings.applyCharacterInputsMs = resolvePhysicsStepNowMs() - sectionStartedAt
     this.lastContactNormalByBodyId.clear()
 
     const deltaSeconds = Math.max(0, deltaMs) / 1000
     if (deltaSeconds > 0) {
+      sectionStartedAt = resolvePhysicsStepNowMs()
       this.stepWorld(deltaSeconds)
+      timings.stepWorldMs = resolvePhysicsStepNowMs() - sectionStartedAt
+
+      sectionStartedAt = resolvePhysicsStepNowMs()
       this.holdParkedVehicles(deltaSeconds)
+      timings.holdParkedVehiclesMs = resolvePhysicsStepNowMs() - sectionStartedAt
     }
 
+    sectionStartedAt = resolvePhysicsStepNowMs()
     const bodyCount = this.scene.bodies.length
     const bodyTransforms = new Float32Array(bodyCount * 8)
     const bodyMeta = new Uint32Array(bodyCount)
@@ -170,8 +208,6 @@ export abstract class PhysicsWorldBase<
       bodySleeping[index] = physicsBody && this.isBodySleeping(physicsBody) ? 1 : 0
     })
 
-    const contacts = this.collectContacts()
-
     const totalWheelCount = this.scene.vehicles.reduce((count, vehicle) => count + vehicle.wheels.length, 0)
     const wheelTransforms = new Float32Array(totalWheelCount * 9)
     let wheelOffset = 0
@@ -196,6 +232,12 @@ export abstract class PhysicsWorldBase<
         wheelOffset += 1
       }
     })
+    timings.readFrameMs = resolvePhysicsStepNowMs() - sectionStartedAt
+
+    sectionStartedAt = resolvePhysicsStepNowMs()
+    const contacts = this.collectContacts()
+    timings.collectContactsMs = resolvePhysicsStepNowMs() - sectionStartedAt
+    timings.totalMs = resolvePhysicsStepNowMs() - stepStartedAt
 
     return {
       frame: this.frame,
@@ -209,6 +251,7 @@ export abstract class PhysicsWorldBase<
       bodySleeping,
       contacts: contacts.length ? contacts : undefined,
       characterMotorStates,
+      timings,
     }
   }
 
@@ -320,7 +363,10 @@ export abstract class PhysicsWorldBase<
     })
   }
 
-  protected applyCharacterInputs(deltaMs: number): PhysicsCharacterMotorFrameState[] {
+  protected applyCharacterInputs(
+    deltaMs: number,
+    timings?: PhysicsStepTimings,
+  ): PhysicsCharacterMotorFrameState[] {
     const characterMotorStates: PhysicsCharacterMotorFrameState[] = []
     if (!this.characters.size) {
       return characterMotorStates
@@ -338,7 +384,12 @@ export abstract class PhysicsWorldBase<
       }
       const contactNormal = this.lastContactNormalByBodyId.get(characterState.bodyId) ?? null
       const contactNormalY = contactNormal?.[1] ?? null
+      const groundProbeStartedAt = resolvePhysicsStepNowMs()
       const probe = this.resolveCharacterGroundProbe(characterState)
+      if (timings) {
+        timings.characterGroundProbeMs += resolvePhysicsStepNowMs() - groundProbeStartedAt
+      }
+      const motorStartedAt = resolvePhysicsStepNowMs()
       const stepResult = stepPhysicsCharacterMotor(characterState.desc, characterState.motorState, {
         moveX: input.moveX,
         moveZ: input.moveZ,
@@ -354,6 +405,9 @@ export abstract class PhysicsWorldBase<
         contactNormalY,
         contactNormal,
       })
+      if (timings) {
+        timings.characterMotorMs += resolvePhysicsStepNowMs() - motorStartedAt
+      }
       this.applyCharacterStep(characterState, stepResult)
       characterMotorStates.push({
         characterId: characterState.desc.characterId,

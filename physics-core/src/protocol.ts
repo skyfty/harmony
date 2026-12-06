@@ -30,6 +30,19 @@ export type PhysicsStepFrame = {
   bodySleeping?: Uint8Array
   contacts?: PhysicsContactEvent[]
   characterMotorStates?: PhysicsCharacterMotorFrameState[]
+  timings?: PhysicsStepTimings
+}
+
+export type PhysicsStepTimings = {
+  totalMs: number
+  applyVehicleInputsMs: number
+  applyCharacterInputsMs: number
+  characterGroundProbeMs: number
+  characterMotorMs: number
+  stepWorldMs: number
+  holdParkedVehiclesMs: number
+  readFrameMs: number
+  collectContactsMs: number
 }
 
 export type PhysicsCharacterMotorFrameState = {

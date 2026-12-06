@@ -14377,14 +14377,31 @@ function stepSceneryPhysicsBridge(delta: number): void {
         ? scenePerformanceProbe.now()
         : 0;
       if (scenePerformanceProbe.enabled) {
+        const roundTripMs = performanceStepRepliedAt - performanceStepRequestedAt;
         scenePerformanceProbe.recordEvent(
           'physicsBridge.stepRoundTrip',
-          performanceStepRepliedAt - performanceStepRequestedAt,
+          roundTripMs,
           {
             bodyCount: frame.bodyCount,
             contactCount: frame.contacts?.length ?? 0,
           },
         );
+        if (frame.timings) {
+          scenePerformanceProbe.recordEvent(
+            'physicsBridge.coreStep',
+            frame.timings.totalMs,
+            frame.timings,
+          );
+          scenePerformanceProbe.recordEvent(
+            'physicsBridge.completionDelay',
+            Math.max(0, roundTripMs - frame.timings.totalMs),
+            {
+              roundTripMs,
+              coreStepMs: frame.timings.totalMs,
+              note: 'Wall-clock request-to-reply delay; may overlap rendering and is not additive CPU time.',
+            },
+          );
+        }
         scenePerformanceProbe.increment('physicsBridge.steps');
       }
       consumeSceneryPhysicsBridgeStepFrame(frame);
@@ -28886,6 +28903,7 @@ function startRenderLoop(
   }
 
   let accumulatedDelta = 0;
+  let previousPerformanceMoving: boolean | null = null;
 
   renderScope.run(() => {
     watchEffect((onCleanup) => {
@@ -29002,13 +29020,17 @@ function startRenderLoop(
           stepPhysicsWorld(deltaSeconds);
           markPerformanceStage('vehicleAndLocalPhysics');
           syncSceneryPhysicsBridgeVehicleInput();
+          markPerformanceStage('vehicleInputScheduling');
           // Integrate the current joystick turn before sending the character
           // input, otherwise physics receives the previous frame's yaw.
           characterResolvedInputYaw = resolveSceneryCharacterInputYaw(deltaSeconds);
+          markPerformanceStage('characterInputResolution');
           syncSceneryPhysicsBridgeCharacterInput();
+          markPerformanceStage('characterInputScheduling');
           syncSceneryPhysicsBridgeBodyTransforms();
+          markPerformanceStage('bodyTransformScheduling');
           stepSceneryPhysicsBridge(deltaSeconds);
-          markPerformanceStage('physicsBridgeScheduling');
+          markPerformanceStage('physicsStepScheduling');
           updateCharacterPhysicsBridgeVisuals(deltaSeconds);
           markPerformanceStage('characterVisualInterpolation');
           // Also run while a non-zero speed is still displayed, so removing the last
@@ -29181,6 +29203,28 @@ function startRenderLoop(
           || characterAuthorityInput.crouch
           || characterAuthorityInput.interact
         );
+        if (
+          scenePerformanceProbe.enabled
+          && previousPerformanceMoving !== null
+          && previousPerformanceMoving !== performanceMoving
+        ) {
+          console.log(formatHarmonyPerfLog({
+            schema: 'harmony.viewer.performance.v1',
+            time: new Date().toISOString(),
+            event: 'motion.changed',
+            moving: performanceMoving,
+            controlledCharacterNodeId: characterInputYawNodeId,
+            input: {
+              moveX: characterAuthorityInput.moveX,
+              moveZ: characterAuthorityInput.moveZ,
+              turn: characterAuthorityInput.turn,
+              jump: characterAuthorityInput.jump,
+              crouch: characterAuthorityInput.crouch,
+              interact: characterAuthorityInput.interact,
+            },
+          }));
+        }
+        previousPerformanceMoving = performanceMoving;
         const adaptivePerformanceNow = typeof performance !== 'undefined'
           && typeof performance.now === 'function'
           ? performance.now()
