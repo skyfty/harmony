@@ -5,6 +5,7 @@ import {
   createScenePerformanceProbe,
   formatHarmonyPerfLog,
   resolveHarmonyPerfDebugEnabled,
+  resolveScenePerformanceBottleneck,
   summarizeNumericSamples,
 } from '../common/utils/scenePerformanceProbe.ts'
 
@@ -34,6 +35,18 @@ test('summarizes frame distributions without mutating the samples', () => {
     max: 40,
   })
   assert.deepEqual(samples, [8, 16, 24, 40])
+})
+
+test('identifies the highest-p95 frame stage as the CPU bottleneck', () => {
+  assert.deepEqual(resolveScenePerformanceBottleneck({
+    render: { avg: 4, p50: 4, p95: 7, max: 8 },
+    runtimeAnimations: { avg: 12, p50: 11, p95: 20, max: 24 },
+    physicsBridgeScheduling: { avg: 2, p50: 2, p95: 4, max: 6 },
+  }, 32), {
+    stage: 'runtimeAnimations',
+    p95Ms: 20,
+    shareOfCpuFrameP95: 0.63,
+  })
 })
 
 test('flushes aggregate stages and async measurements as a parseable string', () => {

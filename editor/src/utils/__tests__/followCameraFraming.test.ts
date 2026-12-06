@@ -155,6 +155,44 @@ describe('camera framing constraint', () => {
     expect(params.target.distanceTo(originalTarget)).toBeGreaterThan(0)
   })
 
+  it('recenters an actor that drifts into the viewer center band', () => {
+    const bounds = createActorBounds()
+    const camera = new THREE.PerspectiveCamera(55, 0.47, 0.1, 1000)
+    camera.position.set(0, 3.4, -5.1)
+    const lookTarget = new THREE.Vector3(1.8, 0.85, 0)
+    camera.lookAt(lookTarget)
+    camera.updateMatrixWorld(true)
+    const actorCenter = bounds.getCenter(new THREE.Vector3())
+    const initialProjection = actorCenter.clone().project(camera)
+    expect(Math.abs(initialProjection.x)).toBeGreaterThan(0.22)
+
+    const constraint = new CameraFramingConstraint({
+      worldBounds: bounds,
+      safeArea: {
+        minNdcX: -0.22,
+        maxNdcX: 0.22,
+        minNdcY: -0.72,
+        maxNdcY: 0.38,
+        activationRatio: 0.96,
+        releaseRatio: 0.86,
+        releaseDelaySeconds: 0.12,
+      },
+      targetMaxSpeedMps: 12,
+    })
+    constraint.setHoldEngaged(true)
+    const poseConstraint = constraint.createPoseConstraint()
+    const params = createPoseParams(camera, bounds, lookTarget)
+
+    for (let frame = 0; frame < 30; frame += 1) {
+      poseConstraint(params)
+      camera.lookAt(params.target)
+    }
+
+    camera.updateMatrixWorld(true)
+    const correctedProjection = actorCenter.clone().project(camera)
+    expect(Math.abs(correctedProjection.x)).toBeLessThanOrEqual(0.08)
+  })
+
   it('limits target recentering speed when framing engages', () => {
     const bounds = createActorBounds(
       new THREE.Vector3(-0.42, 0, -0.42),

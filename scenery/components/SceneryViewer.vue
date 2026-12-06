@@ -2763,10 +2763,7 @@ function applyViewerRenderBudget(): void {
     profile: activeDeviceAdaptationProfile,
     memoryState: runtimeMemoryGuard.state.state,
   });
-  const pixelRatio = viewerAdaptivePerformanceMode === 'reduced-resolution'
-    ? Math.min(budget.pixelRatio, viewerAdaptivePerformance.reducedPixelRatioCap)
-    : budget.pixelRatio;
-  context.renderer.setPixelRatio(pixelRatio);
+  context.renderer.setPixelRatio(budget.pixelRatio);
   context.renderer.shadowMap.enabled = budget.shadowsEnabled
     && viewerAdaptivePerformanceMode === 'full';
 }
@@ -3833,7 +3830,16 @@ const characterCameraFollowGroundNormalScratch = new THREE.Vector3(0, 1, 0);
 const characterCameraFollowOffsetScratch = new THREE.Vector3();
 const characterCameraFramingBoundsCache = new CameraFramingBoundsCache();
 const characterCameraFramingConstraint = createCameraFramingConstraint({
-  targetMaxSpeedMps: 3,
+  safeArea: {
+    minNdcX: -0.22,
+    maxNdcX: 0.22,
+    minNdcY: -0.72,
+    maxNdcY: 0.38,
+    activationRatio: 0.96,
+    releaseRatio: 0.86,
+    releaseDelaySeconds: 0.12,
+  },
+  targetMaxSpeedMps: 12,
 });
 const characterCameraFramingPoseConstraint = characterCameraFramingConstraint.createPoseConstraint();
 const characterControlYawForwardScratch = new THREE.Vector3();
@@ -24867,10 +24873,11 @@ function updateCharacterFollowCamera(
         headingLerpSpeed: characterSteeringActive
           ? Math.max(characterCameraChaseHeadingSpeed, 1e-4)
           : 0.4,
-        targetLerpSpeed: 8,
-        // Smooth the camera position slightly so the physics/visual anchor's
-        // tiny per-frame steps are absorbed instead of being reproduced 1:1.
-        positionLerpSpeed: 10,
+        // Keep the actor anchored while moving. Any positional/aim lag is
+        // invisible along the view axis, but projects directly into screen
+        // drift during lateral and diagonal movement.
+        targetLerpSpeed: characterSteeringActive ? 0 : 8,
+        positionLerpSpeed: characterSteeringActive ? 0 : 10,
         // Collision behaviours can teleport the actor between frames. Bound the
         // follow response so that discontinuity cannot become a camera snap.
         positionMaxSpeedMps: 12,
@@ -29186,11 +29193,26 @@ function startRenderLoop(
         if (adaptivePerformanceChange) {
           viewerAdaptivePerformanceMode = adaptivePerformanceChange.to;
           applyViewerRenderBudget();
+          if (scenePerformanceProbe.enabled) {
+            console.log(formatHarmonyPerfLog({
+              schema: 'harmony.viewer.performance.v1',
+              time: new Date().toISOString(),
+              event: 'adaptive.modeChanged',
+              from: adaptivePerformanceChange.from,
+              to: adaptivePerformanceChange.to,
+              reason: adaptivePerformanceChange.reason,
+              pixelRatio: typeof renderer.getPixelRatio === 'function' ? renderer.getPixelRatio() : 1,
+            }));
+          }
         }
         if (scenePerformanceProbe.enabled) {
           const renderInfo = renderer.info;
           scenePerformanceProbe.setContext({
             moving: performanceMoving,
+            adaptiveMode: viewerAdaptivePerformanceMode,
+            pixelRatio: typeof renderer.getPixelRatio === 'function' ? renderer.getPixelRatio() : 1,
+            renderWidth: canvasResult?.canvas?.width ?? 0,
+            renderHeight: canvasResult?.canvas?.height ?? 0,
             controlledCharacterNodeId: characterInputYawNodeId,
             vehicleDriveNodeId: vehicleDriveActive.value ? vehicleDriveNodeId.value : null,
             physicsEnvironmentEnabled: physicsEnvironmentEnabled.value,

@@ -49,11 +49,11 @@ test('does not downgrade during warmup, idle input, or while the tab is hidden',
   assert.equal(controller.mode, 'full')
 })
 
-test('downgrades shadows and then resolution after sustained low movement FPS', () => {
+test('downgrades shadows once after sustained low movement FPS while preserving pixel ratio', () => {
   const controller = createViewerAdaptivePerformanceController()
   const changes = observeSequence(controller, {
     startMs: 0,
-    endMs: 8500,
+    endMs: 16_000,
     frameMs: 40,
     moving: true,
     visible: true,
@@ -61,7 +61,6 @@ test('downgrades shadows and then resolution after sustained low movement FPS', 
 
   assert.deepEqual(changes.map((change) => change?.to), [
     'reduced-shadows',
-    'reduced-resolution',
   ])
   assert.deepEqual(changes[0]?.reason, {
     durationMs: 1000,
@@ -69,7 +68,7 @@ test('downgrades shadows and then resolution after sustained low movement FPS', 
     fps: 25,
     p95FrameMs: 40,
   })
-  assert.equal(controller.mode, 'reduced-resolution')
+  assert.equal(controller.mode, 'reduced-shadows')
 })
 
 test('healthy movement and reset restore or retain full quality appropriately', () => {

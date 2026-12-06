@@ -21,7 +21,7 @@ const lowProfile = {
   shadowsEnabled: true,
 }
 
-test('WeChat defaults to a 1x render buffer without an explicit profile', () => {
+test('WeChat keeps a 2x render buffer without an explicit profile', () => {
   assert.deepEqual(resolveViewerRenderBudget({
     basePixelRatio: 2,
     baseShadowsEnabled: true,
@@ -30,7 +30,7 @@ test('WeChat defaults to a 1x render buffer without an explicit profile', () => 
     profile: null,
     memoryState: 'normal',
   }), {
-    pixelRatio: 1,
+    pixelRatio: 2,
     shadowsEnabled: true,
   })
 })
@@ -53,7 +53,7 @@ test('memory pressure overrides high and balanced device profiles', () => {
   }
 })
 
-test('explicit high and balanced profiles can raise quality only while memory is normal', () => {
+test('explicit profiles do not lower the WeChat render buffer while memory is normal', () => {
   assert.deepEqual(resolveViewerRenderBudget({
     basePixelRatio: 2,
     baseShadowsEnabled: true,
@@ -74,12 +74,12 @@ test('explicit high and balanced profiles can raise quality only while memory is
     profile: balancedProfile,
     memoryState: 'normal',
   }), {
-    pixelRatio: 1.5,
+    pixelRatio: 2,
     shadowsEnabled: true,
   })
 })
 
-test('low profile and landscape cap can lower quality, while low quality disables shadows', () => {
+test('low profile can disable shadows without changing the WeChat render buffer', () => {
   assert.deepEqual(resolveViewerRenderBudget({
     basePixelRatio: 2,
     baseShadowsEnabled: true,
@@ -88,7 +88,7 @@ test('low profile and landscape cap can lower quality, while low quality disable
     profile: lowProfile,
     memoryState: 'normal',
   }), {
-    pixelRatio: 0.75,
+    pixelRatio: 2,
     shadowsEnabled: false,
   })
 })
@@ -104,5 +104,19 @@ test('H5 keeps its existing base render ratio when no profile matches', () => {
   }), {
     pixelRatio: 2,
     shadowsEnabled: true,
+  })
+})
+
+test('H5 keeps its existing low-profile pixel ratio reduction', () => {
+  assert.deepEqual(resolveViewerRenderBudget({
+    basePixelRatio: 2,
+    baseShadowsEnabled: true,
+    isWeChatMiniProgram: false,
+    landscapePixelRatioCap: null,
+    profile: lowProfile,
+    memoryState: 'normal',
+  }), {
+    pixelRatio: 1,
+    shadowsEnabled: false,
   })
 })

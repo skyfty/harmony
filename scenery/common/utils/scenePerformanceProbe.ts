@@ -15,6 +15,12 @@ export interface NumericSummary {
   max: number
 }
 
+export interface ScenePerformanceBottleneck {
+  stage: string
+  p95Ms: number
+  shareOfCpuFrameP95: number
+}
+
 interface AsyncEventAccumulator {
   count: number
   totalMs: number
@@ -74,6 +80,30 @@ export function summarizeNumericSamples(values: number[]): NumericSummary {
     p50: roundMetric(percentile(sorted, 0.5)),
     p95: roundMetric(percentile(sorted, 0.95)),
     max: roundMetric(sorted[sorted.length - 1] ?? 0),
+  }
+}
+
+export function resolveScenePerformanceBottleneck(
+  stages: Record<string, NumericSummary>,
+  cpuFrameP95Ms: number,
+): ScenePerformanceBottleneck | null {
+  let dominantStage = ''
+  let dominantP95Ms = 0
+  Object.entries(stages).forEach(([stage, summary]) => {
+    if (summary.p95 > dominantP95Ms) {
+      dominantStage = stage
+      dominantP95Ms = summary.p95
+    }
+  })
+  if (!dominantStage) {
+    return null
+  }
+  return {
+    stage: dominantStage,
+    p95Ms: roundMetric(dominantP95Ms),
+    shareOfCpuFrameP95: cpuFrameP95Ms > 0
+      ? roundMetric(Math.min(1, Math.max(0, dominantP95Ms / cpuFrameP95Ms)))
+      : 0,
   }
 }
 
@@ -152,6 +182,7 @@ export function createScenePerformanceProbe(
     stages.forEach((values, stage) => {
       stageSummary[stage] = summarizeNumericSamples(values)
     })
+    const bottleneck = resolveScenePerformanceBottleneck(stageSummary, frameSummary.p95)
     const asyncSummary: Record<string, {
       count: number
       avgMs: number
@@ -177,6 +208,7 @@ export function createScenePerformanceProbe(
       frames: frameDurations.length,
       fps: roundMetric(frameDurations.length / (elapsedMs / 1000)),
       cpuFrameMs: frameSummary,
+      bottleneck,
       stagesMs: stageSummary,
       async: asyncSummary,
       counters: Object.fromEntries(counters),

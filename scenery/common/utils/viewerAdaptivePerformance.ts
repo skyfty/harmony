@@ -1,7 +1,6 @@
 export type ViewerAdaptivePerformanceMode =
   | 'full'
   | 'reduced-shadows'
-  | 'reduced-resolution'
 
 export interface ViewerAdaptivePerformanceOptions {
   warmupMs?: number
@@ -9,7 +8,6 @@ export interface ViewerAdaptivePerformanceOptions {
   lowFpsThreshold?: number
   highFrameP95Ms?: number
   consecutiveLowWindows?: number
-  reducedPixelRatioCap?: number
 }
 
 export interface ViewerAdaptivePerformanceFrame {
@@ -33,7 +31,6 @@ export interface ViewerAdaptivePerformanceChange {
 
 export interface ViewerAdaptivePerformanceController {
   readonly mode: ViewerAdaptivePerformanceMode
-  readonly reducedPixelRatioCap: number
   reset(): void
   observeFrame(frame: ViewerAdaptivePerformanceFrame): ViewerAdaptivePerformanceChange | null
 }
@@ -59,7 +56,6 @@ export function createViewerAdaptivePerformanceController(
   const lowFpsThreshold = Math.max(1, options.lowFpsThreshold ?? 50)
   const highFrameP95Ms = Math.max(1, options.highFrameP95Ms ?? 25)
   const consecutiveLowWindows = Math.max(1, options.consecutiveLowWindows ?? 2)
-  const reducedPixelRatioCap = Math.min(1, Math.max(0.5, options.reducedPixelRatioCap ?? 0.75))
 
   let mode: ViewerAdaptivePerformanceMode = 'full'
   let lastFrameAtMs: number | null = null
@@ -94,7 +90,7 @@ export function createViewerAdaptivePerformanceController(
     const frameDurationMs = Math.max(0, nowMs - lastFrameAtMs)
     lastFrameAtMs = nowMs
     if (
-      mode === 'reduced-resolution'
+      mode === 'reduced-shadows'
       || warmupStartedAtMs === null
       || nowMs - warmupStartedAtMs < warmupMs
       || !frame.moving
@@ -138,7 +134,7 @@ export function createViewerAdaptivePerformanceController(
     }
 
     const from = mode
-    mode = mode === 'full' ? 'reduced-shadows' : 'reduced-resolution'
+    mode = 'reduced-shadows'
     lowWindowCount = 0
     return {
       from,
@@ -151,7 +147,6 @@ export function createViewerAdaptivePerformanceController(
     get mode() {
       return mode
     },
-    reducedPixelRatioCap,
     reset,
     observeFrame,
   }
