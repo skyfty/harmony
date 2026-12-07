@@ -62,6 +62,13 @@ describe('Camera Shot behavior Agent operations', () => {
     const behaviorNode = createTestNode(store, 'Camera Shot Behavior')
     const flushSpy = vi.spyOn(store, 'flushPendingSceneAutoSave').mockResolvedValue(null)
     const revision = store.sceneRevision
+    const behaviors = createCameraShotBehaviors(start!.id, end!.id)
+    const cameraShot = behaviors[0]!.script.params
+    cameraShot.opening = {
+      mode: 'transition',
+      durationSeconds: 1,
+      easing: 'linear',
+    }
 
     const result = await applySceneOperations(store, {
       expectedRevision: revision,
@@ -72,7 +79,7 @@ describe('Camera Shot behavior Agent operations', () => {
         action: 'replace',
         args: {
           nodeId: behaviorNode!.id,
-          behaviors: createCameraShotBehaviors(start!.id, end!.id),
+          behaviors,
         },
       }],
     })
@@ -82,6 +89,14 @@ describe('Camera Shot behavior Agent operations', () => {
       | undefined
     expect(result.afterRevision).toBe(revision + 1)
     expect(component?.props.behaviors[0]?.script.type).toBe('cameraShot')
+    if (component?.props.behaviors[0]?.script.type !== 'cameraShot') {
+      throw new Error('expected cameraShot script')
+    }
+    expect(component.props.behaviors[0].script.params.opening).toEqual({
+      mode: 'cut',
+      durationSeconds: 0,
+      easing: 'linear',
+    })
     expect(flushSpy).toHaveBeenCalledOnce()
     vi.clearAllTimers()
   })

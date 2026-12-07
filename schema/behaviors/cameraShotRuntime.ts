@@ -21,7 +21,7 @@ export const CAMERA_SHOT_MAX_REPEATS = 1000
 export const CAMERA_SHOT_MIN_PLAYBACK_RATE = 0.1
 export const CAMERA_SHOT_MAX_PLAYBACK_RATE = 4
 export const CAMERA_SHOT_DEFAULT_SEGMENT_DURATION_SECONDS = 2
-export const CAMERA_SHOT_DEFAULT_OPENING_DURATION_SECONDS = 0.5
+export const CAMERA_SHOT_DEFAULT_OPENING_DURATION_SECONDS = 0
 export const CAMERA_SHOT_MAX_DURATION_SECONDS = 3600
 
 const DEFAULT_CUSTOM_BEZIER: CubicBezierValue = [0.42, 0, 0.58, 1]
@@ -116,19 +116,11 @@ export function normalizeCubicBezier(value: unknown): CubicBezierValue | null {
   ]
 }
 
-function normalizeOpening(value: unknown): CameraShotOpening {
-  const candidate = value && typeof value === 'object'
-    ? value as Partial<CameraShotOpening>
-    : undefined
+function normalizeOpening(_value: unknown): CameraShotOpening {
   return {
-    mode: candidate?.mode === 'transition' ? 'transition' : 'cut',
-    durationSeconds: normalizeClampedNumber(
-      candidate?.durationSeconds,
-      CAMERA_SHOT_DEFAULT_OPENING_DURATION_SECONDS,
-      0,
-      CAMERA_SHOT_MAX_DURATION_SECONDS,
-    ),
-    easing: normalizeCameraShotEasing(candidate?.easing),
+    mode: 'cut',
+    durationSeconds: 0,
+    easing: 'linear',
   }
 }
 
@@ -241,8 +233,8 @@ export function createDefaultCameraShotBehaviorParams(): CameraShotBehaviorParam
     ],
     opening: {
       mode: 'cut',
-      durationSeconds: CAMERA_SHOT_DEFAULT_OPENING_DURATION_SECONDS,
-      easing: 'cubicInOut',
+      durationSeconds: 0,
+      easing: 'linear',
     },
     playbackRate: 1,
     repeatCount: 0,
@@ -326,15 +318,12 @@ export function measureCameraShotDurationSeconds(
   value: Partial<CameraShotBehaviorParams> | null | undefined,
 ): number {
   const params = normalizeCameraShotBehaviorParams(value)
-  const openingDuration = params.opening.mode === 'transition'
-    ? params.opening.durationSeconds
-    : 0
   const cycleDuration = params.keyframes.reduce((total, keyframe) => (
     total + keyframe.holdSeconds
   ), 0) + params.segments.reduce((total, segment) => (
     total + segment.durationSeconds
   ), 0)
-  return openingDuration + cycleDuration * (params.repeatCount + 1)
+  return cycleDuration * (params.repeatCount + 1)
 }
 
 export interface CameraShotPose {
@@ -367,7 +356,6 @@ export interface CameraShotTimeline {
 const scratchQuaternion = new THREE.Quaternion()
 const scratchMatrix = new THREE.Matrix4()
 const scratchPosition = new THREE.Vector3()
-const scratchTarget = new THREE.Vector3()
 const scratchUp = new THREE.Vector3(0, 1, 0)
 const scratchBezierSample = new THREE.Vector3()
 const scratchPrevious = new THREE.Vector3()
@@ -593,11 +581,8 @@ export function createCameraShotTimeline(
   const segments = params.segments
   const cycleDuration = holds.reduce((total, hold) => total + hold, 0)
     + segments.reduce((total, segment) => total + segment.durationSeconds, 0)
-  const openingDuration = params.opening.mode === 'transition'
-    ? params.opening.durationSeconds
-    : 0
   const safeCycleDuration = Math.max(cycleDuration, 0)
-  const totalDurationSeconds = openingDuration + safeCycleDuration * (params.repeatCount + 1)
+  const totalDurationSeconds = safeCycleDuration * (params.repeatCount + 1)
   const sampleOut = createSample({
     position: new THREE.Vector3(),
     quaternion: new THREE.Quaternion(),
@@ -790,32 +775,7 @@ export function createCameraShotTimeline(
         sampleOut.finished = true
         return sampleOut
       }
-      if (openingDuration > 0 && playbackTime < openingDuration) {
-        const openingProgress = clamp01(playbackTime / Math.max(openingDuration, 1e-6))
-        const eased = clamp01(easeCameraShotProgress(
-          openingProgress,
-          params.opening.easing,
-          null,
-        ))
-        sampleHold(0, sampleOut)
-        scratchPosition.copy(sampleOut.position)
-        sampleOut.position.lerpVectors(deps.startPose.position, scratchPosition, eased)
-        scratchTarget.copy(sampleOut.target)
-        sampleOut.target.lerpVectors(deps.startPose.target, scratchTarget, eased)
-        sampleOut.fov = THREE.MathUtils.lerp(deps.startPose.fov, sampleOut.fov, eased)
-        sampleOut.near = THREE.MathUtils.lerp(deps.startPose.near, sampleOut.near, eased)
-        sampleOut.far = Math.max(
-          sampleOut.near + 1e-3,
-          THREE.MathUtils.lerp(deps.startPose.far, sampleOut.far, eased),
-        )
-        sampleOut.zoom = THREE.MathUtils.lerp(deps.startPose.zoom, sampleOut.zoom, eased)
-        scratchQuaternion.copy(deps.startPose.quaternion)
-        sampleOut.quaternion.slerp(scratchQuaternion, 1 - eased).normalize()
-        sampleOut.progress = progress
-        sampleOut.finished = false
-        return sampleOut
-      }
-      const coreTime = Math.max(0, playbackTime - openingDuration)
+      const coreTime = Math.max(0, playbackTime)
       const cycleDurationSafe = Math.max(safeCycleDuration, 1e-6)
       const cycleIndex = finished
         ? params.repeatCount

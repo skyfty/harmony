@@ -1201,6 +1201,10 @@ export type CameraShotEasing =
 
 export type CameraShotEndPolicy = 'stayAtFinal' | 'restorePrevious'
 
+/**
+ * `transition` is retained only so older serialized scenes remain readable.
+ * Camera Shot runtime normalization always coerces openings to `cut`.
+ */
 export type CameraShotOpeningMode = 'cut' | 'transition'
 
 export type CameraShakePreset = 'none' | 'handheld' | 'impact' | 'wind'
@@ -1233,7 +1237,9 @@ export interface CameraShotSegment {
 
 export interface CameraShotOpening {
   mode: CameraShotOpeningMode
+  /** Legacy field retained for serialized-scene compatibility; normalized to 0. */
   durationSeconds: number
+  /** Legacy field retained for serialized-scene compatibility; normalized to linear. */
   easing: CameraShotEasing
 }
 

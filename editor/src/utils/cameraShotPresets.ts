@@ -111,7 +111,7 @@ function resolvePreset(options: ApplyCameraShotPresetOptions): ResolvedPreset | 
     case 'pushIn':
       return {
         parentId: null,
-        openingMode: 'transition',
+        openingMode: 'cut',
         endPolicy: 'restorePrevious',
         poses: [
           { position: currentPosition.clone(), rotation: lookRotation(currentPosition, target), fov: camera.fov },
@@ -126,7 +126,7 @@ function resolvePreset(options: ApplyCameraShotPresetOptions): ResolvedPreset | 
     case 'pullOut':
       return {
         parentId: null,
-        openingMode: 'transition',
+        openingMode: 'cut',
         endPolicy: 'restorePrevious',
         poses: [
           {
@@ -160,7 +160,7 @@ function resolvePreset(options: ApplyCameraShotPresetOptions): ResolvedPreset | 
       }
       return {
         parentId: null,
-        openingMode: 'transition',
+        openingMode: 'cut',
         endPolicy: 'restorePrevious',
         poses,
       }
@@ -168,7 +168,7 @@ function resolvePreset(options: ApplyCameraShotPresetOptions): ResolvedPreset | 
     case 'craneUp':
       return {
         parentId: null,
-        openingMode: 'transition',
+        openingMode: 'cut',
         endPolicy: 'restorePrevious',
         poses: [
           { position: currentPosition.clone(), rotation: lookRotation(currentPosition, target), fov: camera.fov },
@@ -183,7 +183,7 @@ function resolvePreset(options: ApplyCameraShotPresetOptions): ResolvedPreset | 
     case 'reveal':
       return {
         parentId: null,
-        openingMode: 'transition',
+        openingMode: 'cut',
         endPolicy: 'restorePrevious',
         poses: [
           {
@@ -202,7 +202,7 @@ function resolvePreset(options: ApplyCameraShotPresetOptions): ResolvedPreset | 
     case 'trackingFollow':
       return {
         parentId: targetNode.id,
-        openingMode: 'transition',
+        openingMode: 'cut',
         endPolicy: 'restorePrevious',
         poses: [
           { position: new THREE.Vector3(0, 2.8, 6), rotation: new THREE.Euler(), fov: camera.fov, lookAtMode: 'node' },
@@ -215,7 +215,7 @@ function resolvePreset(options: ApplyCameraShotPresetOptions): ResolvedPreset | 
       const endPosition = target.clone().addScaledVector(radial, Math.max(1.2, radius * 0.45)).add(new THREE.Vector3(0, height * 0.45, 0))
       return {
         parentId: null,
-        openingMode: 'transition',
+        openingMode: 'cut',
         endPolicy: 'restorePrevious',
         poses: [
           { position: startPosition, rotation: lookRotation(startPosition, target), fov: Math.max(24, camera.fov - 14) },

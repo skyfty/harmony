@@ -307,7 +307,7 @@ describe('cameraShotRuntime', () => {
     expect(midpoint.position.y).toBeGreaterThan(4)
   })
 
-  it('honors keyframe holds and opening transitions', () => {
+  it('forces legacy smooth entries to cut at the first keyframe', () => {
     const params = createParams()
     params.keyframes[0]!.holdSeconds = 1
     params.opening = {
@@ -320,12 +320,19 @@ describe('cameraShotRuntime', () => {
       resolveViewPoint: (nodeId) => nodeId === 'start' ? pose(0, 4, 55) : pose(10, 4, 65),
       resolveLookAtNode: () => null,
     })
-    const openingMidpoint = timeline.sampleAt(0.5)
-    expect(openingMidpoint.position.x).toBeCloseTo(-2, 3)
-    expect(openingMidpoint.fov).toBeCloseTo(50, 3)
-    const firstHold = timeline.sampleAt(1.5)
+    const start = timeline.sampleAt(0)
+    expect(start.position.x).toBeCloseTo(0, 3)
+    expect(start.fov).toBeCloseTo(55, 3)
+    expect(timeline.sampleAt(0.5).position.x).toBeCloseTo(0, 3)
+    const firstHold = timeline.sampleAt(1)
     expect(firstHold.position.x).toBeCloseTo(0, 3)
-    expect(measureCameraShotDurationSeconds(params)).toBe(4)
+    expect(timeline.totalDurationSeconds).toBe(3)
+    expect(measureCameraShotDurationSeconds(params)).toBe(3)
+    expect(normalizeCameraShotBehaviorParams(params).opening).toEqual({
+      mode: 'cut',
+      durationSeconds: 0,
+      easing: 'linear',
+    })
   })
 
   it('applies playbackRate and custom global time remapping', () => {

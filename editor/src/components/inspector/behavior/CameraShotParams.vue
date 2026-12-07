@@ -611,34 +611,13 @@ defineExpose({
         <v-expansion-panel-title>Playback</v-expansion-panel-title>
         <v-expansion-panel-text>
           <div class="camera-shot-grid camera-shot-grid--three">
-            <v-select
-              :model-value="params.opening.mode"
-              :items="[{ title: 'Cut', value: 'cut' }, { title: 'Smooth Entry', value: 'transition' }]"
+            <v-text-field
+              model-value="Cut to first keyframe"
               label="Opening"
               density="compact"
               variant="underlined"
               hide-details
-              @update:model-value="(value) => {
-                const next = cloneParams()
-                next.opening.mode = value === 'transition' ? 'transition' : 'cut'
-                emitUpdate(next)
-              }"
-            />
-            <v-text-field
-              :model-value="params.opening.durationSeconds"
-              type="number"
-              step="0.1"
-              min="0"
-              label="Entry (s)"
-              density="compact"
-              variant="underlined"
-              hide-details
-              :disabled="params.opening.mode === 'cut'"
-              @update:model-value="(value) => {
-                const next = cloneParams()
-                next.opening.durationSeconds = Number(value)
-                emitUpdate(next)
-              }"
+              readonly
             />
             <v-select
               :model-value="params.endPolicy"

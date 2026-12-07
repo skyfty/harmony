@@ -67,6 +67,11 @@ describe('Camera Shot presets', () => {
       expect(params).not.toBeNull()
       expect(params!.keyframes.length).toBeGreaterThanOrEqual(2)
       expect(params!.segments).toHaveLength(params!.keyframes.length - 1)
+      expect(params!.opening).toEqual({
+        mode: 'cut',
+        durationSeconds: 0,
+        easing: 'linear',
+      })
       for (const keyframe of params!.keyframes) {
         const node = store.getNodeById(keyframe.viewPointNodeId)
         expect(node?.components?.[VIEW_POINT_COMPONENT_TYPE]).toBeTruthy()
