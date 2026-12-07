@@ -57,6 +57,11 @@ import {
 	resolveMoveToWorldForwardFromQuaternion,
 } from '@schema/behaviors/moveToRuntime'
 import {
+  createCameraShotTimeline,
+  type CameraShotPose,
+  type CameraShotTimeline,
+} from '@schema/behaviors/cameraShotRuntime'
+import {
 	clearWatchRestorePoseStore,
 	consumeWatchRestorePose,
 	createWatchRestorePoseStore,
@@ -2728,6 +2733,23 @@ type CameraLookTween = {
 	onComplete?: (() => void) | null
 }
 let activeCameraLookTween: CameraLookTween | null = null
+
+type ActiveCameraShotRuntime = {
+	timeline: CameraShotTimeline
+	elapsed: number
+	token: string | null
+	endPolicy: 'stayAtFinal' | 'restorePrevious'
+	restoreState: CameraShotPose & {
+		controlsEnabled: boolean
+		viewMode: CameraViewMode
+		viewTargetNodeId: string | null
+	}
+}
+
+let activeCameraShotRuntime: ActiveCameraShotRuntime | null = null
+const cameraShotTargetScratch = new THREE.Vector3()
+const cameraShotForwardScratch = new THREE.Vector3()
+const cameraShotLookAtScratch = new THREE.Vector3()
 const assetObjectUrlCache = new Map<string, string>()
 const DISPLAY_BOARD_RESOLVER_KEY = '__harmonyResolveDisplayBoardMedia'
 
@@ -11338,6 +11360,64 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
 	resolveBehaviorToken(event.token, { type: 'continue' })
 }
 
+function handleCameraShotEvent(event: Extract<BehaviorRuntimeEvent, { type: 'camera-shot' }>) {
+	if (!camera) {
+		if (event.token) {
+			resolveBehaviorToken(event.token, { type: 'fail', message: 'Camera unavailable' })
+		}
+		return
+	}
+	cancelCameraShotRuntime('Superseded by a newer camera shot.', true)
+	activeCameraLookTween = null
+	setCameraCaging(false)
+	const startPose: CameraShotPose = {
+		position: camera.position.clone(),
+		quaternion: camera.quaternion.clone(),
+		target: mapControls?.target.clone() ?? camera.position.clone(),
+		fov: camera.fov,
+		near: camera.near,
+		far: camera.far,
+		zoom: camera.zoom,
+	}
+	const timeline = createCameraShotTimeline(event.params, {
+		startPose,
+		resolveViewPoint: resolveCameraShotViewPoint,
+		resolveLookAtNode: resolveCameraShotLookAt,
+	})
+	if (!timeline.hasValidGeometry) {
+		if (event.token) {
+			resolveBehaviorToken(event.token, {
+				type: 'fail',
+				message: 'Camera Shot requires at least two valid View Point keyframes.',
+			})
+		}
+		return
+	}
+	const runtime: ActiveCameraShotRuntime = {
+		timeline,
+		elapsed: 0,
+		token: event.token ?? null,
+		endPolicy: event.params.endPolicy,
+		restoreState: {
+			...startPose,
+			position: startPose.position.clone(),
+			quaternion: startPose.quaternion.clone(),
+			target: startPose.target.clone(),
+			controlsEnabled: mapControls?.enabled ?? false,
+			viewMode: cameraViewState.mode,
+			viewTargetNodeId: cameraViewState.watchTargetId,
+		},
+	}
+	activeCameraShotRuntime = runtime
+	if (mapControls) {
+		mapControls.enabled = false
+	}
+	applyCameraShotRuntimeSample(camera, timeline.sampleAt(0))
+	if (timeline.totalDurationSeconds <= 0) {
+		finishCameraShotRuntime(runtime)
+	}
+}
+
 function truncatePurposeButtonLabel(label: string, maxVisibleChars = 6): string {
 	const trimmed = label.trim()
 	if (!trimmed) {
@@ -13402,6 +13482,9 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
 		case 'watch-node':
 			handleWatchNodeEvent(event)
 			break
+		case 'camera-shot':
+			handleCameraShotEvent(event)
+			break
 		case 'show-purpose-controls':
 			handleShowPurposeControlsEvent(event)
 			break
@@ -13601,6 +13684,141 @@ function easeInOutCubic(t: number): number {
 		return 1
 	}
 	return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+}
+
+function resolveCameraShotViewPoint(nodeId: string): CameraShotPose | null {
+	const node = resolveNodeById(nodeId)
+	const object = nodeObjectMap.get(nodeId) ?? null
+	if (!node || !object) {
+		return null
+	}
+	const props = resolveViewPointPropsForNodeId(nodeId)
+	if (!props) {
+		return null
+	}
+	object.updateWorldMatrix(true, false)
+	const pose = resolveViewPointWorldCameraPose(object.matrixWorld, props)
+	return {
+		position: pose.position,
+		quaternion: pose.quaternion,
+		target: pose.target,
+		fov: pose.fov,
+		near: pose.near,
+		far: pose.far,
+		zoom: pose.zoom,
+	}
+}
+
+function resolveCameraShotLookAt(nodeId: string): THREE.Vector3 | null {
+	const object = nodeObjectMap.get(nodeId) ?? null
+	if (!object) {
+		return null
+	}
+	object.updateWorldMatrix(true, false)
+	object.getWorldPosition(cameraShotLookAtScratch)
+	return cameraShotLookAtScratch
+}
+
+function applyCameraShotRuntimeSample(
+	activeCamera: THREE.PerspectiveCamera,
+	sample: ReturnType<CameraShotTimeline['sampleAt']>,
+): void {
+	activeCamera.position.copy(sample.position)
+	activeCamera.quaternion.copy(sample.quaternion).normalize()
+	applyCameraProjectionState(activeCamera, {
+		fov: sample.fov,
+		near: sample.near,
+		far: Math.max(sample.near + 1e-3, sample.far),
+		zoom: sample.zoom,
+	})
+	cameraShotTargetScratch.copy(sample.target)
+	if (cameraShotTargetScratch.distanceToSquared(sample.position) < 0.25) {
+		cameraShotForwardScratch.set(0, 0, -1)
+			.applyQuaternion(sample.quaternion)
+			.normalize()
+		cameraShotTargetScratch.copy(sample.position)
+			.addScaledVector(cameraShotForwardScratch, 3)
+	}
+	if (mapControls) {
+		mapControls.target.copy(cameraShotTargetScratch)
+		mapControls.update()
+		lastOrbitState.position.copy(activeCamera.position)
+		lastOrbitState.target.copy(cameraShotTargetScratch)
+	} else {
+		activeCamera.lookAt(cameraShotTargetScratch)
+	}
+	scenePreviewPerf.markInstancedCullingDirty()
+}
+
+function finishCameraShotRuntime(runtime: ActiveCameraShotRuntime): void {
+	if (activeCameraShotRuntime !== runtime || !camera) {
+		return
+	}
+	activeCameraShotRuntime = null
+	if (runtime.endPolicy === 'restorePrevious') {
+		const restore = runtime.restoreState
+		camera.position.copy(restore.position)
+		camera.quaternion.copy(restore.quaternion)
+		applyCameraProjectionState(camera, restore)
+		if (mapControls) {
+			mapControls.target.copy(restore.target)
+			mapControls.enabled = restore.controlsEnabled
+			mapControls.update()
+		}
+		lastOrbitState.position.copy(camera.position)
+		lastOrbitState.target.copy(restore.target)
+		setCameraViewState(restore.viewMode, restore.viewTargetNodeId)
+	} else {
+		if (mapControls) {
+			mapControls.enabled = true
+			mapControls.update()
+		}
+		setCameraViewState('level')
+	}
+	if (runtime.token) {
+		resolveBehaviorToken(runtime.token, { type: 'continue' })
+	}
+	scenePreviewPerf.markInstancedCullingDirty()
+}
+
+function cancelCameraShotRuntime(reason: string, useNewShot = false): void {
+	const runtime = activeCameraShotRuntime
+	if (!runtime) {
+		return
+	}
+	activeCameraShotRuntime = null
+	if (!useNewShot && camera) {
+		const restore = runtime.restoreState
+		camera.position.copy(restore.position)
+		camera.quaternion.copy(restore.quaternion)
+		applyCameraProjectionState(camera, restore)
+		if (mapControls) {
+			mapControls.target.copy(restore.target)
+			mapControls.enabled = restore.controlsEnabled
+			mapControls.update()
+		}
+		setCameraViewState(restore.viewMode, restore.viewTargetNodeId)
+	}
+	if (runtime.token) {
+		resolveBehaviorToken(runtime.token, { type: 'fail', message: reason })
+	}
+}
+
+function updateCameraShotRuntime(delta: number): boolean {
+	const runtime = activeCameraShotRuntime
+	if (!runtime || !camera) {
+		return false
+	}
+	runtime.elapsed = Math.min(
+		runtime.timeline.totalDurationSeconds,
+		runtime.elapsed + Math.max(0, delta),
+	)
+	const sample = runtime.timeline.sampleAt(runtime.elapsed)
+	applyCameraShotRuntimeSample(camera, sample)
+	if (sample.finished || runtime.elapsed >= runtime.timeline.totalDurationSeconds) {
+		finishCameraShotRuntime(runtime)
+	}
+	return true
 }
 
 function updateOrbitCameraLookTween(delta: number): void {
@@ -14021,6 +14239,12 @@ function updateCameraControlsForFrame(
 	activeCamera: THREE.PerspectiveCamera,
 	followCameraActive: boolean,
 ): void {
+	if (updateCameraShotRuntime(delta)) {
+		mapControls?.update()
+		lastOrbitState.position.copy(activeCamera.position)
+		lastOrbitState.target.copy(mapControls?.target ?? cameraShotTargetScratch)
+		return
+	}
 	if (mapControls && !followCameraActive) {
 		updateOrbitCameraLookTween(delta)
 		mapControls.update()
@@ -14379,7 +14603,8 @@ function startAnimationLoop() {
 			!vehicleDriveState.active
 			&& characterCameraMode.value === 'follow'
 		const autoTourFollowCameraActive = !watchCameraLocked && Boolean(autoTourFollowNodeId.value) && !vehicleDriveState.active
-		const followCameraActive = vehicleFollowCameraActive || characterFollowCameraActive || autoTourFollowCameraActive
+		const followCameraActive = !activeCameraShotRuntime
+			&& (vehicleFollowCameraActive || characterFollowCameraActive || autoTourFollowCameraActive)
 		let vehicleTransformDriveUpdated = false
 		updateCameraControlsForFrame(delta, activeCamera, followCameraActive)
 

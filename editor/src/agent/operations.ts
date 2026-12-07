@@ -22,6 +22,7 @@ import {
   clampAnimationComponentProps,
   PARTICLE_SYSTEM_COMPONENT_TYPE,
   PARTICLE_SYSTEM_RUNTIME_REGISTRY_KEY,
+  VIEW_POINT_COMPONENT_TYPE,
   componentManager,
   createParticlePresetProps,
   getParticlePresetDefinition,
@@ -1968,6 +1969,50 @@ async function executeDomainOperation(
             step.script = ensureBehaviorParams(step.script as SceneBehaviorScriptBinding)
           }
           const script = step.script as SceneBehaviorScriptBinding
+          if (script.type === 'cameraShot') {
+            const params = script.params
+            if (
+              !isRecord(params)
+              || !Array.isArray(params.keyframes)
+              || params.keyframes.length < 2
+              || params.keyframes.length > 64
+              || !Array.isArray(params.segments)
+              || params.segments.length !== params.keyframes.length - 1
+            ) {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                'Camera Shot requires 2-64 keyframes and exactly keyframes.length - 1 segments',
+              )
+            }
+            for (const keyframe of params.keyframes) {
+              if (!isRecord(keyframe) || typeof keyframe.viewPointNodeId !== 'string') {
+                throw new AgentBridgeError(
+                  'VALIDATION_FAILED',
+                  'Each Camera Shot keyframe requires a View Point node id',
+                )
+              }
+              const viewPointNode = store.getNodeById(keyframe.viewPointNodeId.trim())
+              const component = viewPointNode?.components?.[VIEW_POINT_COMPONENT_TYPE]
+              if (!viewPointNode || !component || component.enabled === false) {
+                throw new AgentBridgeError(
+                  'VALIDATION_FAILED',
+                  `Camera Shot View Point ${keyframe.viewPointNodeId} was not found or is disabled`,
+                )
+              }
+              if (
+                keyframe.lookAtMode === 'node'
+                && typeof keyframe.lookAtNodeId === 'string'
+                && keyframe.lookAtNodeId.trim()
+                && !store.getNodeById(keyframe.lookAtNodeId.trim())
+              ) {
+                throw new AgentBridgeError(
+                  'VALIDATION_FAILED',
+                  `Camera Shot look-at node ${keyframe.lookAtNodeId} was not found`,
+                )
+              }
+            }
+            step.script = ensureBehaviorParams(script)
+          }
           if (script.type === 'blockInput') {
             const params = script.params
             if (

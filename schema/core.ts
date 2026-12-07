@@ -890,6 +890,7 @@ export type BehaviorScriptType =
   | 'controlCharacter'
   | 'offsetCamera'
   | 'restoreCamera'
+  | 'cameraShot'
   | 'switchControlNode'
   | 'restoreControlNode'
   | 'releaseCharacter'
@@ -1185,6 +1186,85 @@ export interface RestoreCameraBehaviorParams {
   targetNodeId: string | null
 }
 
+export type CameraShotLookAtMode = 'viewPoint' | 'node'
+
+export type CameraShotPathMode = 'linear' | 'autoSmooth' | 'bezier'
+
+export type CameraShotEasing =
+  | 'linear'
+  | 'sineInOut'
+  | 'cubicInOut'
+  | 'quintOut'
+  | 'expoOut'
+  | 'backOut'
+  | 'custom'
+
+export type CameraShotEndPolicy = 'stayAtFinal' | 'restorePrevious'
+
+export type CameraShotOpeningMode = 'cut' | 'transition'
+
+export type CameraShakePreset = 'none' | 'handheld' | 'impact' | 'wind'
+
+export type CubicBezierValue = [number, number, number, number]
+
+export interface CameraShotKeyframe {
+  /** View Point node supplying the camera pose for this keyframe. */
+  viewPointNodeId: string
+  /** Hold time after reaching this keyframe, in seconds. */
+  holdSeconds: number
+  /** Use the View Point orientation or aim at a live scene node. */
+  lookAtMode: CameraShotLookAtMode
+  /** Target node used when lookAtMode is node. */
+  lookAtNodeId: string | null
+}
+
+export interface CameraShotSegment {
+  /** Travel time to the next keyframe, in seconds. */
+  durationSeconds: number
+  easing: CameraShotEasing
+  /** Custom cubic-bezier timing function used when easing is custom. */
+  customBezier: CubicBezierValue | null
+  pathMode: CameraShotPathMode
+  /** World-space outgoing Bezier handle offset from this keyframe. */
+  startControlOffset: Vector3Like
+  /** World-space incoming Bezier handle offset from the next keyframe. */
+  endControlOffset: Vector3Like
+}
+
+export interface CameraShotOpening {
+  mode: CameraShotOpeningMode
+  durationSeconds: number
+  easing: CameraShotEasing
+}
+
+export interface CameraShotTimeWarp {
+  enabled: boolean
+  cubicBezier: CubicBezierValue | null
+}
+
+export interface CameraShotShakeParams {
+  preset: CameraShakePreset
+  positionAmplitudeMeters: number
+  rotationAmplitudeDegrees: number
+  frequencyHz: number
+  decaySeconds: number
+  seed: number
+}
+
+export interface CameraShotBehaviorParams {
+  keyframes: CameraShotKeyframe[]
+  segments: CameraShotSegment[]
+  opening: CameraShotOpening
+  playbackRate: number
+  /** Extra full path cycles after the first playback. */
+  repeatCount: number
+  yoyo: boolean
+  waitForCompletion: boolean
+  endPolicy: CameraShotEndPolicy
+  timeWarp: CameraShotTimeWarp
+  shake: CameraShotShakeParams
+}
+
 export type ControlNodeTransitionPreset = 'none' | 'quantum' | 'scanline' | 'vortex' | 'glitch'
 
 export const CONTROL_NODE_TRANSITION_PRESETS: Array<{
@@ -1411,6 +1491,10 @@ export type SceneBehaviorScriptBinding =
   | {
       type: 'restoreCamera'
       params: RestoreCameraBehaviorParams
+    }
+  | {
+      type: 'cameraShot'
+      params: CameraShotBehaviorParams
     }
   | {
       type: 'switchControlNode'

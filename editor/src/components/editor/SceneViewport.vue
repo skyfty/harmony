@@ -397,6 +397,15 @@ import {
 import { buildCirclePlanarPoints, computeApproxCircleFromPlanarPoints, pickNearestPlanarEdge, sanitizePlanarPoints } from './planarEditMath'
 import { generateUuid } from '@/utils/uuid'
 import { shouldRunCameraInteractionMaintenance } from '@/utils/cameraInteractionMaintenance'
+import {
+  createCameraShotTimeline,
+  type CameraShotPose,
+  type CameraShotTimeline,
+} from '@schema/behaviors/cameraShotRuntime'
+import {
+  addCameraShotPreviewListener,
+  type CameraShotPreviewCommand,
+} from '@/utils/cameraShotPreviewBridge'
 import { createProceduralLandscapeDemOrthoResolver } from '@/utils/demOrthoTextureLoader'
 import {
   getProceduralLandscapeRoadCenterlineLocal,
@@ -12244,6 +12253,333 @@ type CameraTransitionState = {
 let cameraTransitionState: CameraTransitionState | null = null
 const SHIFT_ORBIT_FOCUS_TRANSITION_MS = 260
 
+type CameraShotPreviewRestoreState = CameraShotPose & {
+  controlsEnabled: boolean
+}
+
+type ActiveCameraShotPreview = {
+  params: Parameters<typeof createCameraShotTimeline>[0]
+  timeline: CameraShotTimeline
+  elapsedSeconds: number
+  playing: boolean
+  startPose: CameraShotPose
+  restoreState: CameraShotPreviewRestoreState
+}
+
+let activeCameraShotPreview: ActiveCameraShotPreview | null = null
+let stopCameraShotPreviewListener: (() => void) | null = null
+const cameraShotPreviewTarget = new THREE.Vector3()
+const cameraShotPreviewForward = new THREE.Vector3()
+const cameraShotPreviewLookAt = new THREE.Vector3()
+const cameraShotPreviewOverlay = new THREE.Group()
+cameraShotPreviewOverlay.name = 'Camera Shot Preview'
+cameraShotPreviewOverlay.userData.editorOnly = true
+
+function clearCameraShotPreviewOverlay(): void {
+  cameraShotPreviewOverlay.children.slice().forEach((child) => {
+    cameraShotPreviewOverlay.remove(child)
+    if (child instanceof THREE.Line || child instanceof THREE.Points) {
+      child.geometry.dispose()
+    }
+    if (child instanceof THREE.Line || child instanceof THREE.Points) {
+      const materials = Array.isArray(child.material) ? child.material : [child.material]
+      materials.forEach((material) => material.dispose())
+    }
+  })
+  cameraShotPreviewOverlay.removeFromParent()
+}
+
+function rebuildCameraShotPreviewOverlay(preview: ActiveCameraShotPreview): void {
+  if (!scene || preview.timeline.totalDurationSeconds <= 0) {
+    return
+  }
+  clearCameraShotPreviewOverlay()
+  const pathPoints: THREE.Vector3[] = []
+  const sampleCount = 96
+  for (let index = 0; index <= sampleCount; index += 1) {
+    const time = preview.timeline.totalDurationSeconds * (index / sampleCount)
+    pathPoints.push(preview.timeline.sampleAt(time).position.clone())
+  }
+  const pathGeometry = new THREE.BufferGeometry().setFromPoints(pathPoints)
+  const pathMaterial = new THREE.LineBasicMaterial({
+    color: 0x53d8ff,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.92,
+  })
+  const pathLine = new THREE.Line(pathGeometry, pathMaterial)
+  pathLine.renderOrder = 1000
+  cameraShotPreviewOverlay.add(pathLine)
+
+  const keyframePoints = preview.params.keyframes
+    .map((keyframe) => resolveCameraShotPreviewViewPoint(keyframe.viewPointNodeId)?.position ?? null)
+    .filter((point): point is THREE.Vector3 => point !== null)
+  if (keyframePoints.length) {
+    const markerGeometry = new THREE.BufferGeometry().setFromPoints(keyframePoints)
+    const markerMaterial = new THREE.PointsMaterial({
+      color: 0xffd166,
+      size: 8,
+      sizeAttenuation: false,
+      depthTest: false,
+    })
+    const markers = new THREE.Points(markerGeometry, markerMaterial)
+    markers.renderOrder = 1001
+    cameraShotPreviewOverlay.add(markers)
+  }
+  const handleLines: THREE.Vector3[] = []
+  const handlePoints: THREE.Vector3[] = []
+  preview.params.segments.forEach((segment, index) => {
+    if (segment.pathMode !== 'bezier') {
+      return
+    }
+    const start = resolveCameraShotPreviewViewPoint(preview.params.keyframes[index]?.viewPointNodeId ?? '')
+    const end = resolveCameraShotPreviewViewPoint(preview.params.keyframes[index + 1]?.viewPointNodeId ?? '')
+    if (!start || !end) {
+      return
+    }
+    const startControl = start.position.clone().add(new THREE.Vector3(
+      segment.startControlOffset.x,
+      segment.startControlOffset.y,
+      segment.startControlOffset.z,
+    ))
+    const endControl = end.position.clone().add(new THREE.Vector3(
+      segment.endControlOffset.x,
+      segment.endControlOffset.y,
+      segment.endControlOffset.z,
+    ))
+    handleLines.push(start.position.clone(), startControl.clone(), end.position.clone(), endControl.clone())
+    handlePoints.push(startControl, endControl)
+  })
+  if (handleLines.length) {
+    const handleLineGeometry = new THREE.BufferGeometry().setFromPoints(handleLines)
+    const handleLineMaterial = new THREE.LineBasicMaterial({
+      color: 0xffb347,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.9,
+    })
+    const lines = new THREE.LineSegments(handleLineGeometry, handleLineMaterial)
+    lines.renderOrder = 1002
+    cameraShotPreviewOverlay.add(lines)
+    const handlePointGeometry = new THREE.BufferGeometry().setFromPoints(handlePoints)
+    const handlePointMaterial = new THREE.PointsMaterial({
+      color: 0xffb347,
+      size: 7,
+      sizeAttenuation: false,
+      depthTest: false,
+    })
+    const handles = new THREE.Points(handlePointGeometry, handlePointMaterial)
+    handles.renderOrder = 1003
+    cameraShotPreviewOverlay.add(handles)
+  }
+  scene.add(cameraShotPreviewOverlay)
+}
+
+function captureCameraShotPreviewPose(): CameraShotPose | null {
+  if (!camera || !mapControls) {
+    return null
+  }
+  return {
+    position: camera.position.clone(),
+    quaternion: camera.quaternion.clone(),
+    target: mapControls.target.clone(),
+    fov: camera.fov,
+    near: camera.near,
+    far: camera.far,
+    zoom: camera.zoom,
+  }
+}
+
+function resolveCameraShotPreviewViewPoint(nodeId: string): CameraShotPose | null {
+  if (!nodeId) {
+    return null
+  }
+  const node = sceneStore.getNodeById(nodeId)
+  const object = objectMap.get(nodeId) ?? null
+  if (!node || !object) {
+    return null
+  }
+  const component = node.components?.[VIEW_POINT_COMPONENT_TYPE] as
+    | SceneNodeComponentState<ViewPointComponentProps>
+    | undefined
+  const props = resolveViewPointComponentProps(component)
+  if (!props) {
+    return null
+  }
+  object.updateWorldMatrix(true, false)
+  const pose = resolveViewPointWorldCameraPose(object.matrixWorld, props)
+  return {
+    position: pose.position,
+    quaternion: pose.quaternion,
+    target: pose.target,
+    fov: pose.fov,
+    near: pose.near,
+    far: pose.far,
+    zoom: pose.zoom,
+  }
+}
+
+function resolveCameraShotPreviewLookAt(nodeId: string): THREE.Vector3 | null {
+  const object = objectMap.get(nodeId) ?? null
+  if (!object) {
+    return null
+  }
+  object.updateWorldMatrix(true, false)
+  object.getWorldPosition(cameraShotPreviewLookAt)
+  return cameraShotPreviewLookAt
+}
+
+function buildCameraShotPreviewTimeline(
+  params: Parameters<typeof createCameraShotTimeline>[0],
+  startPose: CameraShotPose,
+): CameraShotTimeline {
+  return createCameraShotTimeline(params, {
+    startPose,
+    resolveViewPoint: resolveCameraShotPreviewViewPoint,
+    resolveLookAtNode: resolveCameraShotPreviewLookAt,
+  })
+}
+
+function applyCameraShotPreviewSample(
+  preview: ActiveCameraShotPreview,
+): boolean {
+  if (!camera || !mapControls) {
+    return false
+  }
+  const sample = preview.timeline.sampleAt(preview.elapsedSeconds)
+  const previousApplying = isApplyingCameraState
+  isApplyingCameraState = true
+  camera.position.copy(sample.position)
+  camera.quaternion.copy(sample.quaternion).normalize()
+  camera.fov = sample.fov
+  camera.near = sample.near
+  camera.far = Math.max(sample.near + 1e-3, sample.far)
+  camera.zoom = sample.zoom
+  camera.updateProjectionMatrix()
+  cameraShotPreviewTarget.copy(sample.target)
+  if (cameraShotPreviewTarget.distanceToSquared(sample.position) < 0.25) {
+    cameraShotPreviewForward.set(0, 0, -1).applyQuaternion(sample.quaternion).normalize()
+    cameraShotPreviewTarget.copy(sample.position).addScaledVector(cameraShotPreviewForward, 3)
+  }
+  mapControls.target.copy(cameraShotPreviewTarget)
+  mapControls.enabled = false
+  mapControls.update()
+  applyViewportCompositionOffset(true)
+  if (perspectiveCamera && perspectiveCamera !== camera) {
+    perspectiveCamera.position.copy(camera.position)
+    perspectiveCamera.quaternion.copy(camera.quaternion)
+  }
+  isApplyingCameraState = previousApplying
+  markCameraHudRefreshPending()
+  terrainGridController.markCameraDirty()
+  return true
+}
+
+function createActiveCameraShotPreview(
+  params: Parameters<typeof createCameraShotTimeline>[0],
+  timeSeconds: number,
+  playing: boolean,
+): ActiveCameraShotPreview | null {
+  const currentPose = captureCameraShotPreviewPose()
+  if (!currentPose || !mapControls) {
+    return null
+  }
+  const preserveStartPose = activeCameraShotPreview?.startPose ?? currentPose
+  const restoreState = activeCameraShotPreview?.restoreState ?? {
+    ...currentPose,
+    controlsEnabled: mapControls.enabled,
+  }
+  const preview: ActiveCameraShotPreview = {
+    params,
+    timeline: buildCameraShotPreviewTimeline(params, preserveStartPose),
+    elapsedSeconds: Math.max(0, timeSeconds),
+    playing,
+    startPose: preserveStartPose,
+    restoreState,
+  }
+  activeCameraShotPreview = preview
+  mapControls.enabled = false
+  rebuildCameraShotPreviewOverlay(preview)
+  applyCameraShotPreviewSample(preview)
+  return preview
+}
+
+function restoreCameraShotPreviewState(): void {
+  const preview = activeCameraShotPreview
+  if (!preview || !camera || !mapControls) {
+    activeCameraShotPreview = null
+    return
+  }
+  const restore = preview.restoreState
+  isApplyingCameraState = true
+  camera.position.copy(restore.position)
+  camera.quaternion.copy(restore.quaternion)
+  camera.fov = restore.fov
+  camera.near = restore.near
+  camera.far = restore.far
+  camera.zoom = restore.zoom
+  camera.updateProjectionMatrix()
+  mapControls.target.copy(restore.target)
+  mapControls.enabled = restore.controlsEnabled
+  mapControls.update()
+  applyViewportCompositionOffset(true)
+  if (perspectiveCamera && perspectiveCamera !== camera) {
+    perspectiveCamera.position.copy(camera.position)
+    perspectiveCamera.quaternion.copy(camera.quaternion)
+  }
+  isApplyingCameraState = false
+  activeCameraShotPreview = null
+  clearCameraShotPreviewOverlay()
+  markCameraHudRefreshPending()
+  terrainGridController.markCameraDirty()
+}
+
+function updateCameraShotEditorPreview(deltaSeconds: number): boolean {
+  const preview = activeCameraShotPreview
+  if (!preview) {
+    return false
+  }
+  if (preview.playing && deltaSeconds > 0) {
+    preview.elapsedSeconds = Math.min(
+      preview.timeline.totalDurationSeconds,
+      preview.elapsedSeconds + deltaSeconds,
+    )
+    if (preview.elapsedSeconds >= preview.timeline.totalDurationSeconds) {
+      preview.playing = false
+    }
+  }
+  return applyCameraShotPreviewSample(preview)
+}
+
+function handleCameraShotPreviewCommand(command: CameraShotPreviewCommand): void {
+  switch (command.type) {
+    case 'play':
+      createActiveCameraShotPreview(command.params, command.timeSeconds ?? 0, true)
+      break
+    case 'pause':
+      if (activeCameraShotPreview) {
+        activeCameraShotPreview.playing = false
+      }
+      break
+    case 'resume':
+      if (activeCameraShotPreview) {
+        activeCameraShotPreview.playing = true
+      }
+      break
+    case 'seek':
+      createActiveCameraShotPreview(command.params, command.timeSeconds, false)
+      break
+    case 'stop':
+      if (command.restore) {
+        restoreCameraShotPreviewState()
+      } else {
+        activeCameraShotPreview = null
+        clearCameraShotPreviewOverlay()
+      }
+      break
+  }
+}
+
 let transformGroupState: TransformGroupState | null = null
 let pendingSceneGraphSync = false
 
@@ -17772,6 +18108,10 @@ function animate() {
         perspectiveCamera.quaternion.copy(camera.quaternion)
       }
     }
+  }
+
+  if (updateCameraShotEditorPreview(effectiveDelta)) {
+    controlsUpdated = true
   }
 
   if (mapControls && !controlsUpdated) {
@@ -29333,10 +29673,14 @@ onMounted(() => {
     })
     viewportResizeObserver.observe(viewportEl.value)
   }
+  stopCameraShotPreviewListener = addCameraShotPreviewListener(handleCameraShotPreviewCommand)
   void sceneStore.ensureCurrentSceneLoaded()
 })
 
 onBeforeUnmount(() => {
+  stopCameraShotPreviewListener?.()
+  stopCameraShotPreviewListener = null
+  restoreCameraShotPreviewState()
   disposeAgentViewportController?.()
   disposeAgentViewportController = null
   clearGuideRouteAnchorPressCandidate()

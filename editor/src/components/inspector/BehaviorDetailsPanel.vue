@@ -41,6 +41,7 @@ import OffsetCameraParams from '@/components/inspector/behavior/OffsetCameraPara
 import SwitchControlNodeParams from '@/components/inspector/behavior/SwitchControlNodeParams.vue'
 import RestoreControlNodeParams from '@/components/inspector/behavior/RestoreControlNodeParams.vue'
 import RestoreCameraParams from '@/components/inspector/behavior/RestoreCameraParams.vue'
+import CameraShotParams from '@/components/inspector/behavior/CameraShotParams.vue'
 import ReleaseCharacterParams from '@/components/inspector/behavior/ReleaseCharacterParams.vue'
 import DebusParams from '@/components/inspector/behavior/DebusParams.vue'
 import PunchParams from '@/components/inspector/behavior/PunchParams.vue'
@@ -82,6 +83,9 @@ const selectedStepId = ref<string | null>(null)
 const isPickingTarget = ref(false)
 const isSavingPrefab = ref(false)
 const isPrefabDragActive = ref(false)
+const hasCameraShot = computed(() => (
+  localSequence.value.some((step) => step.script.type === 'cameraShot')
+))
 const parameterComponentRef = ref<{ cancelPicking?: () => void } | null>(null)
 const defaultTargetApplied = new Set<string>()
 
@@ -131,6 +135,7 @@ const PARAMETER_COMPONENTS: Partial<Record<BehaviorScriptType, unknown>> = {
   controlCharacter: ControlCharacterParams,
   offsetCamera: OffsetCameraParams,
   restoreCamera: RestoreCameraParams,
+  cameraShot: CameraShotParams,
   switchControlNode: SwitchControlNodeParams,
   restoreControlNode: RestoreControlNodeParams,
   releaseCharacter: ReleaseCharacterParams,
@@ -621,7 +626,7 @@ function handleSave() {
 }
 
 async function handleSaveAsPrefab() {
-  if (isSavingPrefab.value) {
+  if (isSavingPrefab.value || hasCameraShot.value) {
     return
   }
   const action = localAction.value
@@ -672,8 +677,8 @@ const dialogTitle = computed(() => (props.mode === 'create' ? 'Add Behavior Sequ
               class="toolbar-save-prefab"
               variant="text"
               size="small"
-              title="Save as Prefab"
-              :disabled="isPickingTarget || isSavingPrefab"
+              :title="hasCameraShot ? 'Camera Shot sequences reference View Point nodes and cannot be saved as prefabs yet.' : 'Save as Prefab'"
+              :disabled="isPickingTarget || isSavingPrefab || hasCameraShot"
               :loading="isSavingPrefab"
               @click="handleSaveAsPrefab"
             >

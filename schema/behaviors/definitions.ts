@@ -40,6 +40,7 @@ import type {
   ControlCharacterBehaviorParams,
   OffsetCameraBehaviorParams,
   RestoreCameraBehaviorParams,
+  CameraShotBehaviorParams,
   SwitchControlNodeBehaviorParams,
   RestoreControlNodeBehaviorParams,
   ReleaseCharacterBehaviorParams,
@@ -66,6 +67,11 @@ import {
   DEFAULT_LOCK_CHARACTER_AND_MOVE_DURATION_SECONDS,
   normalizeLockCharacterAndMoveBehaviorParams,
 } from '../lockCharacterAndMoveRuntime'
+import {
+  cloneCameraShotBehaviorParams,
+  createDefaultCameraShotBehaviorParams,
+  normalizeCameraShotBehaviorParams,
+} from './cameraShotRuntime'
 
 export interface BehaviorActionDefinition {
   id: BehaviorEventType
@@ -533,6 +539,15 @@ const scriptDefinitions: BehaviorScriptDefinition[] = [
         caging: false,
         restorePositionSource: 'none',
       }
+    },
+  },
+  {
+    id: 'cameraShot',
+    label: 'Camera Shot',
+    description: 'Play a directed main-camera move through View Point keyframes.',
+    icon: 'mdi-camera-marker-outline',
+    createDefaultParams(): CameraShotBehaviorParams {
+      return createDefaultCameraShotBehaviorParams()
     },
   },
   {
@@ -1312,6 +1327,13 @@ function cloneScriptBinding(binding: SceneBehaviorScriptBinding): SceneBehaviorS
         },
       }
     }
+    case 'cameraShot':
+      return {
+        type: 'cameraShot',
+        params: cloneCameraShotBehaviorParams(
+          normalizeCameraShotBehaviorParams(binding.params),
+        ),
+      }
     case 'switchControlNode': {
       const params = binding.params as Partial<SwitchControlNodeBehaviorParams> | undefined
       return {
@@ -1817,6 +1839,11 @@ export function ensureBehaviorParams(
           },
         }
       }
+      case 'cameraShot':
+        return {
+          type: 'cameraShot',
+          params: normalizeCameraShotBehaviorParams(script.params),
+        }
       case 'switchControlNode': {
         const params = script.params as Partial<SwitchControlNodeBehaviorParams> | undefined
         return {

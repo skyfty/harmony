@@ -30,6 +30,7 @@ import type {
   ControlCharacterBehaviorParams,
   OffsetCameraBehaviorParams,
   RestoreCameraBehaviorParams,
+  CameraShotBehaviorParams,
   SwitchControlNodeBehaviorParams,
   RestoreControlNodeBehaviorParams,
   CouponBehaviorParams,
@@ -332,6 +333,16 @@ export type BehaviorRuntimeEvent =
       behaviorId: string
       targetNodeId: string
       token: string
+    }
+  | {
+      type: 'camera-shot'
+      nodeId: string
+      action: BehaviorEventType
+      sequenceId: string
+      behaviorSequenceId: string
+      behaviorId: string
+      params: CameraShotBehaviorParams
+      token?: string
     }
   | {
       type: 'control-node-switch'
@@ -1223,6 +1234,34 @@ function createCameraRestoreEvent(
   }
 }
 
+function createCameraShotEvent(
+  state: BehaviorSequenceState,
+  behavior: SceneBehavior,
+): Extract<BehaviorRuntimeEvent, { type: 'camera-shot' }> {
+  const params = behavior.script.params as CameraShotBehaviorParams
+  const waitForCompletion = params.waitForCompletion !== false
+  let token: string | undefined
+  if (waitForCompletion) {
+    token = createToken(state.id, state.index)
+    pendingTokens.set(token, {
+      token,
+      sequenceId: state.id,
+      stepIndex: state.index,
+    })
+    state.status = 'waiting'
+  }
+  return {
+    type: 'camera-shot',
+    nodeId: state.nodeId,
+    action: state.action,
+    sequenceId: state.id,
+    behaviorSequenceId: state.behaviorSequenceId,
+    behaviorId: behavior.id,
+    params,
+    token,
+  }
+}
+
 function createSwitchControlNodeEvent(
   state: BehaviorSequenceState,
   behavior: SceneBehavior,
@@ -1565,6 +1604,15 @@ function advanceSequence(state: BehaviorSequenceState): BehaviorRuntimeEvent[] {
       case 'restoreCamera':
         events.push(createCameraRestoreEvent(state, behavior))
         return events
+      case 'cameraShot': {
+        const event = createCameraShotEvent(state, behavior)
+        events.push(event)
+        if (event.token) {
+          return events
+        }
+        state.index += 1
+        continue
+      }
       case 'switchControlNode':
         events.push(createSwitchControlNodeEvent(state, behavior))
         return events

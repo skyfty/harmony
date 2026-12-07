@@ -742,6 +742,11 @@ import {
   resolveMoveToWorldForwardFromQuaternion,
 } from '@harmony/schema/behaviors/moveToRuntime';
 import {
+  createCameraShotTimeline,
+  type CameraShotPose,
+  type CameraShotTimeline,
+} from '@harmony/schema/behaviors/cameraShotRuntime';
+import {
   clearWatchRestorePoseStore,
   consumeWatchRestorePose,
   createWatchRestorePoseStore,
@@ -6141,6 +6146,26 @@ type CameraWatchTransitionPlan = {
 
 let activeCameraWatchTween: CameraWatchTween | null = null;
 let activeWatchTransitionPlan: CameraWatchTransitionPlan | null = null;
+
+type CameraShotRestoreState = CameraShotPose & {
+  controlsEnabled: boolean;
+  viewMode: CameraViewMode;
+  viewTargetNodeId: string | null;
+};
+
+type ActiveCameraShotRuntime = {
+  timeline: CameraShotTimeline;
+  elapsed: number;
+  token: string | null;
+  endPolicy: 'stayAtFinal' | 'restorePrevious';
+  restoreState: CameraShotRestoreState;
+  startPose: CameraShotPose;
+};
+
+let activeCameraShotRuntime: ActiveCameraShotRuntime | null = null;
+const cameraShotTargetScratch = new THREE.Vector3();
+const cameraShotForwardScratch = new THREE.Vector3();
+const cameraShotLookAtScratch = new THREE.Vector3();
 
 // Watch 拍照状态的取景包络：以进入 watch 时的观察目标为轨道中心，限制旋转与距离。
 type WatchFramingEnvelope = {
@@ -20150,6 +20175,161 @@ function resolveWatchTargetQuaternion(
   return tempQuaternionVec.setFromRotationMatrix(cameraWatchLookMatrixScratch);
 }
 
+function resolveCameraShotViewPoint(nodeId: string): CameraShotPose | null {
+  const node = resolveNodeById(nodeId);
+  const object = nodeObjectMap.get(nodeId) ?? null;
+  if (!node || !object) {
+    return null;
+  }
+  const props = resolveViewPointPropsForNodeId(nodeId);
+  if (!props) {
+    return null;
+  }
+  object.updateWorldMatrix(true, false);
+  const pose = resolveViewPointWorldCameraPose(object.matrixWorld, props);
+  return {
+    position: pose.position,
+    quaternion: pose.quaternion,
+    target: pose.target,
+    fov: pose.fov,
+    near: pose.near,
+    far: pose.far,
+    zoom: pose.zoom,
+  };
+}
+
+function resolveCameraShotLookAt(nodeId: string): THREE.Vector3 | null {
+  const object = nodeObjectMap.get(nodeId) ?? null;
+  if (!object) {
+    return null;
+  }
+  object.updateWorldMatrix(true, false);
+  object.getWorldPosition(cameraShotLookAtScratch);
+  return cameraShotLookAtScratch;
+}
+
+function captureCameraShotCurrentPose(camera: THREE.PerspectiveCamera, controls: OrbitControls): CameraShotPose {
+  return {
+    position: camera.position.clone(),
+    quaternion: camera.quaternion.clone(),
+    target: controls.target.clone(),
+    fov: camera.fov,
+    near: camera.near,
+    far: camera.far,
+    zoom: camera.zoom,
+  };
+}
+
+function applyCameraShotRuntimeSample(
+  camera: THREE.PerspectiveCamera,
+  controls: OrbitControls,
+  sample: ReturnType<CameraShotTimeline['sampleAt']>,
+): void {
+  runWithProgrammaticCameraMutationAndAnchor(() => {
+    withControlsVerticalFreedom(controls, () => {
+      camera.position.copy(sample.position);
+      camera.quaternion.copy(sample.quaternion).normalize();
+      camera.fov = sample.fov;
+      camera.near = sample.near;
+      camera.far = Math.max(sample.near + 1e-3, sample.far);
+      camera.zoom = sample.zoom;
+      camera.updateProjectionMatrix();
+      cameraShotTargetScratch.copy(sample.target);
+      if (cameraShotTargetScratch.distanceToSquared(sample.position) < 0.25) {
+        cameraShotForwardScratch.set(0, 0, -1)
+          .applyQuaternion(sample.quaternion)
+          .normalize();
+        cameraShotTargetScratch.copy(sample.position)
+          .addScaledVector(cameraShotForwardScratch, 3);
+      }
+      controls.target.copy(cameraShotTargetScratch);
+      controls.update();
+    });
+  });
+}
+
+function finishCameraShotRuntime(
+  runtime: ActiveCameraShotRuntime,
+  camera: THREE.PerspectiveCamera,
+  controls: OrbitControls,
+): void {
+  if (activeCameraShotRuntime !== runtime) {
+    return;
+  }
+  activeCameraShotRuntime = null;
+  if (runtime.endPolicy === 'restorePrevious') {
+    const restore = runtime.restoreState;
+    runWithProgrammaticCameraMutationAndAnchor(() => {
+      withControlsVerticalFreedom(controls, () => {
+        camera.position.copy(restore.position);
+        camera.quaternion.copy(restore.quaternion);
+        camera.fov = restore.fov;
+        camera.near = restore.near;
+        camera.far = restore.far;
+        camera.zoom = restore.zoom;
+        camera.updateProjectionMatrix();
+        controls.target.copy(restore.target);
+        controls.enabled = restore.controlsEnabled;
+        controls.update();
+      });
+    });
+    setCameraViewState(restore.viewMode, restore.viewTargetNodeId);
+  } else {
+    controls.enabled = true;
+    setCameraViewState('level');
+  }
+  lockControlsPitchToCurrent(controls, camera);
+  if (runtime.token) {
+    resolveBehaviorToken(runtime.token, { type: 'continue' });
+  }
+  markInstancedCullingDirty();
+}
+
+function cancelCameraShotRuntime(reason: string, useNewShot = false): void {
+  const runtime = activeCameraShotRuntime;
+  if (!runtime) {
+    return;
+  }
+  activeCameraShotRuntime = null;
+  if (!useNewShot && renderContext) {
+    const restore = runtime.restoreState;
+    const { camera, controls } = renderContext;
+    camera.position.copy(restore.position);
+    camera.quaternion.copy(restore.quaternion);
+    camera.fov = restore.fov;
+    camera.near = restore.near;
+    camera.far = restore.far;
+    camera.zoom = restore.zoom;
+    camera.updateProjectionMatrix();
+    controls.target.copy(restore.target);
+    controls.enabled = restore.controlsEnabled;
+    controls.update();
+    setCameraViewState(restore.viewMode, restore.viewTargetNodeId);
+  }
+  if (runtime.token) {
+    resolveBehaviorToken(runtime.token, { type: 'fail', message: reason });
+  }
+}
+
+function updateCameraShotRuntime(deltaSeconds: number): boolean {
+  const runtime = activeCameraShotRuntime;
+  const context = renderContext;
+  if (!runtime || !context) {
+    return false;
+  }
+  runtime.elapsed = Math.min(
+    runtime.timeline.totalDurationSeconds,
+    runtime.elapsed + Math.max(0, deltaSeconds),
+  );
+  const sample = runtime.timeline.sampleAt(runtime.elapsed);
+  applyCameraShotRuntimeSample(context.camera, context.controls, sample);
+  if (sample.finished || runtime.elapsed >= runtime.timeline.totalDurationSeconds) {
+    finishCameraShotRuntime(runtime, context.camera, context.controls);
+  }
+  markInstancedCullingDirty();
+  return true;
+}
+
 function applyCameraWatchTween(deltaSeconds: number): void {
   if (!activeCameraWatchTween || !renderContext || deltaSeconds <= 0) {
     return;
@@ -22333,6 +22513,55 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
   // 记录本次拍照会话配置的退出恢复来源（冗余 Watch 请求同样刷新）。
   activeWatchRestorePositionSource.value = event.restorePositionSource;
   resolveBehaviorToken(event.token, { type: 'continue' });
+}
+
+function handleCameraShotEvent(event: Extract<BehaviorRuntimeEvent, { type: 'camera-shot' }>) {
+  const context = renderContext;
+  if (!context) {
+    if (event.token) {
+      resolveBehaviorToken(event.token, { type: 'fail', message: '相机不可用' });
+    }
+    return;
+  }
+  cancelCameraShotRuntime('被新的运镜行为打断', true);
+  activeCameraWatchTween = null;
+  setCameraCaging(false);
+  const { camera, controls } = context;
+  const startPose = captureCameraShotCurrentPose(camera, controls);
+  const timeline = createCameraShotTimeline(event.params, {
+    startPose,
+    resolveViewPoint: resolveCameraShotViewPoint,
+    resolveLookAtNode: resolveCameraShotLookAt,
+  });
+  if (!timeline.hasValidGeometry) {
+    if (event.token) {
+      resolveBehaviorToken(event.token, {
+        type: 'fail',
+        message: '运镜需要至少两个有效的 View Point 机位',
+      });
+    }
+    return;
+  }
+  const runtime: ActiveCameraShotRuntime = {
+    timeline,
+    elapsed: 0,
+    token: event.token ?? null,
+    endPolicy: event.params.endPolicy,
+    restoreState: {
+      ...startPose,
+      controlsEnabled: controls.enabled,
+      viewMode: cameraViewState.mode,
+      viewTargetNodeId: cameraViewState.targetNodeId,
+    },
+    startPose,
+  };
+  activeCameraShotRuntime = runtime;
+  controls.enabled = false;
+  applyCameraShotRuntimeSample(camera, controls, timeline.sampleAt(0));
+  if (timeline.totalDurationSeconds <= 0) {
+    finishCameraShotRuntime(runtime, camera, controls);
+  }
+  markInstancedCullingDirty();
 }
 
 function truncatePurposeButtonLabel(label: string, maxVisibleChars = 6): string {
@@ -26381,6 +26610,9 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
     case 'watch-node':
       handleWatchNodeEvent(event);
       break;
+    case 'camera-shot':
+      handleCameraShotEvent(event);
+      break;
     case 'show-purpose-controls':
       handleShowPurposeControlsEvent(event);
       break;
@@ -28941,8 +29173,10 @@ function startRenderLoop(
         if (deltaSeconds > 0) {
           updateDriveInputRelaxation(deltaSeconds);
         }
-        // Camera tween has priority over user controls.
-        if (activeCameraWatchTween && deltaSeconds > 0) {
+        // Authored camera shots outrank watch and user camera updates.
+        if (updateCameraShotRuntime(deltaSeconds)) {
+          syncWatchTransitionBusyState();
+        } else if (activeCameraWatchTween && deltaSeconds > 0) {
           applyCameraWatchTween(deltaSeconds);
         } else {
           maybeInitializeWatchFramingEnvelope();
@@ -29186,6 +29420,8 @@ function startRenderLoop(
         updateAttachedTerrainTextureStreams(scene, camera);
         tickSignboardBillboardMotion(instancingNow / 1000);
         markPerformanceStage('assetStreamingAndBillboards');
+        // Re-assert the authored shot after follow/drive systems update the camera.
+        updateCameraShotRuntime(0);
         renderer.render(scene, camera);
         markPerformanceStage('render');
         // Pull renderer.info after rendering so calls/triangles reflect the current frame.
