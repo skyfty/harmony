@@ -743,6 +743,7 @@ import {
 } from '@harmony/schema/behaviors/moveToRuntime';
 import {
   createCameraShotTimeline,
+  shouldCameraShotOwnCameraPose,
   type CameraShotPose,
   type CameraShotTimeline,
 } from '@harmony/schema/behaviors/cameraShotRuntime';
@@ -6163,9 +6164,17 @@ type ActiveCameraShotRuntime = {
 };
 
 let activeCameraShotRuntime: ActiveCameraShotRuntime | null = null;
+let cameraShotFinalPoseHeld = false;
 const cameraShotTargetScratch = new THREE.Vector3();
 const cameraShotForwardScratch = new THREE.Vector3();
 const cameraShotLookAtScratch = new THREE.Vector3();
+
+function isCameraShotCameraPoseLocked(): boolean {
+  return shouldCameraShotOwnCameraPose({
+    active: Boolean(activeCameraShotRuntime),
+    holdFinalPose: cameraShotFinalPoseHeld,
+  });
+}
 
 // Watch 拍照状态的取景包络：以进入 watch 时的观察目标为轨道中心，限制旋转与距离。
 type WatchFramingEnvelope = {
@@ -20256,6 +20265,7 @@ function finishCameraShotRuntime(
   if (activeCameraShotRuntime !== runtime) {
     return;
   }
+  cameraShotFinalPoseHeld = runtime.endPolicy === 'stayAtFinal';
   activeCameraShotRuntime = null;
   if (runtime.endPolicy === 'restorePrevious') {
     const restore = runtime.restoreState;
@@ -20288,8 +20298,10 @@ function finishCameraShotRuntime(
 function cancelCameraShotRuntime(reason: string, useNewShot = false): void {
   const runtime = activeCameraShotRuntime;
   if (!runtime) {
+    cameraShotFinalPoseHeld = false;
     return;
   }
+  cameraShotFinalPoseHeld = false;
   activeCameraShotRuntime = null;
   if (!useNewShot && renderContext) {
     const restore = runtime.restoreState;
@@ -21224,6 +21236,8 @@ function syncMoveToControlledCharacterCamera(
       subjectType,
       subjectNodeId,
       controlledCharacterNodeId: resolveDefaultControlledCharacterNodeId(),
+      cameraShotActive: Boolean(activeCameraShotRuntime),
+      cameraShotFinalPoseHeld,
     })
   ) {
     return false;
@@ -21601,7 +21615,7 @@ function applyMoveToSubjectWorldPose(
 
 function applyMoveToCameraTargetPose(targetPose: ReturnType<typeof buildMoveToTargetPose>): void {
   const context = renderContext;
-  if (!context) {
+  if (!context || isCameraShotCameraPoseLocked()) {
     return;
   }
   const placement = buildMoveToCameraPlacement(targetPose);
@@ -21711,24 +21725,25 @@ function captureMoveToSubjectRestorePose(
  */
 function restoreControlledSubjectPoseAfterWatch(
   restorePositionSource: WatchRestorePositionSource,
-): void {
+): boolean {
   if (restorePositionSource !== 'moveToPreviousPose') {
-    return;
+    return false;
   }
   if (vehicleDriveStateBridge.active) {
-    return;
+    return false;
   }
   const controlledNodeId = resolveDefaultControlledCharacterNodeId();
   if (!controlledNodeId) {
-    return;
+    return false;
   }
   const snapshot = consumeWatchRestorePose(watchRestorePoseStore, 'character', controlledNodeId);
   if (!snapshot) {
-    return;
+    return false;
   }
   applyMoveToSubjectWorldPose(controlledNodeId, snapshot.position, snapshot.quaternion);
-  // 瞬移后立即同步跟随相机，避免下一帧从旧位置插值过去。
-  updateCharacterFollowCamera(0, { immediate: true });
+  // 瞬移后从恢复的角色重建跟随状态，避免相机从拍照位置继续插值并抖动。
+  resetProtagonistPoseState();
+  return updateCharacterFollowCamera(0, { immediate: true });
 }
 
 function resetMoveToSubjectInputs(): void {
@@ -22414,8 +22429,8 @@ function leaveActiveWatchView(): void {
         applyViewControlSnapshot(snapshot);
         restoreWatchUiState();
         clearActiveWatchState();
-        restoreControlledSubjectPoseAfterWatch(restorePositionSource);
-        if (restoreCameraPose) {
+        const followCameraSynced = restoreControlledSubjectPoseAfterWatch(restorePositionSource);
+        if (restoreCameraPose && !followCameraSynced) {
           applyActiveWatchRestoreCameraPose(restoreCameraPose);
         }
         markInstancedCullingDirty();
@@ -22510,6 +22525,8 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
     resolveBehaviorToken(event.token, result.message ? { type: 'fail', message: result.message } : { type: 'fail' });
     return;
   }
+  // Watch becomes the active camera owner after a Camera Shot.
+  cameraShotFinalPoseHeld = false;
   // 记录本次拍照会话配置的退出恢复来源（冗余 Watch 请求同样刷新）。
   activeWatchRestorePositionSource.value = event.restorePositionSource;
   resolveBehaviorToken(event.token, { type: 'continue' });
@@ -24958,6 +24975,9 @@ function updateVehicleDriveCamera(
   deltaSeconds = 0,
   options: VehicleDriveCameraUpdateOptions = {},
 ): boolean {
+  if (isCameraShotCameraPoseLocked()) {
+    return false;
+  }
   if (isWatchCameraLocked() || activeCameraWatchTween) {
     return false;
   }
@@ -24982,7 +25002,14 @@ function updateCharacterFollowCamera(
   options: { immediate?: boolean } = {},
 ): boolean {
   const context = renderContext;
-  if (!context || isWatchCameraLocked() || vehicleDriveActive.value || activeCameraWatchTween || activeAutoTourNodeIds.size > 0) {
+  if (
+    !context
+    || isCameraShotCameraPoseLocked()
+    || isWatchCameraLocked()
+    || vehicleDriveActive.value
+    || activeCameraWatchTween
+    || activeAutoTourNodeIds.size > 0
+  ) {
     resetProtagonistPoseState();
     return false;
   }
@@ -25174,6 +25201,9 @@ function updateCharacterFollowCamera(
 function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?: boolean } = {}): void {
   const context = renderContext;
   if (!context) {
+    return;
+  }
+  if (isCameraShotCameraPoseLocked()) {
     return;
   }
 
@@ -28159,6 +28189,7 @@ function teardownRenderer() {
     resetLanternOverlay();
   }
   hidePurposeControls();
+  cancelCameraShotRuntime('视图卸载', true);
   setCameraCaging(false);
   previewComponentManager.reset();
   resetBehaviorRuntime();
@@ -29578,6 +29609,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
   resetInfoBoardOverlay();
 
   hidePurposeControls();
+  cancelCameraShotRuntime('场景切换', true);
   setCameraCaging(false);
   previewComponentManager.reset();
 

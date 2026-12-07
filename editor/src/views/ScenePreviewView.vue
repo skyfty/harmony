@@ -10793,35 +10793,38 @@ function captureMoveToSubjectRestorePose(
  */
 function restoreControlledSubjectPoseAfterWatch(
 	restorePositionSource: WatchRestorePositionSource,
-): void {
+): boolean {
 	logWatchRestore(`leave.restore.begin source=${restorePositionSource} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	if (restorePositionSource !== 'moveToPreviousPose') {
 		logWatchRestore(`leave.restore.skip reason=source-disabled source=${restorePositionSource}`)
-		return
+		return false
 	}
 	if (vehicleDriveState.active) {
 		logWatchRestore(`leave.restore.skip reason=vehicle-drive-active vehicleNodeId=${vehicleDriveState.nodeId ?? '-'}`)
-		return
+		return false
 	}
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
 	if (!controlledNodeId) {
 		logWatchRestore('leave.restore.skip reason=no-controlled-character')
-		return
+		return false
 	}
 	const snapshot = consumeWatchRestorePose(watchRestorePoseStore, 'character', controlledNodeId)
 	if (!snapshot) {
 		logWatchRestore(`leave.restore.skip reason=no-snapshot controlledNodeId=${controlledNodeId} storeKeys=${formatWatchRestoreStoreKeys()}`)
-		return
+		return false
 	}
 	logWatchRestore(`leave.restore.snapshot subjectType=${snapshot.subjectType} subjectNodeId=${snapshot.subjectNodeId ?? '-'} pos=${formatWatchRestoreVec3(snapshot.position)} quat=${formatWatchRestoreQuat(snapshot.quaternion)} controlledNodeId=${controlledNodeId}`)
 	const beforePose = getMoveToSubjectCurrentPose(controlledNodeId)
 	logWatchRestore(`leave.restore.pre nodeId=${controlledNodeId} pos=${beforePose ? formatWatchRestoreVec3(beforePose.position) : 'unavailable'} quat=${beforePose ? formatWatchRestoreQuat(beforePose.quaternion) : 'unavailable'}`)
 	applyMoveToSubjectWorldPose(controlledNodeId, snapshot.position, snapshot.quaternion)
-	// Land the follow camera on the restored pose in the same frame.
+	// Rebuild the follow camera from the restored actor instead of letting it
+	// interpolate from the vehicle position it tracked during the photo shot.
+	resetCharacterFollowCameraState()
 	const followCameraUpdated = camera ? updateCharacterFollowCamera(0, camera, true) : false
 	const appliedPose = getMoveToSubjectCurrentPose(controlledNodeId)
 	logWatchRestore(`leave.restore.applied nodeId=${controlledNodeId} followCameraUpdated=${followCameraUpdated} cameraMode=${characterCameraMode.value} pos=${appliedPose ? formatWatchRestoreVec3(appliedPose.position) : 'unavailable'} quat=${appliedPose ? formatWatchRestoreQuat(appliedPose.quaternion) : 'unavailable'} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	scheduleWatchRestorePoseVerify(controlledNodeId)
+	return followCameraUpdated
 }
 
 let watchRestoreVerifyTimer: number | null = null
@@ -11290,8 +11293,8 @@ function leaveActiveWatchView(): void {
 			applyViewControlSnapshot(snapshot)
 			restoreWatchUiState()
 			clearActiveWatchState()
-			restoreControlledSubjectPoseAfterWatch(restorePositionSource)
-			if (restoreCameraPose) {
+			const followCameraSynced = restoreControlledSubjectPoseAfterWatch(restorePositionSource)
+			if (restoreCameraPose && !followCameraSynced) {
 				const applied = applyActiveWatchRestoreCameraPose(restoreCameraPose)
 				logWatchRestore(`leave.camera.final applied=${applied} pos=${formatWatchRestoreVec3(restoreCameraPose.position)} target=${formatWatchRestoreVec3(restoreCameraPose.target)}`)
 			}
