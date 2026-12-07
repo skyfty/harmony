@@ -58,6 +58,7 @@ import {
 } from '@schema/behaviors/moveToRuntime'
 import {
   createCameraShotTimeline,
+  shouldCameraShotOwnCameraPose,
   type CameraShotPose,
   type CameraShotTimeline,
 } from '@schema/behaviors/cameraShotRuntime'
@@ -2747,9 +2748,17 @@ type ActiveCameraShotRuntime = {
 }
 
 let activeCameraShotRuntime: ActiveCameraShotRuntime | null = null
+let cameraShotFinalPoseHeld = false
 const cameraShotTargetScratch = new THREE.Vector3()
 const cameraShotForwardScratch = new THREE.Vector3()
 const cameraShotLookAtScratch = new THREE.Vector3()
+
+function isCameraShotCameraPoseLocked(): boolean {
+	return shouldCameraShotOwnCameraPose({
+		active: Boolean(activeCameraShotRuntime),
+		holdFinalPose: cameraShotFinalPoseHeld,
+	})
+}
 const assetObjectUrlCache = new Map<string, string>()
 const DISPLAY_BOARD_RESOLVER_KEY = '__harmonyResolveDisplayBoardMedia'
 
@@ -7083,6 +7092,7 @@ watch(isInstancingDebugVisible, (visible) => {
 })
 
 watch(characterCameraMode, (mode) => {
+	cameraShotFinalPoseHeld = false
 	if (mode === 'follow') {
 		const activeCamera = camera
 		if (activeCamera) {
@@ -9390,6 +9400,10 @@ function updateCharacterFollowCamera(
 	activeCamera: THREE.PerspectiveCamera,
 	immediate = false,
 ): boolean {
+	if (isCameraShotCameraPoseLocked()) {
+		characterCameraFramingConstraint.reset(activeCamera)
+		return false
+	}
 	if (isWatchCameraLocked() || activeCameraLookTween) {
 		characterCameraFramingConstraint.reset(activeCamera)
 		return false
@@ -10272,6 +10286,8 @@ function syncMoveToControlledCharacterCamera(
 			subjectType,
 			subjectNodeId,
 			controlledCharacterNodeId: resolveDefaultControlledCharacterNodeId(),
+			cameraShotActive: Boolean(activeCameraShotRuntime),
+			cameraShotFinalPoseHeld,
 		})
 		|| !camera
 	) {
@@ -10639,7 +10655,7 @@ function applyMoveToSubjectWorldPose(
 
 function applyMoveToCameraTargetPose(targetPose: ReturnType<typeof buildMoveToTargetPose>): void {
 	const activeCamera = camera
-	if (!activeCamera) {
+	if (!activeCamera || isCameraShotCameraPoseLocked()) {
 		return
 	}
 	const placement = buildMoveToCameraPlacement(targetPose)
@@ -11354,6 +11370,8 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
 		resolveBehaviorToken(event.token, { type: 'fail', message: result.message })
 		return
 	}
+	// A successful Watch becomes the active camera owner after a camera shot.
+	cameraShotFinalPoseHeld = false
 	// Remember the configured leave-restore source for this watch session.
 	activeWatchRestorePositionSource.value = event.restorePositionSource
 	logWatchRestore(`watch.event.ok target=${targetId ?? '-'} caging=${event.caging} source=${event.restorePositionSource} storeKeys=${formatWatchRestoreStoreKeys()}`)
@@ -12519,6 +12537,9 @@ function resetActiveVehiclePose(): boolean {
 type VehicleDriveCameraOptions = { immediate?: boolean; applyOrbitTween?: boolean }
 
 function updateVehicleDriveCamera(delta: number, options: VehicleDriveCameraOptions = {}): boolean {
+	if (isCameraShotCameraPoseLocked()) {
+		return false
+	}
 	if (isWatchCameraLocked() || activeCameraLookTween) {
 		return false
 	}
@@ -13754,6 +13775,7 @@ function finishCameraShotRuntime(runtime: ActiveCameraShotRuntime): void {
 	if (activeCameraShotRuntime !== runtime || !camera) {
 		return
 	}
+	cameraShotFinalPoseHeld = runtime.endPolicy === 'stayAtFinal'
 	activeCameraShotRuntime = null
 	if (runtime.endPolicy === 'restorePrevious') {
 		const restore = runtime.restoreState
@@ -13784,8 +13806,10 @@ function finishCameraShotRuntime(runtime: ActiveCameraShotRuntime): void {
 function cancelCameraShotRuntime(reason: string, useNewShot = false): void {
 	const runtime = activeCameraShotRuntime
 	if (!runtime) {
+		cameraShotFinalPoseHeld = false
 		return
 	}
+	cameraShotFinalPoseHeld = false
 	activeCameraShotRuntime = null
 	if (!useNewShot && camera) {
 		const restore = runtime.restoreState
@@ -14318,7 +14342,7 @@ function updateAutoTourCameraForFrame(
 	delta: number,
 	activeCamera: THREE.PerspectiveCamera,
 ): void {
-	if (isWatchCameraLocked() || activeCameraLookTween) {
+	if (isCameraShotCameraPoseLocked() || isWatchCameraLocked() || activeCameraLookTween) {
 		return
 	}
 	if (vehicleDriveState.active) {
@@ -14603,7 +14627,7 @@ function startAnimationLoop() {
 			!vehicleDriveState.active
 			&& characterCameraMode.value === 'follow'
 		const autoTourFollowCameraActive = !watchCameraLocked && Boolean(autoTourFollowNodeId.value) && !vehicleDriveState.active
-		const followCameraActive = !activeCameraShotRuntime
+		const followCameraActive = !isCameraShotCameraPoseLocked()
 			&& (vehicleFollowCameraActive || characterFollowCameraActive || autoTourFollowCameraActive)
 		let vehicleTransformDriveUpdated = false
 		updateCameraControlsForFrame(delta, activeCamera, followCameraActive)

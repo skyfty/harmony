@@ -326,6 +326,13 @@ export function measureCameraShotDurationSeconds(
   return cycleDuration * (params.repeatCount + 1)
 }
 
+export function shouldCameraShotOwnCameraPose(options: {
+  active: boolean
+  holdFinalPose?: boolean
+}): boolean {
+  return options.active || options.holdFinalPose === true
+}
+
 export interface CameraShotPose {
   position: THREE.Vector3
   quaternion: THREE.Quaternion

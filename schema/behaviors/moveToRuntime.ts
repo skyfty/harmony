@@ -124,8 +124,12 @@ export function shouldSyncMoveToCharacterCamera(options: {
   subjectType: MoveToSubjectType | null
   subjectNodeId: string | null
   controlledCharacterNodeId: string | null
+  cameraShotActive?: boolean
+  cameraShotFinalPoseHeld?: boolean
 }): boolean {
-  return options.subjectType === 'character'
+  return options.cameraShotActive !== true
+    && options.cameraShotFinalPoseHeld !== true
+    && options.subjectType === 'character'
     && Boolean(options.subjectNodeId)
     && options.subjectNodeId === options.controlledCharacterNodeId
 }
