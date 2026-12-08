@@ -125,10 +125,13 @@ export function shouldSyncMoveToCharacterCamera(options: {
   subjectNodeId: string | null
   controlledCharacterNodeId: string | null
   cameraShotActive?: boolean
+  /**
+   * A completed shot's held final pose does not outrank a controlled move.
+   * The caller releases that pose before rebuilding character follow.
+   */
   cameraShotFinalPoseHeld?: boolean
 }): boolean {
   return options.cameraShotActive !== true
-    && options.cameraShotFinalPoseHeld !== true
     && options.subjectType === 'character'
     && Boolean(options.subjectNodeId)
     && options.subjectNodeId === options.controlledCharacterNodeId

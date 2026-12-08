@@ -10281,11 +10281,12 @@ function syncMoveToControlledCharacterCamera(
 	subjectType: ReturnType<typeof resolveMoveToSubjectType> | null,
 	subjectNodeId: string | null,
 ): boolean {
+	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
 	if (
 		!shouldSyncMoveToCharacterCamera({
 			subjectType,
 			subjectNodeId,
-			controlledCharacterNodeId: resolveDefaultControlledCharacterNodeId(),
+			controlledCharacterNodeId: controlledNodeId,
 			cameraShotActive: Boolean(activeCameraShotRuntime),
 			cameraShotFinalPoseHeld,
 		})
@@ -10293,6 +10294,14 @@ function syncMoveToControlledCharacterCamera(
 	) {
 		return false
 	}
+	if (!activeCameraShotRuntime) {
+		cameraShotFinalPoseHeld = false
+	}
+	if (isCameraShotCameraPoseLocked()) {
+		return false
+	}
+	refreshCharacterControlLockState()
+	resetProtagonistPoseState()
 	return updateCharacterFollowCamera(0, camera, true)
 }
 

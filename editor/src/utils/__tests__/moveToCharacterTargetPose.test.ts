@@ -27,7 +27,7 @@ describe('Move To camera synchronization', () => {
       subjectNodeId: 'hero',
       controlledCharacterNodeId: 'hero',
       cameraShotFinalPoseHeld: true,
-    })).toBe(false)
+    })).toBe(true)
     expect(shouldSyncMoveToCharacterCamera({
       subjectType: 'character',
       subjectNodeId: 'other-character',

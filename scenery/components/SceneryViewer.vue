@@ -677,6 +677,7 @@
 import { effectScope, watchEffect, ref, computed, onMounted, onUnmounted, watch, reactive, nextTick, getCurrentInstance, withDefaults, type EffectScope, type ComponentPublicInstance } from 'vue';
 import { useRuntimeMemoryGuard } from '../composables/useRuntimeMemoryGuard';
 import { resolveViewerRenderBudget } from '../common/viewerRenderBudget';
+import { resolveOrbitPolarAngle } from '../common/cameraOrbitPitch';
 import {
   prioritizeEntryLargeAssetIds,
   resolveEntryLargeAssetBudget,
@@ -6080,8 +6081,6 @@ const cameraViewFrustum = new THREE.Frustum();
 const tempBox = new THREE.Box3();
 const tempSphere = new THREE.Sphere();
 const tempVector = new THREE.Vector3();
-const tempPitchVector = new THREE.Vector3();
-const tempSpherical = new THREE.Spherical();
 const vehicleDriveIntroScratchCamera = new THREE.PerspectiveCamera();
 const vehicleDriveIntroReadinessCamera = new THREE.PerspectiveCamera();
 const vehicleDriveIntroScratchControls = {
@@ -17430,14 +17429,13 @@ function withControlsVerticalFreedom<T>(controls: OrbitControls, callback: () =>
 }
 
 function lockControlsPitchToCurrent(controls: OrbitControls, camera: THREE.PerspectiveCamera): void {
-  tempPitchVector.copy(controls.target).sub(camera.position);
-  if (tempPitchVector.lengthSq() < 1e-8) {
+  const phi = resolveOrbitPolarAngle(camera.position, controls.target);
+  if (phi === null) {
     return;
   }
-  tempSpherical.setFromVector3(tempPitchVector);
-  const phi = Math.min(Math.PI - 1e-4, Math.max(1e-4, tempSpherical.phi));
-  controls.minPolarAngle = phi;
-  controls.maxPolarAngle = phi;
+  const lockedPhi = Math.min(Math.PI - 1e-4, Math.max(1e-4, phi));
+  controls.minPolarAngle = lockedPhi;
+  controls.maxPolarAngle = lockedPhi;
 }
 
 function setCameraCaging(enabled: boolean): void {
@@ -21231,17 +21229,32 @@ function syncMoveToControlledCharacterCamera(
   subjectType: ReturnType<typeof resolveMoveToSubjectType> | null,
   subjectNodeId: string | null,
 ): boolean {
+  const controlledNodeId = resolveDefaultControlledCharacterNodeId();
   if (
     !shouldSyncMoveToCharacterCamera({
       subjectType,
       subjectNodeId,
-      controlledCharacterNodeId: resolveDefaultControlledCharacterNodeId(),
+      controlledCharacterNodeId: controlledNodeId,
       cameraShotActive: Boolean(activeCameraShotRuntime),
       cameraShotFinalPoseHeld,
     })
   ) {
     return false;
   }
+
+  // An in-progress shot owns the camera until it finishes. Once the shot has
+  // finished, however, a completed character move is the authored handoff
+  // back to normal gameplay, so release the held final pose before updating
+  // the follow camera.
+  if (!activeCameraShotRuntime) {
+    cameraShotFinalPoseHeld = false;
+  }
+  if (isCameraShotCameraPoseLocked()) {
+    return false;
+  }
+
+  refreshCharacterControlLockState();
+  resetProtagonistPoseState();
   return updateCharacterFollowCamera(0, { immediate: true });
 }
 
