@@ -261,21 +261,6 @@ export type PhysicsRaycastHit = {
   distance: number
 }
 
-export type PhysicsCameraProbeCommand = {
-  origin: PhysicsVector3
-  target: PhysicsVector3
-  radius: number
-  collisionMask?: number | null
-  ignoreBodyIds?: number[]
-}
-
-export type PhysicsCameraProbeHit = {
-  bodyId: number
-  point: PhysicsVector3
-  normal: PhysicsVector3
-  distance: number
-}
-
 export type PhysicsAddRuntimeBodiesCommand = {
   bodies: PhysicsRuntimeBodyEntry[]
 }

@@ -1,6 +1,5 @@
 import type {
   PhysicsBridgeInitResult,
-  PhysicsCameraProbeHit,
   PhysicsInitOptions,
   PhysicsRaycastHit,
   PhysicsSceneAsset,
@@ -87,12 +86,6 @@ export function createCannonPhysicsController(options: CreateCannonPhysicsContro
         throw new Error('Cannon physics controller is not initialized')
       }
       return world.raycast(command)
-    },
-    async cameraProbe(command): Promise<PhysicsCameraProbeHit | null> {
-      if (!initialized) {
-        throw new Error('Cannon physics controller is not initialized')
-      }
-      return world.cameraProbe(command)
     },
     async disposeScene() {
       world.disposeScene()

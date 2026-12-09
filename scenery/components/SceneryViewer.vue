@@ -1388,10 +1388,6 @@ import {
   deviceAdaptationComponentDefinition,
 } from '@harmony/schema/components/definitions/deviceAdaptationComponent';
 import {
-  cameraAvoidanceComponentDefinition,
-} from '@harmony/schema/components/definitions/cameraAvoidanceComponent';
-import {
-  CAMERA_BLOCKER_COMPONENT_TYPE,
   cameraBlockerComponentDefinition,
 } from '@harmony/schema/components/definitions/cameraBlockerComponent';
 import type {
@@ -1408,11 +1404,9 @@ import {
   applyCameraPoseTransition,
   beginCameraPoseTransition,
   CameraFramingBoundsCache,
-  composeCameraFollowPoseConstraints,
   createAutoTourFollowCameraTuning,
   createCameraFramingConstraint,
   FollowCameraController,
-  SceneCameraAvoidanceRuntime,
   DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
   createBackFollowCameraTuning,
   createCameraPoseTransitionState,
@@ -2924,7 +2918,6 @@ previewComponentManager.registerDefinition(groundCollisionSourceComponentDefinit
 previewComponentManager.registerDefinition(nominateComponentDefinition);
 previewComponentManager.registerDefinition(preloadableComponentDefinition);
 previewComponentManager.registerDefinition(deviceAdaptationComponentDefinition);
-previewComponentManager.registerDefinition(cameraAvoidanceComponentDefinition);
 previewComponentManager.registerDefinition(cameraBlockerComponentDefinition);
 previewComponentManager.registerDefinition(generalMeshComponentDefinition);
 previewComponentManager.registerDefinition(houseRigComponentDefinition);
@@ -5040,7 +5033,6 @@ const sceneryCameraDebugOptions = (() => {
   if (typeof window === 'undefined') {
     return {
       enabled: false,
-      disableAvoidance: false,
       disableFraming: false,
     };
   }
@@ -5057,7 +5049,6 @@ const sceneryCameraDebugOptions = (() => {
   const enabled = storedFlag === '1' || hasFlag('harmonyCameraDebug');
   return {
     enabled,
-    disableAvoidance: enabled && hasFlag('harmonyCameraDebugNoAvoidance'),
     disableFraming: enabled && hasFlag('harmonyCameraDebugNoFraming'),
   };
 })();
@@ -5081,12 +5072,6 @@ const sceneryCameraDebugPrevious = {
 let sceneryCameraDebugRenderDeltaSeconds = 0;
 let sceneryCameraDebugRenderRawDeltaSeconds = 0;
 const sceneryCameraConstraintDebug = {
-  avoidance: {
-    applied: false,
-    positionOffsetMeters: 0,
-    targetOffsetMeters: 0,
-    fovDeltaDegrees: 0,
-  },
   framing: {
     applied: false,
     positionOffsetMeters: 0,
@@ -5134,13 +5119,6 @@ let autoTourCameraSteeringHasSample = false;
 let autoTourActiveSyncAccumSeconds = 0;
 const autoTourRotationOnlyHold = ref(false);
 let autoTourLastAnyActive = false;
-
-const cameraBlockerRoots: THREE.Object3D[] = [];
-const sceneCameraAvoidanceRuntime = new SceneCameraAvoidanceRuntime({
-  resolveNodeById,
-  resolveNodeIdFromIntersection,
-  getBlockerRoots: () => cameraBlockerRoots,
-});
 
 function applyAutoTourCameraInputPolicy(): void {
   if (vehicleDriveActive.value) {
@@ -5457,7 +5435,6 @@ function seedAutoTourCameraFollowStateFromView(
 }
 
 function resetAutoTourCameraFollowState(): void {
-  resetCameraAvoidanceConstraint(autoTourFollowNodeId.value);
   autoTourVehicleFollowCamera.reset();
   clearAutoTourPausedCameraSnapshot();
   clearAutoTourResumeBlendState();
@@ -9260,34 +9237,6 @@ function rebuildPreviewNodeMap(document: SceneJsonExportDocument | null | undefi
   punchTotalCount.value = punchNodeIds.size;
   punchSceneRevision.value += 1;
   syncStoredPunchedNodeIdsForScene(currentSceneId.value ?? document?.id ?? null);
-  refreshCameraBlockerRoots();
-}
-
-function refreshCameraBlockerRoots(): void {
-  const roots: THREE.Object3D[] = [];
-  previewNodeMap.forEach((node, nodeId) => {
-    const component = node.components?.[CAMERA_BLOCKER_COMPONENT_TYPE];
-    if (!component || component.enabled === false) {
-      return;
-    }
-    const object = nodeObjectMap.get(nodeId);
-    if (object) {
-      roots.push(object);
-    }
-  });
-  const rootSet = new Set(roots);
-  const topLevelRoots = roots.filter((root) => {
-    let parent = root.parent;
-    while (parent) {
-      if (rootSet.has(parent)) {
-        return false;
-      }
-      parent = parent.parent;
-    }
-    return true;
-  });
-  cameraBlockerRoots.splice(0, cameraBlockerRoots.length, ...topLevelRoots);
-  sceneCameraAvoidanceRuntime.reset();
 }
 
 function resolveParentNodeId(nodeId: string): string | null {
@@ -13633,7 +13582,6 @@ async function ensureSceneryPhysicsBridgeReady(): Promise<PhysicsBridge> {
 function updateSceneryPhysicsBridgeIndex(document: SceneJsonExportDocument, asset: PhysicsSceneAsset): void {
   physicsBridgeBodyIdByNodeId.clear();
   physicsBridgeNodeIdByBodyId.clear();
-  sceneCameraAvoidanceRuntime.reset();
   physicsBridgeVehicleIdByNodeId.clear();
   physicsBridgeCharacterIdByNodeId.clear();
   physicsBridgeCharacterInputSnapshotByNodeId.clear();
@@ -17523,7 +17471,6 @@ function resetProtagonistPoseState(): void {
       cameraOffsetOverrides.delete(characterCameraFollowNodeId);
     }
   }
-  resetCameraAvoidanceConstraint(characterCameraFollowNodeId);
   characterCameraFramingConstraint.reset(renderContext?.camera);
   characterCameraFramingBoundsCache.invalidate();
   characterCameraFollowNodeId = null;
@@ -24508,7 +24455,6 @@ type VehicleDriveCameraHandoffSource = {
 };
 
 function resetVehicleDriveCameraTracking(): void {
-  resetCameraAvoidanceConstraint(vehicleDriveNodeId.value);
   resetCameraFollowState(vehicleDriveCameraFollowState);
 }
 
@@ -24561,17 +24507,6 @@ function applyVehicleDriveCameraHandoff(deltaSeconds: number): void {
       deltaSeconds,
       context.controls,
     );
-    const poseConstraint = createCameraAvoidancePoseConstraint(vehicleDriveNodeId.value);
-    poseConstraint?.({
-      camera: context.camera,
-      position: context.camera.position,
-      target: vehicleDriveCameraFollowState.currentTarget,
-      desiredPosition: vehicleDriveCameraFollowState.currentPosition,
-      desiredTarget: vehicleDriveCameraFollowState.currentTarget,
-      anchor: vehicleDriveCameraFollowState.currentAnchor,
-      heading: vehicleDriveCameraFollowState.heading,
-      deltaSeconds,
-    });
     return true;
   });
 }
@@ -25027,23 +24962,7 @@ function resetActiveVehiclePose(): boolean {
   return vehicleDriveController.resetPose();
 }
 
-function resetCameraAvoidanceConstraint(nodeId: string | null | undefined): void {
-  sceneCameraAvoidanceRuntime.resetNode(nodeId);
-}
-
-function resetAllCameraAvoidanceConstraints(): void {
-  sceneCameraAvoidanceRuntime.reset();
-}
-
-function createCameraAvoidancePoseConstraint(
-  nodeId: string | null | undefined,
-  bindingNodeId: string | null = null,
-): CameraFollowPoseConstraint | undefined {
-  return sceneCameraAvoidanceRuntime.createPoseConstraint(nodeId, bindingNodeId);
-}
-
-function withFollowCameraConstraintDebug(
-  kind: 'avoidance' | 'framing',
+function withCameraFramingConstraintDebug(
   constraint: CameraFollowPoseConstraint | undefined,
 ): CameraFollowPoseConstraint | undefined {
   if (!constraint || !sceneryCameraDebugEnabled) {
@@ -25054,7 +24973,7 @@ function withFollowCameraConstraintDebug(
     const targetBefore = params.target.clone();
     const fovBefore = params.camera.fov;
     constraint(params);
-    const stats = sceneryCameraConstraintDebug[kind];
+    const stats = sceneryCameraConstraintDebug.framing;
     stats.applied = true;
     stats.positionOffsetMeters = params.camera.position.distanceTo(positionBefore);
     stats.targetOffsetMeters = params.target.distanceTo(targetBefore);
@@ -25215,16 +25134,6 @@ function recordCharacterFollowCameraDebug(options: {
         headingYawDeltaDegrees: round(yawDeltaDegrees),
       },
       constraints: {
-        avoidance: {
-          applied: sceneryCameraConstraintDebug.avoidance.applied,
-          positionOffsetMeters: round(
-            sceneryCameraConstraintDebug.avoidance.positionOffsetMeters,
-          ),
-          targetOffsetMeters: round(
-            sceneryCameraConstraintDebug.avoidance.targetOffsetMeters,
-          ),
-          fovDeltaDegrees: round(sceneryCameraConstraintDebug.avoidance.fovDeltaDegrees),
-        },
         framing: {
           applied: sceneryCameraConstraintDebug.framing.applied,
           positionOffsetMeters: round(
@@ -25284,12 +25193,8 @@ function updateVehicleDriveCamera(
     camera: renderContext.camera,
     mapControls: undefined,
   };
-  const poseConstraint = createCameraAvoidancePoseConstraint(vehicleDriveNodeId.value);
   return runWithProgrammaticCameraMutationAndAnchor(() =>
-    vehicleDriveController.updateCamera(deltaSeconds, ctx, {
-      ...options,
-      poseConstraint,
-    }),
+    vehicleDriveController.updateCamera(deltaSeconds, ctx, options),
   );
 }
 
@@ -25460,20 +25365,11 @@ function updateCharacterFollowCamera(
   characterCameraFramingBoundsCache.update(object);
   characterCameraFramingConstraint.setWorldBounds(characterCameraFramingBoundsCache.worldBounds);
   if (sceneryCameraDebugEnabled) {
-    sceneryCameraConstraintDebug.avoidance.applied = false;
     sceneryCameraConstraintDebug.framing.applied = false;
   }
-  const poseConstraint = composeCameraFollowPoseConstraints(
-    sceneryCameraDebugOptions.disableAvoidance
-      ? undefined
-      : withFollowCameraConstraintDebug(
-          'avoidance',
-          createCameraAvoidancePoseConstraint(controlledNodeId, bindingNodeId),
-        ),
-    sceneryCameraDebugOptions.disableFraming
-      ? undefined
-      : withFollowCameraConstraintDebug('framing', characterCameraFramingPoseConstraint),
-  );
+  const poseConstraint = sceneryCameraDebugOptions.disableFraming
+    ? undefined
+    : withCameraFramingConstraintDebug(characterCameraFramingPoseConstraint);
 
   const updated = runWithProgrammaticCameraMutationAndAnchor(() => updateBackFollowCamera({
     controller: characterCameraFollowController,
@@ -25561,8 +25457,8 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
     return;
   }
   if (autoTourFollowNodeId.value !== nodeId) {
-    resetAutoTourCameraFollowState();
     autoTourFollowNodeId.value = nodeId;
+    resetAutoTourCameraFollowState();
   }
 
   const object = nodeObjectMap.get(nodeId) ?? null;
@@ -25578,8 +25474,6 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
     autoTourCameraSteeringHasSample = false;
     return;
   }
-  const poseConstraint = createCameraAvoidancePoseConstraint(nodeId);
-
   if (autoTourResumeBlendActive && autoTourResumeBlendNodeId === nodeId && !options.immediate) {
     const localOffsetOverride = resolveAutoTourFollowCameraOffset(nodeId);
     const placement = prepareAutoTourResumeBlendContext(nodeId, object, context);
@@ -25596,7 +25490,6 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
       distanceScale: DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
       lockLocalOffset: true,
       followForwardPitch: true,
-      poseConstraint,
     });
 
     autoTourResumeBlendElapsedSeconds += Math.max(0, deltaSeconds);
@@ -25674,7 +25567,6 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
     distanceScale: DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
     velocityLerpSpeed: VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
     smoothTargetForProgrammaticFollow: true,
-    poseConstraint,
   })
 }
 
@@ -29204,7 +29096,6 @@ async function mountGraphAndSyncSubsystems(
     active: true,
   });
   indexSceneObjects(root);
-  refreshCameraBlockerRoots();
   applySceneSourceAssetViewDistanceScale(payload.document);
   ensureSlowroadsEnvironmentRuntime();
   slowroadsEnvironment?.update(0);
@@ -30626,8 +30517,6 @@ defineExpose({
 
 function cleanupRuntime(): void {
   resetSkinSelectionWaitState();
-  resetAllCameraAvoidanceConstraints();
-  cameraBlockerRoots.length = 0;
   runtimeMemoryGuard.stop();
   dismissBehaviorBubble({ type: 'continue' });
   removeBehaviorRuntimeListener(behaviorRuntimeListener);

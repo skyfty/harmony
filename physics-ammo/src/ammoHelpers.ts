@@ -46,7 +46,6 @@ export type AmmoApi = {
     configuration: unknown,
   ) => any
   ClosestRayResultCallback: new (from: unknown, to: unknown) => any
-  ClosestConvexResultCallback?: new (from: unknown, to: unknown) => any
 }
 
 export type AmmoTransform = {

@@ -15,7 +15,7 @@ class CameraBlockerComponent extends Component<CameraBlockerComponentProps> {
 const cameraBlockerComponentDefinition: ComponentDefinition<CameraBlockerComponentProps> = {
   type: CAMERA_BLOCKER_COMPONENT_TYPE,
   label: 'Camera Blocker',
-  description: 'Marks a visible wall or model as an obstacle for component-enabled follow cameras.',
+  description: 'Marks a visible wall or model as an obstacle for camera shot collision checks.',
   icon: 'mdi-wall',
   order: 167,
   inspector: [],

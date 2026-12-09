@@ -31,23 +31,6 @@ export type {
   GuideRouteStopEventContext,
 } from './guideRouteRuntime'
 export { AutoTourCameraAvoidanceController } from './autoTourCameraAvoidanceController'
-export {
-  CameraAvoidanceConstraint,
-} from './followCameraAvoidance'
-export type {
-  CameraAvoidanceCandidateId,
-  CameraAvoidanceConstraintParams,
-  CameraAvoidanceUpdateResult,
-  CameraObstacleHit,
-  CameraObstacleQuery,
-  CameraObstacleQueryParams,
-  CameraObstacleSource,
-} from './followCameraAvoidance'
-export { SceneCameraAvoidanceRuntime } from './sceneCameraAvoidanceRuntime'
-export type {
-  SceneCameraAvoidanceRuntimeDeps,
-  SceneCameraAvoidanceRuntimeOptions,
-} from './sceneCameraAvoidanceRuntime'
 export { CharacterAutoTourRuntimeManager } from './characterAutoTourRuntime'
 export type {
   CharacterAutoTourInputState,
