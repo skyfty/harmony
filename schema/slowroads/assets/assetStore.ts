@@ -1,7 +1,10 @@
 import * as THREE from 'three'
 import type { AssetBundleManifest } from '../../asset-api'
 import { downloadAssetTempFilePath, fetchAssetBlob } from '../../assetDownload'
-import { loadTextureFromSourceUrl } from '../../textureSourceLoader'
+import {
+  limitTextureImageDimension,
+  loadTextureFromSourceUrl,
+} from '../../textureSourceLoader'
 import { SHARED_TEXTURES, type SeasonTextureRef } from '../core/seasonCatalog'
 
 /**
@@ -155,6 +158,8 @@ export interface SlowroadsAssetStoreOptions {
    * atlases even when the GPU reports a larger texture limit.
    */
   preferredVariant?: 'full' | '2048'
+  /** Downscale decoded raster textures above this dimension before GPU upload. */
+  maxTextureDimension?: number
   /**
    * Mini programs can hand a downloaded temp-file path directly to their
    * Image implementation. This avoids materialising every PNG as an
@@ -188,7 +193,11 @@ interface TextureLoadAttempt {
 
 export class SlowroadsAssetStore {
   private readonly options: Required<Pick<SlowroadsAssetStoreOptions, 'maxTextureSize' | 'maxAnisotropy'>>
-    & { preferredVariant: 'full' | '2048' | null; preferLocalFileTextures: boolean }
+    & {
+      preferredVariant: 'full' | '2048' | null
+      maxTextureDimension: number
+      preferLocalFileTextures: boolean
+    }
   private manifest: AssetBundleManifest | null = null
   private manifestPromise: Promise<AssetBundleManifest | null> | null = null
   private manifestFailed = false
@@ -207,6 +216,11 @@ export class SlowroadsAssetStore {
       preferredVariant: options.preferredVariant === 'full' || options.preferredVariant === '2048'
         ? options.preferredVariant
         : null,
+      maxTextureDimension: options.maxTextureDimension != null
+        && Number.isFinite(options.maxTextureDimension)
+        && options.maxTextureDimension > 0
+          ? Math.round(options.maxTextureDimension)
+          : 0,
       preferLocalFileTextures: options.preferLocalFileTextures === true,
     }
   }
@@ -232,6 +246,9 @@ export class SlowroadsAssetStore {
     this.options.maxAnisotropy = nextMaxAnisotropy
     if (options.preferredVariant === 'full' || options.preferredVariant === '2048') {
       this.options.preferredVariant = options.preferredVariant
+    }
+    if (options.maxTextureDimension != null && Number.isFinite(options.maxTextureDimension)) {
+      this.options.maxTextureDimension = Math.max(0, Math.round(options.maxTextureDimension))
     }
     if (typeof options.preferLocalFileTextures === 'boolean') {
       this.options.preferLocalFileTextures = options.preferLocalFileTextures
@@ -536,6 +553,9 @@ export class SlowroadsAssetStore {
         SLOWROADS_TEXTURE_LOAD_TIMEOUT_MS,
         `texture-decode-timeout:${ref.id}`,
       )
+      if (this.options.maxTextureDimension > 0) {
+        limitTextureImageDimension(texture, this.options.maxTextureDimension)
+      }
       texture.wrapS = THREE.RepeatWrapping
       texture.wrapT = THREE.RepeatWrapping
       texture.colorSpace = ref.colorSpace === 'srgb' ? THREE.SRGBColorSpace : THREE.NoColorSpace

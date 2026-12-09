@@ -715,7 +715,10 @@ import {
 } from '../common/utils/wechatWatchSnapshot';
 import { buildPhysicsSceneAsset } from '@harmony/schema/physicsSceneAsset';
 import { CooperativeTaskAbortedError } from '@harmony/schema/cooperativeTask';
-import { loadTextureFromSourceUrl } from '@harmony/schema/textureSourceLoader';
+import {
+  limitTextureImageDimension,
+  loadTextureFromSourceUrl,
+} from '@harmony/schema/textureSourceLoader';
 import {
   applyMoveToObjectWorldPose,
   applyMoveToPhysicsBodyWorldPose,
@@ -967,8 +970,6 @@ import {
 } from '../common/utils/terrainDatasetPackage';
 import {
   createScenePerformanceProbe,
-  formatHarmonyPerfLog,
-  resolveBrowserHarmonyPerfDebugEnabled,
 } from '../common/utils/scenePerformanceProbe';
 import {
   applyImportedMeshRenderPolicy,
@@ -1663,48 +1664,21 @@ const emit = defineEmits<{
 }>();
 
 const scenePerformanceProbe = createScenePerformanceProbe({
-  enabled: resolveBrowserHarmonyPerfDebugEnabled(),
+  enabled: true,
+  fastWindowMs: 1000,
+  steadyWindowMs: 5000,
+  steadyAfterMs: 10000,
+  longFrameThresholdMs: 50,
+  stallThresholdMs: 250,
+  stallLogIntervalMs: 2000,
 });
 const viewerAdaptivePerformance = createViewerAdaptivePerformanceController();
 let viewerAdaptivePerformanceMode: ViewerAdaptivePerformanceMode = viewerAdaptivePerformance.mode;
-if (scenePerformanceProbe.enabled) {
-  console.log(formatHarmonyPerfLog({
-    schema: 'harmony.viewer.performance.v1',
-    time: new Date().toISOString(),
-    event: 'probe.enabled',
-    windowMs: 1000,
-    hint: 'Add ?harmonyPerf=1 to the URL or set localStorage harmony.perfDebug=1, then reload.',
-  }));
-}
-let scenePerformanceLongTaskObserver: PerformanceObserver | null = null;
-if (
-  scenePerformanceProbe.enabled
-  && typeof PerformanceObserver !== 'undefined'
-  && PerformanceObserver.supportedEntryTypes?.includes('longtask')
-) {
-  try {
-    scenePerformanceLongTaskObserver = new PerformanceObserver((list) => {
-      list.getEntries().forEach((entry) => {
-        const attribution = (entry as PerformanceEntry & {
-          attribution?: Array<{
-            containerName?: string;
-            containerType?: string;
-            taskType?: string;
-          }>;
-        }).attribution?.[0] ?? null;
-        scenePerformanceProbe.recordEvent('browser.longTask', entry.duration, {
-          name: entry.name,
-          taskType: attribution?.taskType ?? null,
-          containerType: attribution?.containerType ?? null,
-          containerName: attribution?.containerName ?? null,
-        });
-      });
-    });
-    scenePerformanceLongTaskObserver.observe({ type: 'longtask', buffered: true });
-  } catch (error) {
-    console.warn('[SceneViewer] Failed to start performance long-task observer', error);
-  }
-}
+
+function emitScenePerformanceEvent(
+  _event: string,
+  _fields: Record<string, unknown> = {},
+): void {}
 
 function isPerformancePageVisible(): boolean {
   if (typeof document === 'undefined') {
@@ -2718,6 +2692,7 @@ function ensureSlowroadsEnvironmentRuntime(): void {
     maxTextureSize: context.renderer.capabilities.maxTextureSize,
     maxAnisotropy: Math.min(8, context.renderer.capabilities.getMaxAnisotropy()),
     preferredVariant: isWeChatMiniProgram ? '2048' : 'full',
+    maxTextureDimension: isWeChatMiniProgram ? 1024 : 0,
     preferLocalFileTextures: isWeChatMiniProgram,
   });
   slowroadsEnvironment = createSlowroadsEnvironmentRuntime({
@@ -5059,6 +5034,66 @@ const autoTourCameraFollowState = autoTourVehicleFollowCamera.follow;
 const autoTourCameraFollowController = new FollowCameraController();
 const characterCameraFollowState = createCameraFollowState();
 const characterCameraFollowController = new FollowCameraController();
+const SCENERY_CAMERA_DEBUG_STORAGE_KEY = 'harmony.cameraDebug';
+const SCENERY_CAMERA_DEBUG_LOG_INTERVAL_MS = 250;
+const sceneryCameraDebugOptions = (() => {
+  if (typeof window === 'undefined') {
+    return {
+      enabled: false,
+      disableAvoidance: false,
+      disableFraming: false,
+    };
+  }
+  let storedFlag = '';
+  try {
+    storedFlag = window.localStorage?.getItem(SCENERY_CAMERA_DEBUG_STORAGE_KEY) ?? '';
+  } catch {
+    storedFlag = '';
+  }
+  const source = `${window.location?.search ?? ''}&${window.location?.hash ?? ''}`;
+  const hasFlag = (name: string): boolean => (
+    new RegExp(`(?:^|[?&#])${name}(?:=1)?(?:&|$)`, 'i').test(source)
+  );
+  const enabled = storedFlag === '1' || hasFlag('harmonyCameraDebug');
+  return {
+    enabled,
+    disableAvoidance: enabled && hasFlag('harmonyCameraDebugNoAvoidance'),
+    disableFraming: enabled && hasFlag('harmonyCameraDebugNoFraming'),
+  };
+})();
+const sceneryCameraDebugEnabled = sceneryCameraDebugOptions.enabled;
+const sceneryCameraDebugObjectPosition = new THREE.Vector3();
+const sceneryCameraDebugCameraForward = new THREE.Vector3();
+const sceneryCameraDebugAnchorProjection = new THREE.Vector3();
+const sceneryCameraDebugPrevious = {
+  initialized: false,
+  moving: false,
+  lastLogAtMs: 0,
+  timestampMs: 0,
+  objectPosition: new THREE.Vector3(),
+  anchorPosition: new THREE.Vector3(),
+  cameraPosition: new THREE.Vector3(),
+  cameraTarget: new THREE.Vector3(),
+  physicsTargetPosition: new THREE.Vector3(),
+  anchorProjectionX: 0,
+  anchorProjectionY: 0,
+};
+let sceneryCameraDebugRenderDeltaSeconds = 0;
+let sceneryCameraDebugRenderRawDeltaSeconds = 0;
+const sceneryCameraConstraintDebug = {
+  avoidance: {
+    applied: false,
+    positionOffsetMeters: 0,
+    targetOffsetMeters: 0,
+    fovDeltaDegrees: 0,
+  },
+  framing: {
+    applied: false,
+    positionOffsetMeters: 0,
+    targetOffsetMeters: 0,
+    fovDeltaDegrees: 0,
+  },
+};
 const autoTourCameraFollowAnchorScratch = new THREE.Vector3();
 const autoTourCameraFollowForwardScratch = new THREE.Vector3();
 const autoTourCameraSteeringLastAnchor = new THREE.Vector3();
@@ -6081,6 +6116,7 @@ const cameraViewFrustum = new THREE.Frustum();
 const tempBox = new THREE.Box3();
 const tempSphere = new THREE.Sphere();
 const tempVector = new THREE.Vector3();
+const viewerPerformanceDrawingBufferSize = new THREE.Vector2();
 const vehicleDriveIntroScratchCamera = new THREE.PerspectiveCamera();
 const vehicleDriveIntroReadinessCamera = new THREE.PerspectiveCamera();
 const vehicleDriveIntroScratchControls = {
@@ -16817,10 +16853,38 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
   }
 }
 
+function limitImportedMaterialTextureBudget(material: THREE.Material): void {
+  const candidate = material as THREE.Material & {
+    uniforms?: Record<string, { value?: unknown }>
+  };
+  const textures = new Set<THREE.Texture>();
+  const collect = (value: unknown): void => {
+    if (!value) {
+      return;
+    }
+    if ((value as THREE.Texture).isTexture) {
+      textures.add(value as THREE.Texture);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach(collect);
+    }
+  };
+  Object.values(candidate).forEach(collect);
+  Object.values(candidate.uniforms ?? {}).forEach((uniform) => collect(uniform?.value));
+  textures.forEach((texture) => {
+    limitTextureImageDimension(texture, 1024);
+  });
+}
+
 function prepareImportedObjectForPreview(object: THREE.Object3D): void {
   object.traverse((child) => {
     if (!(child instanceof THREE.Mesh)) {
       return;
+    }
+    if (isWeChatMiniProgram) {
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.forEach(limitImportedMaterialTextureBudget);
     }
     applyImportedMeshRenderPolicy(
       child as THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>,
@@ -24978,6 +25042,225 @@ function createCameraAvoidancePoseConstraint(
   return sceneCameraAvoidanceRuntime.createPoseConstraint(nodeId, bindingNodeId);
 }
 
+function withFollowCameraConstraintDebug(
+  kind: 'avoidance' | 'framing',
+  constraint: CameraFollowPoseConstraint | undefined,
+): CameraFollowPoseConstraint | undefined {
+  if (!constraint || !sceneryCameraDebugEnabled) {
+    return constraint;
+  }
+  return (params) => {
+    const positionBefore = params.camera.position.clone();
+    const targetBefore = params.target.clone();
+    const fovBefore = params.camera.fov;
+    constraint(params);
+    const stats = sceneryCameraConstraintDebug[kind];
+    stats.applied = true;
+    stats.positionOffsetMeters = params.camera.position.distanceTo(positionBefore);
+    stats.targetOffsetMeters = params.target.distanceTo(targetBefore);
+    stats.fovDeltaDegrees = params.camera.fov - fovBefore;
+  };
+}
+
+function recordCharacterFollowCameraDebug(options: {
+  deltaSeconds: number;
+  controlledNodeId: string;
+  bindingNodeId: string | null;
+  object: THREE.Object3D;
+  steeringActive: boolean;
+  velocity: THREE.Vector3 | null;
+}): void {
+  if (!sceneryCameraDebugEnabled) {
+    return;
+  }
+  const camera = renderContext?.camera ?? null;
+  if (!camera) {
+    return;
+  }
+  const nowMs = typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+  const previous = sceneryCameraDebugPrevious;
+  const elapsedSeconds = previous.initialized
+    ? Math.max(1e-4, (nowMs - previous.timestampMs) / 1000)
+    : Math.max(1e-4, options.deltaSeconds);
+
+  options.object.updateWorldMatrix(true, false);
+  options.object.getWorldPosition(sceneryCameraDebugObjectPosition);
+  camera.updateMatrixWorld();
+  camera.getWorldDirection(sceneryCameraDebugCameraForward);
+  sceneryCameraDebugAnchorProjection
+    .copy(characterCameraFollowAnchorScratch)
+    .project(camera);
+  const physicsTarget = (options.bindingNodeId
+    ? characterPhysicsBridgeVisualStateByNodeId.get(options.bindingNodeId)
+    : null)
+    ?? characterPhysicsBridgeVisualStateByNodeId.get(options.controlledNodeId)
+    ?? null;
+  const physicsTargetPosition = physicsTarget?.targetPosition ?? null;
+
+  const round = (value: number): number => Math.round(value * 1000) / 1000;
+  const vector = (value: THREE.Vector3): [number, number, number] => [
+    round(value.x),
+    round(value.y),
+    round(value.z),
+  ];
+  const stepMps = (from: THREE.Vector3, to: THREE.Vector3): number => (
+    previous.initialized ? round(from.distanceTo(to) / elapsedSeconds) : 0
+  );
+  const headingYawDegrees = round(THREE.MathUtils.radToDeg(
+    Math.atan2(characterCameraFollowState.heading.x, characterCameraFollowState.heading.z),
+  ));
+  const cameraYawDegrees = round(THREE.MathUtils.radToDeg(
+    Math.atan2(
+      sceneryCameraDebugCameraForward.x,
+      sceneryCameraDebugCameraForward.z,
+    ),
+  ));
+  const yawDeltaDegrees = ((headingYawDegrees - cameraYawDegrees + 540) % 360) - 180;
+  const viewportWidth = Math.max(1, lanternViewportSize.width);
+  const viewportHeight = Math.max(1, lanternViewportSize.height);
+  const projectedStepPixels = previous.initialized
+    ? Math.hypot(
+        (sceneryCameraDebugAnchorProjection.x - previous.anchorProjectionX) * viewportWidth * 0.5,
+        (sceneryCameraDebugAnchorProjection.y - previous.anchorProjectionY) * viewportHeight * 0.5,
+      )
+    : 0;
+  const moving = options.steeringActive
+    || Math.abs(characterAuthorityInput.moveX) > 1e-3
+    || Math.abs(characterAuthorityInput.moveZ) > 1e-3
+    || Math.abs(characterAuthorityInput.turn) > 1e-4;
+  const movementChanged = previous.initialized && moving !== previous.moving;
+  const shouldLog = !previous.initialized
+    || movementChanged
+    || (moving && nowMs - previous.lastLogAtMs >= SCENERY_CAMERA_DEBUG_LOG_INTERVAL_MS);
+
+  if (shouldLog) {
+    console.log(`[HarmonyCameraProbe] ${JSON.stringify({
+      schema: 'harmony.viewer.cameraProbe.v1',
+      event: 'character-follow',
+      debugOptions: sceneryCameraDebugOptions,
+      reason: !previous.initialized
+        ? 'probe-start'
+        : movementChanged
+          ? (moving ? 'movement-start' : 'movement-stop')
+          : 'movement-sample',
+      time: new Date().toISOString(),
+      frameDeltaMs: round(previous.initialized
+        ? nowMs - previous.timestampMs
+        : options.deltaSeconds * 1000),
+      followDeltaMs: round(options.deltaSeconds * 1000),
+      renderLoopDeltaMs: round(sceneryCameraDebugRenderDeltaSeconds * 1000),
+      renderLoopRawDeltaMs: round(sceneryCameraDebugRenderRawDeltaSeconds * 1000),
+      instantFps: round(1 / elapsedSeconds),
+      moving,
+      steeringActive: options.steeringActive,
+      controlledNodeId: options.controlledNodeId,
+      bindingNodeId: options.bindingNodeId,
+      input: {
+        moveX: round(characterAuthorityInput.moveX),
+        moveZ: round(characterAuthorityInput.moveZ),
+        turn: round(characterAuthorityInput.turn),
+        resolvedYawDegrees: characterResolvedInputYaw === null
+          ? null
+          : round(THREE.MathUtils.radToDeg(characterResolvedInputYaw)),
+        desiredYawDegrees: characterDesiredInputYaw === null
+          ? null
+          : round(THREE.MathUtils.radToDeg(characterDesiredInputYaw)),
+      },
+      character: {
+        visualPosition: vector(sceneryCameraDebugObjectPosition),
+        visualStepMps: stepMps(previous.objectPosition, sceneryCameraDebugObjectPosition),
+        anchorPosition: vector(characterCameraFollowAnchorScratch),
+        anchorStepMps: stepMps(previous.anchorPosition, characterCameraFollowAnchorScratch),
+        anchorObjectErrorMeters: round(
+          characterCameraFollowAnchorScratch.distanceTo(sceneryCameraDebugObjectPosition),
+        ),
+        physicsTargetPosition: physicsTargetPosition ? vector(physicsTargetPosition) : null,
+        physicsTargetStepMps: physicsTargetPosition
+          ? stepMps(previous.physicsTargetPosition, physicsTargetPosition)
+          : 0,
+        physicsVisualErrorMeters: physicsTargetPosition
+          ? round(physicsTargetPosition.distanceTo(sceneryCameraDebugObjectPosition))
+          : null,
+        screen: {
+          ndcX: round(sceneryCameraDebugAnchorProjection.x),
+          ndcY: round(sceneryCameraDebugAnchorProjection.y),
+          stepPixels: round(projectedStepPixels),
+          stepVelocityPixelsPerSecond: round(projectedStepPixels / elapsedSeconds),
+        },
+      },
+      motionTelemetry: {
+        velocity: options.velocity ? vector(options.velocity) : null,
+        speedMps: options.velocity ? round(options.velocity.length()) : null,
+      },
+      camera: {
+        position: vector(camera.position),
+        cameraStepMps: stepMps(previous.cameraPosition, camera.position),
+        target: vector(renderContext?.controls?.target ?? camera.position),
+        targetStepMps: stepMps(previous.cameraTarget, renderContext?.controls?.target ?? camera.position),
+        controllerPosition: vector(characterCameraFollowState.currentPosition),
+        desiredPosition: vector(characterCameraFollowState.desiredPosition),
+        desiredTarget: vector(characterCameraFollowState.desiredTarget),
+        positionErrorMeters: round(camera.position.distanceTo(characterCameraFollowState.desiredPosition)),
+        constraintPositionOffsetMeters: round(
+          camera.position.distanceTo(characterCameraFollowState.currentPosition),
+        ),
+        targetErrorMeters: round(
+          characterCameraFollowState.currentTarget.distanceTo(characterCameraFollowState.desiredTarget),
+        ),
+        fovDegrees: round(camera.fov),
+        headingYawDegrees,
+        yawDegrees: cameraYawDegrees,
+        headingYawDeltaDegrees: round(yawDeltaDegrees),
+      },
+      constraints: {
+        avoidance: {
+          applied: sceneryCameraConstraintDebug.avoidance.applied,
+          positionOffsetMeters: round(
+            sceneryCameraConstraintDebug.avoidance.positionOffsetMeters,
+          ),
+          targetOffsetMeters: round(
+            sceneryCameraConstraintDebug.avoidance.targetOffsetMeters,
+          ),
+          fovDeltaDegrees: round(sceneryCameraConstraintDebug.avoidance.fovDeltaDegrees),
+        },
+        framing: {
+          applied: sceneryCameraConstraintDebug.framing.applied,
+          positionOffsetMeters: round(
+            sceneryCameraConstraintDebug.framing.positionOffsetMeters,
+          ),
+          targetOffsetMeters: round(
+            sceneryCameraConstraintDebug.framing.targetOffsetMeters,
+          ),
+          fovDeltaDegrees: round(sceneryCameraConstraintDebug.framing.fovDeltaDegrees),
+        },
+      },
+      conditions: {
+        controlsEnabled: Boolean(renderContext?.controls?.enabled),
+        cameraCaged: isCameraCaged.value,
+        physicsEnvironmentEnabled: physicsEnvironmentEnabled.value,
+        physicsBridgeSceneLoaded,
+        poseLocked: characterPoseLockRuntime.isNodeLocked(options.controlledNodeId),
+      },
+    })}`);
+    previous.lastLogAtMs = nowMs;
+  }
+
+  previous.initialized = true;
+  previous.moving = moving;
+  previous.timestampMs = nowMs;
+  previous.objectPosition.copy(sceneryCameraDebugObjectPosition);
+  previous.anchorPosition.copy(characterCameraFollowAnchorScratch);
+  previous.cameraPosition.copy(camera.position);
+  previous.cameraTarget.copy(renderContext?.controls?.target ?? camera.position);
+  previous.anchorProjectionX = sceneryCameraDebugAnchorProjection.x;
+  previous.anchorProjectionY = sceneryCameraDebugAnchorProjection.y;
+  if (physicsTargetPosition) {
+    previous.physicsTargetPosition.copy(physicsTargetPosition);
+  }
+}
+
 
 type VehicleDriveCameraUpdateOptions = {
   immediate?: boolean;
@@ -25176,12 +25459,23 @@ function updateCharacterFollowCamera(
     : null;
   characterCameraFramingBoundsCache.update(object);
   characterCameraFramingConstraint.setWorldBounds(characterCameraFramingBoundsCache.worldBounds);
+  if (sceneryCameraDebugEnabled) {
+    sceneryCameraConstraintDebug.avoidance.applied = false;
+    sceneryCameraConstraintDebug.framing.applied = false;
+  }
   const poseConstraint = composeCameraFollowPoseConstraints(
-    createCameraAvoidancePoseConstraint(controlledNodeId, bindingNodeId),
-    characterCameraFramingPoseConstraint,
+    sceneryCameraDebugOptions.disableAvoidance
+      ? undefined
+      : withFollowCameraConstraintDebug(
+          'avoidance',
+          createCameraAvoidancePoseConstraint(controlledNodeId, bindingNodeId),
+        ),
+    sceneryCameraDebugOptions.disableFraming
+      ? undefined
+      : withFollowCameraConstraintDebug('framing', characterCameraFramingPoseConstraint),
   );
 
-  return runWithProgrammaticCameraMutationAndAnchor(() => updateBackFollowCamera({
+  const updated = runWithProgrammaticCameraMutationAndAnchor(() => updateBackFollowCamera({
     controller: characterCameraFollowController,
     motion: characterCameraFollowMotionState,
     follow: characterCameraFollowState,
@@ -25209,6 +25503,15 @@ function updateCharacterFollowCamera(
     followForwardPitch: true,
     poseConstraint,
   }));
+  recordCharacterFollowCameraDebug({
+    deltaSeconds,
+    controlledNodeId,
+    bindingNodeId,
+    object,
+    steeringActive: characterSteeringActive,
+    velocity: rawVelocity,
+  });
+  return updated;
 }
 
 function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?: boolean } = {}): void {
@@ -28163,6 +28466,7 @@ function disposeJoystickOverlays(): void {
 }
 
 function teardownRenderer() {
+  scenePerformanceProbe.flush('renderer-teardown');
   resetSceneAssetCache();
   disposeJoystickOverlays();
   renderScope?.stop();
@@ -29203,6 +29507,10 @@ function startRenderLoop(
         // 只在渲染帧时传递累计deltaSeconds，避免FPS统计超过30
         const deltaSeconds = accumulatedDelta;
         accumulatedDelta = 0;
+        if (sceneryCameraDebugEnabled) {
+          sceneryCameraDebugRenderDeltaSeconds = deltaSeconds;
+          sceneryCameraDebugRenderRawDeltaSeconds = deltaSecondsRaw;
+        }
 
         if (debugEnabled.value) {
           updateDebugFps(deltaSeconds);
@@ -29488,10 +29796,7 @@ function startRenderLoop(
           && previousPerformanceMoving !== null
           && previousPerformanceMoving !== performanceMoving
         ) {
-          console.log(formatHarmonyPerfLog({
-            schema: 'harmony.viewer.performance.v1',
-            time: new Date().toISOString(),
-            event: 'motion.changed',
+          emitScenePerformanceEvent('motion.changed', {
             moving: performanceMoving,
             controlledCharacterNodeId: characterInputYawNodeId,
             input: {
@@ -29502,7 +29807,7 @@ function startRenderLoop(
               crouch: characterAuthorityInput.crouch,
               interact: characterAuthorityInput.interact,
             },
-          }));
+          });
         }
         previousPerformanceMoving = performanceMoving;
         const adaptivePerformanceNow = typeof performance !== 'undefined'
@@ -29518,30 +29823,51 @@ function startRenderLoop(
           viewerAdaptivePerformanceMode = adaptivePerformanceChange.to;
           applyViewerRenderBudget();
           if (scenePerformanceProbe.enabled) {
-            console.log(formatHarmonyPerfLog({
-              schema: 'harmony.viewer.performance.v1',
-              time: new Date().toISOString(),
-              event: 'adaptive.modeChanged',
+            emitScenePerformanceEvent('adaptive.modeChanged', {
               from: adaptivePerformanceChange.from,
               to: adaptivePerformanceChange.to,
               reason: adaptivePerformanceChange.reason,
               pixelRatio: typeof renderer.getPixelRatio === 'function' ? renderer.getPixelRatio() : 1,
-            }));
+            });
           }
         }
         if (scenePerformanceProbe.enabled) {
           const renderInfo = renderer.info;
+          renderer.getDrawingBufferSize(viewerPerformanceDrawingBufferSize);
           scenePerformanceProbe.setContext({
             moving: performanceMoving,
+            mode: vehicleDriveActive.value
+              ? 'vehicle'
+              : activeAutoTourNodeIds.size > 0
+                ? 'tour'
+                : characterControlUi.value.visible
+                  ? 'character'
+                  : 'idle',
+            pageVisible: isPerformancePageVisible(),
             adaptiveMode: viewerAdaptivePerformanceMode,
             pixelRatio: typeof renderer.getPixelRatio === 'function' ? renderer.getPixelRatio() : 1,
-            renderWidth: canvasResult?.canvas?.width ?? 0,
-            renderHeight: canvasResult?.canvas?.height ?? 0,
+            renderWidth: viewerPerformanceDrawingBufferSize.x,
+            renderHeight: viewerPerformanceDrawingBufferSize.y,
             controlledCharacterNodeId: characterInputYawNodeId,
             vehicleDriveNodeId: vehicleDriveActive.value ? vehicleDriveNodeId.value : null,
+            hasCharacter: scenerySceneRuntimeFlags.hasCharacter,
+            hasVehicle: scenerySceneRuntimeFlags.hasVehicle,
+            activeTours: activeAutoTourNodeIds.size,
+            sceneNodes: nodeObjectMap.size,
+            lazyLoads: activeLazyLoadCount,
+            deferredInstancing: deferredInstancingNodeIds.size,
+            instancedAssets: instancedMeshes.length,
+            instances: instancingDebug.instancedInstanceCount,
+            scatterVisible: instancingDebug.scatterVisible,
+            scatterTotal: instancingDebug.scatterTotal,
             physicsEnvironmentEnabled: physicsEnvironmentEnabled.value,
             physicsBridgeSceneLoaded,
+            physicsBridgeReloading: physicsBridgeSceneReloading,
             physicsBridgeIdle: isPhysicsBridgeIdle(scenePerformanceProbe.now()),
+            groundCollisionPending: sceneryMeshCollisionWorkPending,
+            memoryState: runtimeMemoryGuard.state.state,
+            memoryExtreme: runtimeMemoryGuard.state.extreme,
+            warnings: warnings.value.length,
           });
           scenePerformanceProbe.finishFrame(performanceFrameStartedAt, {
             deltaMs: Math.round(deltaSeconds * 1000 * 100) / 100,
@@ -29575,7 +29901,7 @@ function startRenderLoop(
               textures: renderInfo.memory.textures,
               programs: renderInfo.programs?.length ?? 0,
             },
-          });
+          }, deltaSecondsRaw * 1000);
         }
       });
       onCleanup(() => {
@@ -29601,6 +29927,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
   clearVehicleDriveIntroState();
 
   // Stop the old frame loop to avoid stacking multiple useFrame() tickers.
+  scenePerformanceProbe.flush('scene-switch');
   renderScope?.stop();
   renderScope = null;
 
@@ -29794,6 +30121,7 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
     maxTextureSize: assetRenderer.capabilities.maxTextureSize,
     maxAnisotropy: maxAssetAnisotropy,
     preferredVariant: isWeChatMiniProgram ? '2048' : 'full',
+    maxTextureDimension: isWeChatMiniProgram ? 1024 : 0,
     preferLocalFileTextures: isWeChatMiniProgram,
   });
   latestControlNodeRestoreSnapshot = null;
@@ -29853,7 +30181,7 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
 
   // Phase 4: mount the graph and synchronously initialize scene-dependent subsystems.
   await mountGraphAndSyncSubsystems(payload, graph.root, resourceCache, canvas, camera, token);
-  if (!isWeChatMiniProgram) {
+  if (runtimeMemoryGuard.state.state !== 'critical') {
     await warmDeferredInstancedAssetsBeforeRenderLoop(resourceCache, token);
     if (token !== initializeToken || sceneGraphRoot !== graph.root) {
       return;
@@ -30339,8 +30667,6 @@ function cleanupRuntime(): void {
 }
 
 onUnmounted(() => {
-  scenePerformanceLongTaskObserver?.disconnect();
-  scenePerformanceLongTaskObserver = null;
   viewerEnvironmentSwitchToken += 1;
   viewerEnvironmentSwitchPhase.value = 'idle';
   guideWaypointMenuRefreshRevision += 1;
