@@ -439,27 +439,18 @@ import {
 	DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
 	applyCameraPoseTransition,
 	beginCameraPoseTransition,
-	CameraFramingBoundsCache,
 	createAutoTourFollowCameraTuning,
 	createBackFollowCameraTuning,
-	createCameraFramingConstraint,
 	createCameraPoseTransitionState,
 	resetCameraPoseTransitionState,
 	VehicleFollowCameraRig,
 	VehicleDriveController,
 	CharacterAutoTourRuntimeManager,
 	resolveGroundAlignedFollowForward,
-	shouldHoldFollowHeadingForCameraRelativeInput,
 	updateBackFollowCamera,
 } from '@schema/motion'
 import type { FollowCameraMotionState, VehicleDriveRuntimeState, VehicleDriveVehicle } from '@schema/motion'
-import {
-	createFloorCameraZones,
-	resolveFloorCameraPreset,
-	type CameraFollowPlacement,
-	type FloorCameraPreset,
-	type FloorCameraZone,
-} from '@harmony/schema/followCameraController'
+import type { CameraFollowPlacement } from '@harmony/schema/followCameraController'
 import { createBridgeVehicleProxy } from '@schema/motion'
 import { createBridgePhysicsBodyProxy } from '@schema/bridgePhysicsBodyProxy'
 import type { AutoTourCameraRouteData } from '@harmony/schema/autoTourCameraAvoidanceController'
@@ -2669,15 +2660,8 @@ const protagonistPosePosition = new THREE.Vector3()
 const protagonistPoseDirection = new THREE.Vector3()
 const protagonistPoseTarget = new THREE.Vector3()
 const characterFollowAnchorPosition = new THREE.Vector3()
-const floorCameraCharacterPositionScratch = new THREE.Vector3()
 const characterFollowForwardScratch = new THREE.Vector3()
-const characterFollowCameraWorldForwardScratch = new THREE.Vector3()
 const characterFollowGroundNormalScratch = new THREE.Vector3(0, 1, 0)
-const characterCameraFramingBoundsCache = new CameraFramingBoundsCache()
-const characterCameraFramingConstraint = createCameraFramingConstraint({
-	targetMaxSpeedMps: 3,
-})
-const characterCameraFramingPoseConstraint = characterCameraFramingConstraint.createPoseConstraint()
 const tempBox = new THREE.Box3()
 const tempCameraMatrix = new THREE.Matrix4()
 const cameraViewFrustum = new THREE.Frustum()
@@ -8738,13 +8722,8 @@ function resetCharacterControlInputs(): void {
 
 function resetCharacterFollowCameraState(): void {
 	if (characterCameraFollowNodeId) {
-		floorCameraTargets.delete(characterCameraFollowNodeId)
-		if (cameraOffsetOverrides.get(characterCameraFollowNodeId)?.kind === 'floor') {
-			cameraOffsetOverrides.delete(characterCameraFollowNodeId)
-		}
+		cameraOffsetOverrides.delete(characterCameraFollowNodeId)
 	}
-	characterCameraFramingConstraint.reset(camera ?? undefined)
-	characterCameraFramingBoundsCache.invalidate()
 	characterCameraFollowNodeId = null
 	characterCameraFollowPlacementCache.nodeId = null
 	characterCameraFollowPlacementCache.objectUuid = null
@@ -8785,58 +8764,11 @@ type CameraOffsetTransitionState = {
 	targetHeight: number
 	frontBlend: number
 	targetFrontBlend: number
-	kind: 'offset' | 'restore' | 'floor'
+	kind: 'offset' | 'restore'
 }
 
 const CAMERA_OFFSET_TRANSITION_SPEED = 9
 const cameraOffsetOverrides = new Map<string, CameraOffsetTransitionState>()
-const floorCameraTargets = new Map<string, FloorCameraPreset>()
-let floorCameraZonesDocument: SceneJsonExportDocument | null = null
-let floorCameraZonesCache: FloorCameraZone[] = []
-
-function getFloorCameraZones(document: SceneJsonExportDocument | null): FloorCameraZone[] {
-	if (document !== floorCameraZonesDocument) {
-		floorCameraZonesDocument = document
-		floorCameraZonesCache = createFloorCameraZones(document?.nodes)
-	}
-	return floorCameraZonesCache
-}
-
-function resolveFloorCameraTarget(nodeId: string, position: THREE.Vector3): FloorCameraPreset {
-	const preset = resolveFloorCameraPreset(position, getFloorCameraZones(currentDocument))
-	floorCameraTargets.set(nodeId, preset)
-	return preset
-}
-
-function syncFloorCameraOverride(
-	nodeId: string,
-	position: THREE.Vector3,
-): void {
-	const preset = resolveFloorCameraTarget(nodeId, position)
-	const state = cameraOffsetOverrides.get(nodeId)
-	if (state?.kind === 'offset') {
-		return
-	}
-	if (!state) {
-		const base = resolveBaseCameraOffsetForNode(nodeId)
-		if (!base) {
-			return
-		}
-		cameraOffsetOverrides.set(nodeId, {
-			distance: base.distance,
-			height: base.height,
-			targetDistance: preset.distance,
-			targetHeight: preset.height,
-			frontBlend: 0,
-			targetFrontBlend: 0,
-			kind: 'floor',
-		})
-		return
-	}
-	state.targetDistance = preset.distance
-	state.targetHeight = preset.height
-	state.targetFrontBlend = 0
-}
 
 function resolveBaseCameraOffsetForNode(nodeId: string): { distance: number; height: number } | null {
 	const node = resolveNodeById(nodeId)
@@ -8876,7 +8808,7 @@ function resolveCameraOffsetOverride(nodeId: string) {
 
 function resolveTransientCameraOffsetOverride(nodeId: string) {
 	const state = cameraOffsetOverrides.get(nodeId)
-	if (!state || state.kind === 'floor') {
+	if (!state) {
 		return null
 	}
 	return {
@@ -8898,7 +8830,6 @@ function setCameraOffsetOverride(
 		return
 	}
 	const base = cameraOffsetOverrides.get(targetNodeId)
-		?? floorCameraTargets.get(targetNodeId)
 		?? resolveBaseCameraOffsetForNode(targetNodeId)
 	if (!base) {
 		return
@@ -8929,12 +8860,11 @@ function clearCameraOffsetOverride(nodeId: string): void {
 		return
 	}
 	const current = cameraOffsetOverrides.get(targetNodeId)
-	const target = floorCameraTargets.get(targetNodeId) ?? base
 	cameraOffsetOverrides.set(targetNodeId, {
 		distance: current?.distance ?? base.distance,
 		height: current?.height ?? base.height,
-		targetDistance: target.distance,
-		targetHeight: target.height,
+		targetDistance: base.distance,
+		targetHeight: base.height,
 		frontBlend: current?.frontBlend ?? 0,
 		targetFrontBlend: 0,
 		kind: 'restore',
@@ -9359,15 +9289,12 @@ function updateCharacterFollowCamera(
 	immediate = false,
 ): boolean {
 	if (isCameraShotCameraPoseLocked()) {
-		characterCameraFramingConstraint.reset(activeCamera)
 		return false
 	}
 	if (isWatchCameraLocked() || activeCameraLookTween) {
-		characterCameraFramingConstraint.reset(activeCamera)
 		return false
 	}
 	if (vehicleDriveState.active || characterCameraMode.value !== 'follow') {
-		characterCameraFramingConstraint.reset(activeCamera)
 		return false
 	}
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
@@ -9392,13 +9319,6 @@ function updateCharacterFollowCamera(
 		characterCameraFollowNodeId = controlledNodeId
 	}
 
-	resolveCharacterRootWorldPosition(
-		controlledNodeId,
-		bindingNodeId,
-		protagonistObject,
-		floorCameraCharacterPositionScratch,
-	)
-	syncFloorCameraOverride(controlledNodeId, floorCameraCharacterPositionScratch)
 	advanceCameraOffsetOverrides(delta)
 
 	const placement = resolveCharacterFollowPlacement(controlledNodeId, protagonistObject)
@@ -9414,7 +9334,6 @@ function updateCharacterFollowCamera(
 	const characterSteeringActive = characterDesiredInputYaw !== null
 		|| Math.abs(characterAuthorityInput.moveZ) > 1e-3
 		|| Math.abs(characterAuthorityInput.turn) > 1e-4
-	characterCameraFramingConstraint.setHoldEngaged(characterSteeringActive)
 	let characterCameraChaseHeadingSpeed = 0
 	const desiredForwardWorld = tempDirection
 	if (!characterFollowCameraState.initialized) {
@@ -9430,34 +9349,17 @@ function updateCharacterFollowCamera(
 		// backward push), hold the current view direction instead of swinging
 		// around and flipping the input.
 		resolveCharacterFollowForwardWorld(characterFollowForwardScratch)
-		activeCamera.getWorldDirection(characterFollowCameraWorldForwardScratch)
-		const holdHeadingForRearInput = characterDesiredInputYaw !== null
-			&& shouldHoldFollowHeadingForCameraRelativeInput(
-				characterFollowCameraWorldForwardScratch,
-				characterDesiredInputYaw,
-			)
-		if (holdHeadingForRearInput) {
-			desiredForwardWorld.copy(characterFollowCameraWorldForwardScratch)
+		characterCameraChaseHeadingSpeed = resolveCharacterCameraChaseHeadingSpeed(activeCamera)
+		if (characterCameraChaseHeadingSpeed <= 1e-4) {
+			activeCamera.getWorldDirection(desiredForwardWorld)
 			resolveGroundAlignedFollowForward(
 				desiredForwardWorld,
 				characterFollowGroundNormalScratch,
 				characterFollowCameraState.heading,
 				desiredForwardWorld,
 			)
-			characterCameraChaseHeadingSpeed = 0
 		} else {
-			characterCameraChaseHeadingSpeed = resolveCharacterCameraChaseHeadingSpeed(activeCamera)
-			if (characterCameraChaseHeadingSpeed <= 1e-4) {
-				desiredForwardWorld.copy(characterFollowCameraWorldForwardScratch)
-				resolveGroundAlignedFollowForward(
-					desiredForwardWorld,
-					characterFollowGroundNormalScratch,
-					characterFollowCameraState.heading,
-					desiredForwardWorld,
-				)
-			} else {
-				desiredForwardWorld.copy(characterFollowForwardScratch)
-			}
+			desiredForwardWorld.copy(characterFollowForwardScratch)
 		}
 	} else {
 		// Idle: smoothly re-center the camera behind the character's facing.
@@ -9474,8 +9376,6 @@ function updateCharacterFollowCamera(
 		characterFollowAnchorPosition,
 	)
 	const characterFollowCameraOffset = resolveCharacterFollowCameraOffset(characterFollowCameraOffsetScratch)
-	characterCameraFramingBoundsCache.update(protagonistObject)
-	characterCameraFramingConstraint.setWorldBounds(characterCameraFramingBoundsCache.worldBounds)
 	const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId)
 	const characterFollowTuning = characterAutoTourActive
 		? createAutoTourFollowCameraTuning({
@@ -9496,10 +9396,6 @@ function updateCharacterFollowCamera(
 				// Smooth the camera position slightly so the physics/visual anchor's
 				// tiny per-frame steps are absorbed instead of reproduced 1:1.
 				positionLerpSpeed: 10,
-				// Bound camera response after collision behaviours or teleports so
-				// one discontinuous actor move cannot turn into a camera snap.
-				positionMaxSpeedMps: 12,
-				targetMaxSpeedMps: 18,
 			}
 	const updated = updateBackFollowCamera({
 		controller: characterFollowCameraController,
@@ -9520,7 +9416,6 @@ function updateCharacterFollowCamera(
 		followForwardPitch: true,
 		immediate,
 		tuning: characterFollowTuning,
-		poseConstraint: characterCameraFramingPoseConstraint,
 	})
 	if (updated) {
 		lastOrbitState.position.copy(activeCamera.position)
@@ -9668,7 +9563,6 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
 }
 
 function refreshCharacterControllerAnimationRuntimeEntries(): void {
-	characterCameraFramingBoundsCache.invalidate()
 	characterControllerAnimationRuntime.refresh({
 		nodeAnimationRuntime,
 		iterNodes: () => previewNodeMap.entries(),
@@ -18504,7 +18398,6 @@ function refreshAnimations() {
 }
 
 function refreshSkinRuntime() {
-	characterCameraFramingBoundsCache.invalidate()
 	const activeKeys = new Set<string>()
 	const missingAssetIds = new Set<string>()
 
