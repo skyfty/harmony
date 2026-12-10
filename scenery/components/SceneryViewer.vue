@@ -1419,6 +1419,17 @@ import {
   resetCameraFollowState,
   resetFollowCameraMotionState,
   resetCameraPoseTransitionState,
+  SUMMER_AFTERNOON_CAMERA_INACTIVE_ROTATION_RATE_PER_SECOND,
+  SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_FORWARD,
+  SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_LIFT,
+  SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND,
+  SUMMER_AFTERNOON_CAMERA_TARGET_LERP_MOBILE_RATE_PER_SECOND,
+  SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
+  SUMMER_AFTERNOON_CHARACTER_CAMERA_DISTANCE,
+  SUMMER_AFTERNOON_CHARACTER_CAMERA_HEIGHT,
+  SummerAfternoonCameraBlockerQuery,
+  SummerAfternoonCameraBlockerSource,
+  SummerAfternoonCameraObstacleConstraint,
   updateBackFollowCamera,
   VehicleFollowCameraRig,
 } from '@harmony/schema/motion';
@@ -3834,12 +3845,8 @@ const CHARACTER_RUNTIME_TURN_RATE_SCALE = 1;
 // character's facing. Because the joystick direction is re-expressed in the
 // camera frame every frame, a held off-axis push keeps the target yaw
 // advancing and the character walks an arc whose curvature grows with the
-// stick's deviation from straight-ahead. The chase is capped below the
-// character turn rate so this desired-yaw feedback loop stays stable, and is
-// scaled by how far the character turns away from the camera (mirroring the
-// reference's fit(dot, -1, 0, 0, 1) factor).
-const CHARACTER_CAMERA_CHASE_HEADING_SPEED_MAX = 1.8;
-const CHARACTER_CAMERA_CHASE_TURN_RATE_FRACTION = 0.5;
+// stick's deviation from straight-ahead. The response mirrors the reference's
+// per-frame 0.03 rotation lerp and fit(dot, -1, 0, 0, 1) factor.
 const PHYSICS_BRIDGE_MAX_STEP_DELTA_SECONDS = 0.05;
 const PHYSICS_BRIDGE_FIXED_STEP_DELTA_SECONDS = 1 / 60;
 const PHYSICS_BRIDGE_MAX_ACCUMULATED_DELTA_SECONDS = 0.2;
@@ -5002,6 +5009,13 @@ const autoTourCameraFollowState = autoTourVehicleFollowCamera.follow;
 const autoTourCameraFollowController = new FollowCameraController();
 const characterCameraFollowState = createCameraFollowState();
 const characterCameraFollowController = new FollowCameraController();
+const characterCameraBlockerQuery = new SummerAfternoonCameraBlockerQuery();
+const characterCameraBlockerSource = new SummerAfternoonCameraBlockerSource(
+  characterCameraBlockerQuery,
+);
+const characterCameraObstacleConstraint = new SummerAfternoonCameraObstacleConstraint(
+  characterCameraBlockerQuery,
+);
 const SCENERY_CAMERA_DEBUG_STORAGE_KEY = 'harmony.cameraDebug';
 const SCENERY_CAMERA_DEBUG_LOG_INTERVAL_MS = 250;
 const sceneryCameraDebugOptions = (() => {
@@ -17395,6 +17409,8 @@ function resetProtagonistPoseState(): void {
   characterCameraFollowForwardScratch.set(0, 0, 0);
   characterCameraFollowGroundNormalScratch.set(0, 1, 0);
   resetCameraFollowState(characterCameraFollowState);
+  characterCameraBlockerSource.reset();
+  characterCameraObstacleConstraint.reset();
 }
 
 function resetSceneryCharacterInputYawState(): void {
@@ -17518,14 +17534,12 @@ function resolveCharacterFollowPlacement(
   }
 
   const props = resolveDefaultControlledCharacterComponentProps();
-  const colliderRadius = Math.max(0.05, props?.colliderRadius ?? 0.35);
-  const colliderHeight = Math.max(0.1, props?.colliderHeight ?? 1.7);
-  const capsuleDiameter = Math.max(0.4, colliderRadius * 2);
-  const placement = computeFollowPlacement({
-    width: capsuleDiameter,
-    height: colliderHeight,
-    length: Math.max(capsuleDiameter, colliderHeight * 0.72),
-  });
+  const placement = {
+    distance: props?.cameraFollowDistance ?? SUMMER_AFTERNOON_CHARACTER_CAMERA_DISTANCE,
+    heightOffset: props?.cameraFollowHeight ?? SUMMER_AFTERNOON_CHARACTER_CAMERA_HEIGHT,
+    targetLift: SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_LIFT,
+    targetForward: SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_FORWARD,
+  };
 
   characterCameraFollowPlacementCache.nodeId = nodeId;
   characterCameraFollowPlacementCache.objectUuid = objectUuid;
@@ -22915,20 +22929,12 @@ function resolveCharacterCameraChaseHeadingSpeed(): number {
     ? (cameraForwardX * characterForwardX + cameraForwardZ * characterForwardZ)
       / (cameraForwardLength * characterForwardLength)
     : 1;
-  const props = resolveDefaultControlledCharacterComponentProps();
-  const turnRateRadiansPerSecond = props
-    ? THREE.MathUtils.degToRad(props.turnRateDegreesPerSecond) * CHARACTER_RUNTIME_TURN_RATE_SCALE
-    : 0;
-  const maxChaseSpeed = Math.min(
-    CHARACTER_CAMERA_CHASE_HEADING_SPEED_MAX,
-    Math.max(0, turnRateRadiansPerSecond) * CHARACTER_CAMERA_CHASE_TURN_RATE_FRACTION,
-  );
   // Summer Afternoon scales its camera chase by fit(dot, -1, 0, 0, 1): full
   // rate while the character turns away from the camera, tapering to zero
   // when it turns to face the camera so a held backward push rotates in place
   // instead of spinning the camera around the character.
   const chaseScale = THREE.MathUtils.clamp(dot + 1, 0, 1);
-  return maxChaseSpeed * chaseScale;
+  return SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND * chaseScale;
 }
 
 function resolveJoystickCharacterInput(x: number = characterPadInput.rawX, y: number = characterPadInput.rawY): { x: number; y: number } {
@@ -25190,6 +25196,10 @@ function updateCharacterFollowCamera(
   }
   const localOffsetOverride = resolveCharacterFollowCameraOffset(props);
   const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId);
+  characterCameraBlockerSource.sync(
+    currentDocument,
+    (nodeId) => nodeObjectMap.get(nodeId) ?? null,
+  );
   const characterFollowTuning = characterAutoTourActive
     ? createAutoTourFollowCameraTuning({
         headingLerpSpeed: characterSteeringActive
@@ -25204,9 +25214,11 @@ function updateCharacterFollowCamera(
         // behind-the-character follow position.
         headingLerpSpeed: characterSteeringActive
           ? Math.max(characterCameraChaseHeadingSpeed, 1e-4)
-          : 0.4,
-        targetLerpSpeed: 8,
-        positionLerpSpeed: 10,
+          : SUMMER_AFTERNOON_CAMERA_INACTIVE_ROTATION_RATE_PER_SECOND,
+        targetLerpSpeed: isWeChatMiniProgram
+          ? SUMMER_AFTERNOON_CAMERA_TARGET_LERP_MOBILE_RATE_PER_SECOND
+          : SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
+        positionLerpSpeed: 0,
       };
 
   const motionTelemetry = controlledNodeMotionRuntime.get(bindingNodeId ?? controlledNodeId);
@@ -25240,6 +25252,12 @@ function updateCharacterFollowCamera(
     lockLocalOffset: true,
     smoothTargetForProgrammaticFollow: false,
     followForwardPitch: true,
+    poseConstraint: characterAutoTourActive
+      ? undefined
+      : characterCameraObstacleConstraint.createPoseConstraint(
+          props.colliderRadius,
+          Boolean(options.immediate),
+        ),
   }));
   recordCharacterFollowCameraDebug({
     deltaSeconds,

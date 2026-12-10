@@ -77,7 +77,7 @@ function handleRemoveComponent() {
     </v-expansion-panel-title>
     <v-expansion-panel-text>
       <p class="camera-blocker-panel__hint">
-        Only nodes with this enabled component are checked by mounted Camera Avoidance cameras.
+        Only nodes with this enabled component obstruct character follow cameras and Camera Shot collision checks.
       </p>
     </v-expansion-panel-text>
   </v-expansion-panel>

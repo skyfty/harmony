@@ -443,6 +443,14 @@ import {
 	createBackFollowCameraTuning,
 	createCameraPoseTransitionState,
 	resetCameraPoseTransitionState,
+	SUMMER_AFTERNOON_CAMERA_INACTIVE_ROTATION_RATE_PER_SECOND,
+	SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_FORWARD,
+	SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_LIFT,
+	SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND,
+	SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
+	SummerAfternoonCameraBlockerQuery,
+	SummerAfternoonCameraBlockerSource,
+	SummerAfternoonCameraObstacleConstraint,
 	VehicleFollowCameraRig,
 	VehicleDriveController,
 	CharacterAutoTourRuntimeManager,
@@ -4355,6 +4363,9 @@ const vehicleDriveCameraFollowState = {
 const characterFollowCameraState = createCameraFollowState()
 const characterFollowCameraController = new FollowCameraController()
 const characterFollowCameraMotionState: FollowCameraMotionState = createFollowCameraMotionState()
+const characterCameraBlockerQuery = new SummerAfternoonCameraBlockerQuery()
+const characterCameraBlockerSource = new SummerAfternoonCameraBlockerSource(characterCameraBlockerQuery)
+const characterCameraObstacleConstraint = new SummerAfternoonCameraObstacleConstraint(characterCameraBlockerQuery)
 const characterFollowCameraOffsetScratch = new THREE.Vector3()
 let characterCameraFollowNodeId: string | null = null
 const characterCameraFollowPlacementCache = {
@@ -4365,8 +4376,6 @@ const characterCameraFollowPlacementCache = {
 const CHARACTER_EFFECTIVE_MOVEMENT_THRESHOLD = 0.05
 const CHARACTER_INPUT_MAX_DELTA_SECONDS = 0.05
 const CHARACTER_RUNTIME_TURN_RATE_SCALE = 1
-const CHARACTER_CAMERA_CHASE_HEADING_SPEED_MAX = 1.8
-const CHARACTER_CAMERA_CHASE_TURN_RATE_FRACTION = 0.5
 let characterInputYaw = Math.PI
 let characterInputYawInitialized = false
 let characterInputYawNodeId: string | null = null
@@ -8731,6 +8740,8 @@ function resetCharacterFollowCameraState(): void {
 	characterFollowGroundNormalScratch.set(0, 1, 0)
 	resetCameraFollowState(characterFollowCameraState)
 	resetFollowCameraMotionState(characterFollowCameraMotionState)
+	characterCameraBlockerSource.reset()
+	characterCameraObstacleConstraint.reset()
 	resetCharacterNavigationControllerState(characterNavigationControllerState, characterInputYaw)
 }
 
@@ -9096,14 +9107,12 @@ function resolveCharacterFollowPlacement(
 	}
 
 	const props = resolveDefaultControlledCharacterComponentProps()
-	const colliderRadius = Math.max(0.05, props?.colliderRadius ?? 0.35)
-	const colliderHeight = Math.max(0.1, props?.colliderHeight ?? 1.7)
-	const capsuleDiameter = Math.max(0.4, colliderRadius * 2)
-	const placement = computeFollowPlacement({
-		width: capsuleDiameter,
-		height: colliderHeight,
-		length: Math.max(capsuleDiameter, colliderHeight * 0.72),
-	})
+	const placement = {
+		distance: props?.cameraFollowDistance ?? DEFAULT_CHARACTER_CAMERA_FOLLOW_DISTANCE,
+		heightOffset: props?.cameraFollowHeight ?? DEFAULT_CHARACTER_CAMERA_FOLLOW_HEIGHT,
+		targetLift: SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_LIFT,
+		targetForward: SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_FORWARD,
+	}
 
 	characterCameraFollowPlacementCache.nodeId = nodeId
 	characterCameraFollowPlacementCache.objectUuid = objectUuid
@@ -9377,6 +9386,10 @@ function updateCharacterFollowCamera(
 	)
 	const characterFollowCameraOffset = resolveCharacterFollowCameraOffset(characterFollowCameraOffsetScratch)
 	const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId)
+	characterCameraBlockerSource.sync(
+		currentDocument,
+		(nodeId) => nodeObjectMap.get(nodeId) ?? null,
+	)
 	const characterFollowTuning = characterAutoTourActive
 		? createAutoTourFollowCameraTuning({
 				headingLerpSpeed: characterSteeringActive
@@ -9391,11 +9404,9 @@ function updateCharacterFollowCamera(
 				// to the behind-the-character follow position.
 				headingLerpSpeed: characterSteeringActive
 					? Math.max(characterCameraChaseHeadingSpeed, 1e-4)
-					: 0.4,
-				targetLerpSpeed: 8,
-				// Smooth the camera position slightly so the physics/visual anchor's
-				// tiny per-frame steps are absorbed instead of reproduced 1:1.
-				positionLerpSpeed: 10,
+					: SUMMER_AFTERNOON_CAMERA_INACTIVE_ROTATION_RATE_PER_SECOND,
+				targetLerpSpeed: SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
+				positionLerpSpeed: 0,
 			}
 	const updated = updateBackFollowCamera({
 		controller: characterFollowCameraController,
@@ -9416,6 +9427,12 @@ function updateCharacterFollowCamera(
 		followForwardPitch: true,
 		immediate,
 		tuning: characterFollowTuning,
+		poseConstraint: characterAutoTourActive
+			? undefined
+			: characterCameraObstacleConstraint.createPoseConstraint(
+					resolveDefaultControlledCharacterComponentProps()?.colliderRadius ?? 0.35,
+					immediate,
+				),
 	})
 	if (updated) {
 		lastOrbitState.position.copy(activeCamera.position)
@@ -9628,20 +9645,12 @@ function resolveCharacterCameraChaseHeadingSpeed(activeCamera: THREE.Perspective
 		? (cameraForwardX * characterForwardX + cameraForwardZ * characterForwardZ)
 			/ (cameraForwardLength * characterForwardLength)
 		: 1
-	const props = resolveDefaultControlledCharacterComponentProps()
-	const turnRateRadiansPerSecond = props
-		? THREE.MathUtils.degToRad(props.turnRateDegreesPerSecond) * CHARACTER_RUNTIME_TURN_RATE_SCALE
-		: 0
-	const maxChaseSpeed = Math.min(
-		CHARACTER_CAMERA_CHASE_HEADING_SPEED_MAX,
-		Math.max(0, turnRateRadiansPerSecond) * CHARACTER_CAMERA_CHASE_TURN_RATE_FRACTION,
-	)
 	// Summer Afternoon scales its camera chase by fit(dot, -1, 0, 0, 1): full
 	// rate while the character turns away from the camera, tapering to zero
 	// when it turns to face the camera so a held backward push rotates in place
 	// instead of spinning the camera around the character.
 	const chaseScale = THREE.MathUtils.clamp(dot + 1, 0, 1)
-	return maxChaseSpeed * chaseScale
+	return SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND * chaseScale
 }
 
 function updateCharacterAuthorityInputFromKeys(): void {

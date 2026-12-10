@@ -1,11 +1,6 @@
 import { Component, type ComponentRuntimeContext } from '../Component'
 import { componentManager, type ComponentDefinition } from '../componentManager'
 import type { SceneNode, SceneNodeComponentState, Vector3Like } from '../../index'
-import {
-  DEFAULT_CHARACTER_CAMERA_FOLLOW_DISTANCE,
-  DEFAULT_CHARACTER_CAMERA_FOLLOW_HEIGHT,
-} from './characterControllerComponent'
-
 export const VEHICLE_COMPONENT_TYPE = 'vehicle'
 export type VehicleScaleMode = 'relative'
 
@@ -54,8 +49,8 @@ export interface VehicleComponentProps {
 }
 
 export const DEFAULT_VEHICLE_WHEEL_SCALE_MODE: VehicleScaleMode = 'relative'
-export const DEFAULT_VEHICLE_CAMERA_FOLLOW_DISTANCE = DEFAULT_CHARACTER_CAMERA_FOLLOW_DISTANCE
-export const DEFAULT_VEHICLE_CAMERA_FOLLOW_HEIGHT = DEFAULT_CHARACTER_CAMERA_FOLLOW_HEIGHT
+export const DEFAULT_VEHICLE_CAMERA_FOLLOW_DISTANCE = 6.1
+export const DEFAULT_VEHICLE_CAMERA_FOLLOW_HEIGHT = 4.4
 // The authored value is the actual governing speed for sightseeing vehicles.
 // Keeping manual and auto-tour caps aligned avoids surprising 2x acceleration
 // on the same turn when a player takes control.

@@ -71,8 +71,8 @@ export interface CharacterControllerComponentProps {
 
 export const CHARACTER_FORWARD_AXIS_OPTIONS: CharacterForwardAxis[] = ['+x', '-x', '+z', '-z']
 export const DEFAULT_CHARACTER_FORWARD_AXIS: CharacterForwardAxis = '+x'
-export const DEFAULT_CHARACTER_CAMERA_FOLLOW_DISTANCE = 6.1
-export const DEFAULT_CHARACTER_CAMERA_FOLLOW_HEIGHT = 4.4
+export const DEFAULT_CHARACTER_CAMERA_FOLLOW_DISTANCE = 5.25
+export const DEFAULT_CHARACTER_CAMERA_FOLLOW_HEIGHT = 2.1
 export const DEFAULT_CHARACTER_WALK_SPEED = 2.4
 export const DEFAULT_CHARACTER_RUN_SPEED = 5.2
 
