@@ -1,5 +1,10 @@
 import * as THREE from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
+import {
+  isInNonPhysicsCollisionDebugRegion,
+  isNonPhysicsCollisionDebugEnabled,
+  logNonPhysicsCollisionDebug,
+} from './nonPhysicsCollisionDebug'
 
 export type CapsuleInfo = {
   segment: THREE.Line3
@@ -17,6 +22,14 @@ export type GroundProbe = {
   normal: THREE.Vector3
   distance: number
   object: THREE.Object3D
+}
+
+export type GroundProbeOptions = {
+  /**
+   * Minimum world-space Y component for a face to count as walkable ground.
+   * Callers that know the controller slope limit should pass its cosine.
+   */
+  minNormalY?: number
 }
 
 export type CapsuleGroundHeightSampler = (worldX: number, worldZ: number) => number | null
@@ -41,7 +54,11 @@ export type CapsuleCollisionWorld = {
   setGroundHeightSampler(sampler: CapsuleGroundHeightSampler | null): void
   ensureBVH(mesh: THREE.Mesh): void
   resolveCapsule(object: THREE.Object3D, capsule: CapsuleInfo): CapsuleCollisionHit[]
-  probeGround(origin: THREE.Vector3, maxDistance: number): GroundProbe | null
+  probeGround(
+    origin: THREE.Vector3,
+    maxDistance: number,
+    options?: GroundProbeOptions,
+  ): GroundProbe | null
 }
 
 type SpatialMeshEntry = {
@@ -53,6 +70,8 @@ type SpatialMeshEntry = {
 const SPATIAL_CELL_SIZE_METERS = 16
 const GROUND_SAMPLE_CACHE_MS = 20
 const GROUND_SAMPLE_CACHE_STEP_METERS = 0.1
+const SKINNED_MESH_BOUNDS_REFRESH_MS = 100
+const MIN_WALKABLE_GROUND_NORMAL_Y = 1e-4
 
 function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -80,8 +99,15 @@ function collectCellKeys(bounds: THREE.Box3): string[] {
 
 function computeMeshWorldBounds(mesh: THREE.Mesh): THREE.Box3 {
   mesh.updateWorldMatrix(true, false)
-  mesh.geometry.computeBoundingBox()
-  const bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3()
+  let bounds: THREE.Box3
+  const skinnedMesh = mesh as THREE.SkinnedMesh
+  if (skinnedMesh.isSkinnedMesh) {
+    skinnedMesh.computeBoundingBox()
+    bounds = skinnedMesh.boundingBox?.clone() ?? new THREE.Box3()
+  } else {
+    mesh.geometry.computeBoundingBox()
+    bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3()
+  }
   if (!bounds.isEmpty()) {
     bounds.applyMatrix4(mesh.matrixWorld)
   }
@@ -130,6 +156,14 @@ function getGeometryBVH(geometry: THREE.BufferGeometry): MeshBVH {
 
 function isRaycastMesh(mesh: THREE.Mesh): boolean {
   return Boolean(mesh.geometry && mesh.geometry.attributes.position)
+}
+
+export function describeCollisionMesh(mesh: THREE.Mesh): string {
+  let parent = mesh.parent
+  while (parent && !parent.name) {
+    parent = parent.parent
+  }
+  return parent?.name ? `${parent.name}/${mesh.name || mesh.type}` : mesh.name || mesh.type
 }
 
 function resolveCapsuleAgainstMesh(
@@ -205,6 +239,10 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
   const raycaster = new THREE.Raycaster()
   const rayDirection = new THREE.Vector3(0, -1, 0)
   const temps = createCollisionTemps()
+  const groundInverseMatrix = new THREE.Matrix4()
+  const groundLocalRay = new THREE.Ray()
+  const groundWorldScale = new THREE.Vector3()
+  const groundScaledDirection = new THREE.Vector3()
   const builtBvhGeometries = new Set<THREE.BufferGeometry>()
   const groundSampleCache = new Map<string, {
     height: number | null
@@ -218,6 +256,8 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
   let lastProbeGroundMs = 0
   let lastGroundSamples = 0
   let lastGroundCacheHits = 0
+  let lastSkinnedMeshBoundsRefreshMs = Number.NEGATIVE_INFINITY
+  let hasScheduledGroundSupportGridDebug = false
 
   const removeEntryFromIndex = (entry: SpatialMeshEntry): void => {
     for (const key of entry.cellKeys) {
@@ -266,6 +306,47 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
     }
     getGeometryBVH(mesh.geometry)
     builtBvhGeometries.add(mesh.geometry)
+  }
+
+  const raycastGroundMeshIgnoringWinding = (
+    mesh: THREE.Mesh,
+    origin: THREE.Vector3,
+    maxDistance: number,
+  ): GroundProbe | null => {
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+      return null
+    }
+    mesh.updateWorldMatrix(true, false)
+    groundInverseMatrix.copy(mesh.matrixWorld).invert()
+    groundLocalRay.copy(raycaster.ray).applyMatrix4(groundInverseMatrix)
+    groundWorldScale.setFromMatrixScale(mesh.matrixWorld)
+    groundScaledDirection
+      .copy(groundLocalRay.direction)
+      .multiply(groundWorldScale)
+    const scaleFactor = groundScaledDirection.length()
+    if (!(scaleFactor > 1e-8)) {
+      return null
+    }
+    const hit = getGeometryBVH(mesh.geometry).raycastFirst(
+      groundLocalRay,
+      THREE.DoubleSide,
+      0,
+      maxDistance / scaleFactor,
+    )
+    if (!hit) {
+      return null
+    }
+    const point = hit.point.clone().applyMatrix4(mesh.matrixWorld)
+    const normal = hit.face
+      ? hit.face.normal.clone().transformDirection(mesh.matrixWorld).normalize()
+      : new THREE.Vector3(0, 1, 0)
+    if (normal.y < 0) normal.negate()
+    return {
+      point,
+      normal,
+      distance: origin.distanceTo(point),
+      object: mesh,
+    }
   }
 
   const sampleHeightsAround = (
@@ -390,13 +471,90 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
       lastResolveMs = nowMs() - startedAtMs
       return hits
     },
-    probeGround(origin, maxDistance) {
+    probeGround(origin, maxDistance, options) {
       const startedAtMs = nowMs()
       lastGroundSamples = 0
       lastGroundCacheHits = 0
+      const debugEnabled = isNonPhysicsCollisionDebugEnabled()
+        && isInNonPhysicsCollisionDebugRegion(origin)
+      if (debugEnabled && !hasScheduledGroundSupportGridDebug) {
+        hasScheduledGroundSupportGridDebug = true
+        setTimeout(() => {
+          const results: Array<{
+            x: number
+            z: number
+            mesh: string
+            y: number
+            normalY: number
+          }> = []
+          const gridX = [412, 413, 414, 415, 416]
+          const gridZ = [-17, -18, -19, -20, -21, -22, -23]
+          for (const x of gridX) {
+            for (const z of gridZ) {
+              const hit = this.probeGround(
+                new THREE.Vector3(x, 18, z),
+                15,
+                { minNormalY: Math.cos(THREE.MathUtils.degToRad(50)) },
+              )
+              if (!hit || hit.point.y <= 7.4) {
+                continue
+              }
+              results.push({
+                x,
+                z,
+                mesh: describeCollisionMesh(hit.object as THREE.Mesh),
+                y: Number(hit.point.y.toFixed(3)),
+                normalY: Number(hit.normal.y.toFixed(3)),
+              })
+            }
+          }
+          logNonPhysicsCollisionDebug('supportGrid', {
+            x: gridX,
+            z: gridZ,
+            resultCount: results.length,
+            results,
+          }, 0)
+          const lowerResults: typeof results = []
+          for (let x = 410; x <= 419; x += 1) {
+            for (let z = -16; z >= -27; z -= 1) {
+              const hit = this.probeGround(
+                new THREE.Vector3(x, 12, z),
+                5,
+                { minNormalY: Math.cos(THREE.MathUtils.degToRad(50)) },
+              )
+              if (!hit || hit.point.y <= 7.4 || hit.point.y >= 12.9) {
+                continue
+              }
+              lowerResults.push({
+                x,
+                z,
+                mesh: describeCollisionMesh(hit.object as THREE.Mesh),
+                y: Number(hit.point.y.toFixed(3)),
+                normalY: Number(hit.normal.y.toFixed(3)),
+              })
+            }
+          }
+          logNonPhysicsCollisionDebug('supportGridLower', {
+            resultCount: lowerResults.length,
+            results: lowerResults,
+          }, 0)
+        }, 0)
+      }
+      const minimumGroundNormalY = options?.minNormalY ?? MIN_WALKABLE_GROUND_NORMAL_Y
+      if (startedAtMs - lastSkinnedMeshBoundsRefreshMs >= SKINNED_MESH_BOUNDS_REFRESH_MS) {
+        lastSkinnedMeshBoundsRefreshMs = startedAtMs
+        meshEntries.forEach((_entry, mesh) => {
+          if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+            indexMesh(mesh)
+          }
+        })
+      }
       let sampledGround: GroundProbe | null = null
       const sampledHeight = sampleHeightsAround(origin)
-      if (sampledHeight) {
+      if (
+        sampledHeight
+        && sampledHeight.normal.y >= minimumGroundNormalY
+      ) {
         sampledGround = {
           point: new THREE.Vector3(origin.x, sampledHeight.height, origin.z),
           normal: sampledHeight.normal,
@@ -410,30 +568,130 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
         new THREE.Vector3(origin.x, origin.y - Math.max(0, maxDistance), origin.z),
         new THREE.Vector3(origin.x, origin.y, origin.z),
       )
+      const candidates = collectCandidates(groundQueryBounds)
+      const relevantCandidates = candidates.filter((mesh) => {
+        const entry = meshEntries.get(mesh)
+        return Boolean(
+          entry
+          && entry.bounds.max.y >= groundQueryBounds.min.y - 1e-6
+          && entry.bounds.min.y <= groundQueryBounds.max.y + 1e-6,
+        )
+      })
       const intersections = raycaster.intersectObjects(
-        collectCandidates(groundQueryBounds),
+        relevantCandidates,
         false,
       )
-      const hit = intersections.find((entry) => entry.distance <= maxDistance)
-      if (!hit) {
-        lastProbeGroundMs = nowMs() - startedAtMs
-        return sampledGround
+      const debugRayHits = debugEnabled
+        ? intersections.slice(0, 24).map((intersection) => {
+            const normal = intersection.face?.normal
+              ? intersection.face.normal.clone()
+                .transformDirection(intersection.object.matrixWorld)
+                .normalize()
+              : new THREE.Vector3(0, 1, 0)
+            if (normal.y < 0) normal.negate()
+            return {
+              mesh: describeCollisionMesh(intersection.object as THREE.Mesh),
+              pointY: Number(intersection.point.y.toFixed(4)),
+              distance: Number(intersection.distance.toFixed(4)),
+              normalY: Number(normal.y.toFixed(4)),
+              passesSlope: normal.y >= minimumGroundNormalY,
+            }
+          })
+        : []
+      let meshGround: GroundProbe | null = null
+      const regularAcceptedMeshes = new Set<THREE.Mesh>()
+      for (const intersection of intersections) {
+        if (intersection.distance > maxDistance) {
+          break
+        }
+        const normal = intersection.face?.normal
+          ? intersection.face.normal.clone()
+            .transformDirection(intersection.object.matrixWorld)
+            .normalize()
+          : new THREE.Vector3(0, 1, 0)
+        if (normal.y < 0) normal.negate()
+        const accepted = normal.y >= minimumGroundNormalY
+        if (!accepted) {
+          continue
+        }
+        regularAcceptedMeshes.add(intersection.object as THREE.Mesh)
+        meshGround = {
+          point: intersection.point.clone(),
+          normal,
+          distance: intersection.distance,
+          object: intersection.object,
+        }
+        break
       }
-
-      const normal = hit.face?.normal
-        ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
-        : new THREE.Vector3(0, 1, 0)
-      const meshGround: GroundProbe = {
-        point: hit.point.clone(),
-        normal,
-        distance: hit.distance,
-        object: hit.object,
+      const fallbackProbes = relevantCandidates
+        .filter((mesh) => !regularAcceptedMeshes.has(mesh))
+        .map((mesh) => {
+          const entry = raycastGroundMeshIgnoringWinding(mesh, origin, maxDistance)
+          if (!entry) {
+            return null
+          }
+          return entry
+        })
+      const fallbackGround = fallbackProbes
+        .filter((entry): entry is GroundProbe => Boolean(
+          entry
+          && entry.normal.y >= minimumGroundNormalY,
+        ))
+        .sort((a, b) => a.distance - b.distance)[0] ?? null
+      if (fallbackGround && (!meshGround || fallbackGround.distance < meshGround.distance)) {
+        meshGround = fallbackGround
+      }
+      const selectedGround = !meshGround
+        ? sampledGround
+        : !sampledGround || meshGround.point.y > sampledGround.point.y
+          ? meshGround
+          : sampledGround
+      if (debugEnabled) {
+        logNonPhysicsCollisionDebug('probeGround', {
+          origin: {
+            x: Number(origin.x.toFixed(3)),
+            y: Number(origin.y.toFixed(3)),
+            z: Number(origin.z.toFixed(3)),
+          },
+          maxDistance: Number(maxDistance.toFixed(3)),
+          minimumNormalY: Number(minimumGroundNormalY.toFixed(4)),
+          candidates: relevantCandidates.map(describeCollisionMesh),
+          rayHits: debugRayHits,
+          reverseWindingHits: fallbackProbes
+            .filter((entry): entry is GroundProbe => Boolean(entry))
+            .map((entry) => ({
+              mesh: describeCollisionMesh(entry.object as THREE.Mesh),
+              pointY: Number(entry.point.y.toFixed(4)),
+              distance: Number(entry.distance.toFixed(4)),
+              normalY: Number(entry.normal.y.toFixed(4)),
+              passesSlope: entry.normal.y >= minimumGroundNormalY,
+            })),
+          sampledGround: sampledGround
+            ? {
+                pointY: Number(sampledGround.point.y.toFixed(4)),
+                normalY: Number(sampledGround.normal.y.toFixed(4)),
+              }
+            : null,
+          meshGround: meshGround
+            ? {
+                mesh: describeCollisionMesh(meshGround.object as THREE.Mesh),
+                pointY: Number(meshGround.point.y.toFixed(4)),
+                distance: Number(meshGround.distance.toFixed(4)),
+                normalY: Number(meshGround.normal.y.toFixed(4)),
+              }
+            : null,
+          selectedGround: selectedGround
+            ? {
+                mesh: describeCollisionMesh(selectedGround.object as THREE.Mesh),
+                pointY: Number(selectedGround.point.y.toFixed(4)),
+                distance: Number(selectedGround.distance.toFixed(4)),
+                normalY: Number(selectedGround.normal.y.toFixed(4)),
+              }
+            : null,
+        })
       }
       lastProbeGroundMs = nowMs() - startedAtMs
-      if (!sampledGround || meshGround.point.y > sampledGround.point.y) {
-        return meshGround
-      }
-      return sampledGround
+      return selectedGround
     },
   }
 }

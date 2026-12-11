@@ -861,6 +861,9 @@ export class SceneMaterialFactory {
     if (typeof props.opacity === 'number') {
       materialAny.opacity = props.opacity;
     }
+    if ('depthWrite' in materialAny) {
+      materialAny.depthWrite = !(props.transparent && props.opacity <= 0)
+    }
     if (typeof props.alphaTest === 'number') {
       materialAny.alphaTest = props.alphaTest;
     }

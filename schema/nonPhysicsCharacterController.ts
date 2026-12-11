@@ -1,11 +1,21 @@
 import * as THREE from 'three'
 import type { CharacterControllerComponentProps } from './components/definitions/characterControllerComponent'
 import { writeCharacterLocalForward } from './components/definitions/characterControllerComponent'
-import type { CapsuleCollisionWorld, CapsuleInfo } from './capsuleCollision'
+import {
+  describeCollisionMesh,
+  type CapsuleCollisionWorld,
+  type CapsuleInfo,
+  type GroundProbe,
+} from './capsuleCollision'
 import {
   resolveCharacterControlSpeed,
   type CharacterGait,
 } from './characterControlRuntime'
+import {
+  isInNonPhysicsCollisionDebugRegion,
+  isNonPhysicsCollisionDebugEnabled,
+  logNonPhysicsCollisionDebug,
+} from './nonPhysicsCollisionDebug'
 
 export type NonPhysicsSteeringProfile = 'summer-afternoon' | 'configured-turn-rate'
 
@@ -58,6 +68,17 @@ export type NonPhysicsCharacterResult = {
 const UP = new THREE.Vector3(0, 1, 0)
 const DEFAULT_GRAVITY = -9.8
 const TEMP_QUATERNION = new THREE.Quaternion()
+const TEMP_STEP_WORLD_POSITION = new THREE.Vector3()
+const TEMP_STEP_LOCAL_POSITION = new THREE.Vector3()
+const TEMP_SUPPORT_ORIGIN = new THREE.Vector3()
+const STEP_TRAVERSAL_VERTICAL_TOLERANCE = 0.08
+const SUPPORT_FOOTPRINT_SAMPLE_SCALE = 0.75
+const SUPPORT_FOOTPRINT_OFFSETS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+] as const
 export const SUMMER_AFTERNOON_MOVEMENT_DIRECTION_LERP_PER_FRAME = 0.075
 export const SUMMER_AFTERNOON_MOVEMENT_REFERENCE_FPS = 60
 
@@ -78,6 +99,108 @@ function approach(current: number, target: number, amount: number): number {
 function approachAngle(current: number, target: number, amount: number): number {
   const delta = THREE.MathUtils.euclideanModulo(target - current + Math.PI, Math.PI * 2) - Math.PI
   return current + THREE.MathUtils.clamp(delta, -amount, amount)
+}
+
+function setObjectWorldPosition(object: THREE.Object3D, worldPosition: THREE.Vector3): void {
+  if (!object.parent) {
+    object.position.copy(worldPosition)
+    return
+  }
+  object.parent.updateWorldMatrix(true, false)
+  TEMP_STEP_LOCAL_POSITION.copy(worldPosition)
+  object.parent.worldToLocal(TEMP_STEP_LOCAL_POSITION)
+  object.position.copy(TEMP_STEP_LOCAL_POSITION)
+}
+
+function resolveStepSupport(
+  collisionWorld: CapsuleCollisionWorld,
+  worldX: number,
+  worldZ: number,
+  footY: number,
+  props: CharacterControllerComponentProps,
+  minimumGroundNormalY: number,
+): GroundProbe | null {
+  const maximumFootDelta = props.stepHeight + STEP_TRAVERSAL_VERTICAL_TOLERANCE
+  const probeOriginY = footY + props.colliderHeight * 0.5 + 0.05
+  const maxDistance = probeOriginY - (footY - maximumFootDelta)
+  const footprintRadius = props.colliderRadius * SUPPORT_FOOTPRINT_SAMPLE_SCALE
+  const isSupportValid = (support: GroundProbe | null): support is GroundProbe => Boolean(
+    support
+    && support.normal.y >= minimumGroundNormalY
+    && support.point.y >= footY - maximumFootDelta - 1e-6
+    && support.point.y <= footY + maximumFootDelta + 1e-6
+  )
+  TEMP_SUPPORT_ORIGIN.set(worldX, probeOriginY, worldZ)
+  const probeOptions = { minNormalY: minimumGroundNormalY }
+  const centerSupport = collisionWorld.probeGround(
+    TEMP_SUPPORT_ORIGIN,
+    maxDistance,
+    probeOptions,
+  )
+  const debugEnabled = isNonPhysicsCollisionDebugEnabled()
+    && isInNonPhysicsCollisionDebugRegion({ x: worldX, y: footY, z: worldZ })
+  if (isSupportValid(centerSupport)) {
+    if (debugEnabled) {
+      logNonPhysicsCollisionDebug('stepSupport', {
+        worldX: Number(worldX.toFixed(3)),
+        worldZ: Number(worldZ.toFixed(3)),
+        footY: Number(footY.toFixed(3)),
+        maximumFootDelta: Number(maximumFootDelta.toFixed(3)),
+        sample: 'center',
+        support: {
+          pointY: Number(centerSupport.point.y.toFixed(3)),
+          distance: Number(centerSupport.distance.toFixed(3)),
+          normalY: Number(centerSupport.normal.y.toFixed(3)),
+        },
+      })
+    }
+    return centerSupport
+  }
+  let bestSupport: GroundProbe | null = null
+  for (const [offsetX, offsetZ] of SUPPORT_FOOTPRINT_OFFSETS) {
+    TEMP_SUPPORT_ORIGIN.set(
+      worldX + offsetX * footprintRadius,
+      probeOriginY,
+      worldZ + offsetZ * footprintRadius,
+    )
+    const support = collisionWorld.probeGround(
+      TEMP_SUPPORT_ORIGIN,
+      maxDistance,
+      probeOptions,
+    )
+    if (!isSupportValid(support)) {
+      continue
+    }
+    if (!bestSupport || support.point.y > bestSupport.point.y) {
+      bestSupport = support
+    }
+  }
+  if (debugEnabled) {
+    const debugBestSupport = bestSupport as GroundProbe | null
+    const debugCenterSupport = centerSupport as unknown as GroundProbe | null
+    logNonPhysicsCollisionDebug('stepSupport', {
+      worldX: Number(worldX.toFixed(3)),
+      worldZ: Number(worldZ.toFixed(3)),
+      footY: Number(footY.toFixed(3)),
+      maximumFootDelta: Number(maximumFootDelta.toFixed(3)),
+      sample: 'footprint',
+      centerSupport: debugCenterSupport
+        ? {
+            pointY: Number(debugCenterSupport.point.y.toFixed(3)),
+            distance: Number(debugCenterSupport.distance.toFixed(3)),
+            normalY: Number(debugCenterSupport.normal.y.toFixed(3)),
+          }
+        : null,
+      bestSupport: debugBestSupport
+        ? {
+            pointY: Number(debugBestSupport.point.y.toFixed(3)),
+            distance: Number(debugBestSupport.distance.toFixed(3)),
+            normalY: Number(debugBestSupport.normal.y.toFixed(3)),
+          }
+        : null,
+    })
+  }
+  return bestSupport
 }
 
 function resolveInitialYaw(object: THREE.Object3D, props: CharacterControllerComponentProps): number {
@@ -159,6 +282,10 @@ export function updateNonPhysicsCharacter(
   const deltaSeconds = THREE.MathUtils.clamp(rawDeltaSeconds, 0, 1 / 30)
   const wasGrounded = state.grounded
   const props = state.props
+  const debugStartWorldPosition = state.object.getWorldPosition(new THREE.Vector3())
+  const debugEnabled = isNonPhysicsCollisionDebugEnabled()
+    && isInNonPhysicsCollisionDebugRegion(debugStartWorldPosition)
+  const debugSubsteps = debugEnabled ? [] as Array<Record<string, unknown>> : null
   const inputMagnitude = Math.min(1, Math.hypot(input.moveX, input.moveZ))
   let collisionCount = 0
   let verticalCorrection = 0
@@ -188,11 +315,12 @@ export function updateNonPhysicsCharacter(
   state.velocity.x = approach(state.velocity.x, targetX, acceleration)
   state.velocity.z = approach(state.velocity.z, targetZ, acceleration)
 
+  const minGroundNormalY = Math.cos(THREE.MathUtils.degToRad(props.slopeLimitDegrees))
   const groundProbe = collisionWorld.probeGround(
     state.object.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
     Math.max(0.2, props.stepHeight + props.colliderHeight * 0.5 + 0.15),
+    { minNormalY: minGroundNormalY },
   )
-  const minGroundNormalY = Math.cos(THREE.MathUtils.degToRad(props.slopeLimitDegrees))
   const probeGrounded = Boolean(
     groundProbe
     && groundProbe.distance <= props.colliderHeight * 0.5 + props.stepHeight + 0.08
@@ -207,11 +335,13 @@ export function updateNonPhysicsCharacter(
   if (probeGrounded && state.velocity.y <= 0) {
     state.grounded = true
     state.velocity.y = 0
-    const currentWorldY = state.object.getWorldPosition(new THREE.Vector3()).y
+    const currentWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
+    const currentWorldY = currentWorldPosition.y
     const targetWorldY = groundProbe!.point.y + props.colliderHeight * 0.5
     const correction = targetWorldY - currentWorldY
     if (Math.abs(correction) <= props.stepHeight + 0.2) {
-      state.object.position.y += correction
+      currentWorldPosition.y = targetWorldY
+      setObjectWorldPosition(state.object, currentWorldPosition)
       verticalCorrection = correction
     }
   } else {
@@ -227,27 +357,188 @@ export function updateNonPhysicsCharacter(
   } else if (!input.jump) {
     state.jumpConsumed = false
   }
-  if (!state.grounded) state.velocity.y += DEFAULT_GRAVITY * deltaSeconds
 
-  const move = new THREE.Vector3(
+  const horizontalDistance = Math.hypot(
     state.velocity.x * deltaSeconds,
-    state.velocity.y * deltaSeconds,
     state.velocity.z * deltaSeconds,
   )
-  const distance = move.length()
-  const stepCount = Math.max(1, Math.ceil(distance / Math.max(0.01, state.capsule.radius * 0.8)))
-  const stepMove = move.multiplyScalar(1 / stepCount)
+  const stepCount = Math.max(
+    1,
+    Math.ceil(horizontalDistance / Math.max(0.01, state.capsule.radius * 0.8)),
+  )
+  const horizontalStep = new THREE.Vector3(
+    state.velocity.x * deltaSeconds / stepCount,
+    0,
+    state.velocity.z * deltaSeconds / stepCount,
+  )
+  const substepDeltaSeconds = deltaSeconds / stepCount
+  const halfColliderHeight = props.colliderHeight * 0.5
+  const canFollowStepSupport = !justJumped && state.velocity.y <= 0
   for (let i = 0; i < stepCount; i += 1) {
-    state.object.position.add(stepMove)
-    state.object.updateMatrixWorld(true)
-    const hits = collisionWorld.resolveCapsule(state.object, state.capsule)
-    collisionCount += hits.length
-    for (const hit of hits) {
-      state.object.position.addScaledVector(hit.normal, hit.depth)
-      state.object.updateMatrixWorld(true)
-      if (state.velocity.dot(hit.normal) < 0) {
-        state.velocity.addScaledVector(hit.normal, -state.velocity.dot(hit.normal))
+    const stepStartWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
+    const supportFootY = stepStartWorldPosition.y - halfColliderHeight
+    const targetWorldX = stepStartWorldPosition.x + horizontalStep.x
+    const targetWorldZ = stepStartWorldPosition.z + horizontalStep.z
+    let supportGround = canFollowStepSupport
+      ? resolveStepSupport(
+          collisionWorld,
+          targetWorldX,
+          targetWorldZ,
+          supportFootY,
+          props,
+          minGroundNormalY,
+        )
+      : null
+    let supportUsesLookAhead = false
+
+    let targetWorldY = stepStartWorldPosition.y
+    if (supportGround) {
+      targetWorldY = supportGround.point.y + halfColliderHeight
+    } else {
+      if (!state.grounded) {
+        state.velocity.y += DEFAULT_GRAVITY * substepDeltaSeconds
       }
+      targetWorldY += state.velocity.y * substepDeltaSeconds
+    }
+    TEMP_STEP_WORLD_POSITION.set(targetWorldX, targetWorldY, targetWorldZ)
+    setObjectWorldPosition(state.object, TEMP_STEP_WORLD_POSITION)
+    state.object.updateMatrixWorld(true)
+    for (let collisionPass = 0; collisionPass < 2; collisionPass += 1) {
+      const hits = collisionWorld.resolveCapsule(state.object, state.capsule)
+      collisionCount += hits.length
+      if (debugEnabled && hits.length > 0) {
+        const collisionPosition = state.object.getWorldPosition(new THREE.Vector3())
+        logNonPhysicsCollisionDebug('capsuleHits', {
+          substep: i,
+          collisionPass,
+          targetWorldX: Number(targetWorldX.toFixed(3)),
+          targetWorldZ: Number(targetWorldZ.toFixed(3)),
+          position: {
+            x: Number(collisionPosition.x.toFixed(3)),
+            y: Number(collisionPosition.y.toFixed(3)),
+            z: Number(collisionPosition.z.toFixed(3)),
+          },
+          supportGround: supportGround
+            ? describeCollisionMesh(supportGround.object as THREE.Mesh)
+            : null,
+          hits: hits.map((hit) => ({
+            mesh: describeCollisionMesh(hit.mesh),
+            normal: {
+              x: Number(hit.normal.x.toFixed(3)),
+              y: Number(hit.normal.y.toFixed(3)),
+              z: Number(hit.normal.z.toFixed(3)),
+            },
+            depth: Number(hit.depth.toFixed(3)),
+          })),
+        })
+      }
+      let raisedToStepSupport = false
+      for (const hit of hits) {
+        const isSelectedSupportContact = Boolean(
+          supportGround
+          && hit.mesh === supportGround.object,
+        )
+        if (isSelectedSupportContact) {
+          continue
+        }
+
+        if (
+          supportGround
+          && canFollowStepSupport
+          && hit.normal.y < minGroundNormalY
+          && state.moveDirection.lengthSq() > 1e-8
+        ) {
+          const currentWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
+          const lookAheadDistance = state.capsule.radius + 0.05
+          const raisedSupport = resolveStepSupport(
+            collisionWorld,
+            currentWorldPosition.x + state.moveDirection.x * lookAheadDistance,
+            currentWorldPosition.z + state.moveDirection.z * lookAheadDistance,
+            supportFootY,
+            props,
+            minGroundNormalY,
+          )
+          if (
+            raisedSupport
+            && raisedSupport.point.y > supportGround.point.y + 1e-6
+          ) {
+            supportGround = raisedSupport
+            supportUsesLookAhead = true
+            currentWorldPosition.x += state.moveDirection.x * lookAheadDistance
+            currentWorldPosition.z += state.moveDirection.z * lookAheadDistance
+            currentWorldPosition.y = raisedSupport.point.y + halfColliderHeight
+            setObjectWorldPosition(state.object, currentWorldPosition)
+            state.object.updateMatrixWorld(true)
+            raisedToStepSupport = true
+            break
+          }
+        }
+
+        const correctedWorldPosition = state.object
+          .getWorldPosition(TEMP_STEP_WORLD_POSITION)
+          .addScaledVector(hit.normal, hit.depth)
+        setObjectWorldPosition(state.object, correctedWorldPosition)
+        state.object.updateMatrixWorld(true)
+        if (state.velocity.dot(hit.normal) < 0) {
+          state.velocity.addScaledVector(hit.normal, -state.velocity.dot(hit.normal))
+        }
+      }
+      if (!raisedToStepSupport) {
+        break
+      }
+    }
+
+    if (supportGround && !supportUsesLookAhead) {
+      const correctedWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
+      supportGround = resolveStepSupport(
+        collisionWorld,
+        correctedWorldPosition.x,
+        correctedWorldPosition.z,
+        supportFootY,
+        props,
+        minGroundNormalY,
+      )
+    }
+
+    state.lastGroundProbeDistance = supportGround?.distance ?? null
+    state.lastGroundProbePointY = supportGround?.point.y ?? null
+    if (supportGround) {
+      const correctedWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
+      const targetWorldYWithSupport = supportGround.point.y + halfColliderHeight
+      verticalCorrection += targetWorldYWithSupport - correctedWorldPosition.y
+      correctedWorldPosition.y = targetWorldYWithSupport
+      setObjectWorldPosition(state.object, correctedWorldPosition)
+      state.object.updateMatrixWorld(true)
+      state.lastGroundProbeDistance = supportGround?.distance ?? null
+      state.lastGroundProbePointY = supportGround?.point.y ?? null
+      state.groundNormal.copy(supportGround.normal).normalize()
+      state.hasGroundNormal = true
+      state.grounded = true
+      state.velocity.y = 0
+    } else {
+      state.grounded = false
+    }
+    if (debugEnabled) {
+      const debugPosition = state.object.getWorldPosition(new THREE.Vector3())
+      debugSubsteps?.push({
+        substep: i,
+        targetWorldX: Number(targetWorldX.toFixed(3)),
+        targetWorldZ: Number(targetWorldZ.toFixed(3)),
+        support: supportGround
+          ? {
+              mesh: supportGround.object.name || supportGround.object.type,
+              pointY: Number(supportGround.point.y.toFixed(3)),
+            }
+          : null,
+        supportUsesLookAhead,
+        collisionCount,
+        grounded: state.grounded,
+        position: {
+          x: Number(debugPosition.x.toFixed(3)),
+          y: Number(debugPosition.y.toFixed(3)),
+          z: Number(debugPosition.z.toFixed(3)),
+        },
+      })
     }
   }
 
@@ -296,6 +587,44 @@ export function updateNonPhysicsCharacter(
   state.lastVerticalCorrection = verticalCorrection
 
   if (state.grounded) state.velocity.y = 0
+  if (debugEnabled) {
+    const finalPosition = state.object.getWorldPosition(new THREE.Vector3())
+    logNonPhysicsCollisionDebug('characterUpdate', {
+      input: {
+        moveX: Number(input.moveX.toFixed(3)),
+        moveZ: Number(input.moveZ.toFixed(3)),
+        jump: input.jump,
+      },
+      startPosition: {
+        x: Number(debugStartWorldPosition.x.toFixed(3)),
+        y: Number(debugStartWorldPosition.y.toFixed(3)),
+        z: Number(debugStartWorldPosition.z.toFixed(3)),
+      },
+      finalPosition: {
+        x: Number(finalPosition.x.toFixed(3)),
+        y: Number(finalPosition.y.toFixed(3)),
+        z: Number(finalPosition.z.toFixed(3)),
+      },
+      velocity: {
+        x: Number(state.velocity.x.toFixed(3)),
+        y: Number(state.velocity.y.toFixed(3)),
+        z: Number(state.velocity.z.toFixed(3)),
+      },
+      initialGroundProbe: groundProbe
+        ? {
+            mesh: groundProbe.object.name || groundProbe.object.type,
+            pointY: Number(groundProbe.point.y.toFixed(3)),
+            distance: Number(groundProbe.distance.toFixed(3)),
+            normalY: Number(groundProbe.normal.y.toFixed(3)),
+            grounded: probeGrounded,
+          }
+        : null,
+      grounded: state.grounded,
+      collisionCount,
+      verticalCorrection: Number(verticalCorrection.toFixed(3)),
+      substeps: debugSubsteps,
+    })
+  }
   return {
     grounded: state.grounded,
     justLanded: !wasGrounded && state.grounded,

@@ -74,6 +74,132 @@ function createGroundCollisionWorld(): CapsuleCollisionWorld {
   }
 }
 
+function createStepCollisionWorld(): CapsuleCollisionWorld {
+  const world = createCapsuleCollisionWorld()
+  const addBox = (size: [number, number, number], position: [number, number, number]) => {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(...size),
+      new THREE.MeshBasicMaterial(),
+    )
+    mesh.position.set(...position)
+    mesh.updateMatrixWorld(true)
+    world.addMesh(mesh)
+  }
+
+  // Descending toward -Z: each 0.18 m rise is below the 0.3 m step limit.
+  addBox([4, 0.2, 3], [0, -0.1, 1.5])
+  addBox([4, 0.2, 0.3], [0, -0.28, -0.15])
+  addBox([4, 0.2, 0.3], [0, -0.48, -0.45])
+  addBox([4, 0.2, 0.3], [0, -0.68, -0.75])
+  addBox([4, 0.2, 2.5], [0, -0.88, -2.15])
+  return world
+}
+
+function createGlassStairCollisionWorld(): CapsuleCollisionWorld {
+  const world = createCapsuleCollisionWorld()
+  const root = new THREE.Object3D()
+  root.position.set(411.92796426032567, 12.873558015955197, -22.62720871733084)
+  root.rotation.set(2.781398212601041, -0.313635666583381, 3.0094077596305326)
+  root.scale.set(1.06, 0.9900000000000001, 0.9900000000000001)
+
+  const ramp = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({ side: THREE.FrontSide }),
+  )
+  ramp.name = 'glass-ramp'
+  ramp.position.set(-0.03262929591107877, 2.1189698539089026, -0.0011220328315744155)
+  ramp.rotation.set(-Math.PI / 2, -1.0842021724855044e-16, 0.00985619293140978)
+  ramp.scale.set(3.853734825326187, 12.456581383063527, 2.3579476910000023)
+  root.add(ramp)
+
+  const addSidePanel = (
+    name: string,
+    position: [number, number, number],
+  ) => {
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([
+        6.286497, 0.01, 0,
+        -4.562881, 0.01, -3.591308,
+        -6.286497, 0.01, 0,
+      ], 3),
+    )
+    geometry.setIndex([0, 1, 2])
+    geometry.computeVertexNormals()
+    const panel = new THREE.Mesh(
+      geometry,
+      new THREE.MeshBasicMaterial({ side: THREE.FrontSide }),
+    )
+    panel.name = name
+    panel.position.set(...position)
+    panel.rotation.set(-Math.PI / 2, 2.220446049250313e-16, -1.5609401338634872)
+    root.add(panel)
+  }
+
+  addSidePanel('glass-side-left', [1.8934299963780745, 2.1139698539089036, -0.02010625955568912])
+  addSidePanel('glass-side-right', [-1.958688588200232, 2.1139698539089036, 0.01786219389252608])
+  root.updateMatrixWorld(true)
+  root.traverse((child) => {
+    if (child instanceof THREE.Mesh) world.addMesh(child)
+  })
+
+  const lowerLanding = new THREE.Mesh(
+    new THREE.BoxGeometry(8, 0.2, 5),
+    new THREE.MeshBasicMaterial(),
+  )
+  lowerLanding.name = 'glass-lower-landing'
+  lowerLanding.position.set(409.7, 12.6, -31)
+  lowerLanding.updateMatrixWorld(true)
+  world.addMesh(lowerLanding)
+  return world
+}
+
+function moveAlongGlassStair(
+  fixture: ReturnType<typeof createCharacterFixture>,
+  start: THREE.Vector3,
+  direction: THREE.Vector3,
+  frames: number,
+): { minimumY: number; maximumVerticalVelocity: number } {
+  fixture.collisionWorld = createGlassStairCollisionWorld()
+  fixture.object.position.copy(start)
+  fixture.object.updateMatrixWorld(true)
+  fixture.camera.position.set(
+    start.x - direction.x * 6,
+    start.y + 4,
+    start.z - direction.z * 6,
+  )
+  fixture.camera.lookAt(
+    start.x + direction.x * 6,
+    start.y,
+    start.z + direction.z * 6,
+  )
+  fixture.camera.updateMatrixWorld(true)
+
+  let minimumY = start.y
+  let maximumVerticalVelocity = 0
+  for (let frame = 0; frame < frames; frame += 1) {
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 1,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+    minimumY = Math.min(minimumY, fixture.object.position.y)
+    maximumVerticalVelocity = Math.max(maximumVerticalVelocity, fixture.state.velocity.y)
+  }
+  return { minimumY, maximumVerticalVelocity }
+}
+
 function createCharacterFixture() {
   const object = new THREE.Object3D()
   object.position.set(0, 0.85, 0)
@@ -290,7 +416,7 @@ describe('non-physics player controller', () => {
 
   it('prefers a raised Floor mesh over the lower sampled ground', () => {
     const world = createCapsuleCollisionWorld()
-    world.setGroundHeightSampler(() => 0)
+    world.setGroundHeightSampler(() => -20)
     const floor = new THREE.Mesh(
       new THREE.BoxGeometry(10, 0.1, 10),
       new THREE.MeshBasicMaterial(),
@@ -304,6 +430,164 @@ describe('non-physics player controller', () => {
     expect(probe).not.toBeNull()
     expect(probe?.point.y).toBeCloseTo(2.5, 5)
     expect(probe?.distance).toBeCloseTo(0.9, 5)
+  })
+
+  it('finds walkable ground when stair geometry has reversed triangle winding', () => {
+    const world = createCapsuleCollisionWorld()
+    const stairSurface = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.FrontSide }),
+    )
+    stairSurface.rotation.x = -Math.PI / 2
+    stairSurface.scale.x = -1
+    stairSurface.position.y = 2
+    stairSurface.updateMatrixWorld(true)
+    world.addMesh(stairSurface)
+
+    const probe = world.probeGround(new THREE.Vector3(0, 3, 0), 2)
+
+    expect(probe).not.toBeNull()
+    expect(probe?.point.y).toBeCloseTo(2, 5)
+    expect(probe?.normal.y).toBeGreaterThan(0.99)
+  })
+
+  it('prefers a reversed-winding stair tread over a lower forward-facing floor', () => {
+    const world = createCapsuleCollisionWorld()
+    const stairSurface = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.FrontSide }),
+    )
+    stairSurface.rotation.x = -Math.PI / 2
+    stairSurface.scale.x = -1
+    stairSurface.position.y = 2
+    stairSurface.updateMatrixWorld(true)
+    world.addMesh(stairSurface)
+    const lowerFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.FrontSide }),
+    )
+    lowerFloor.rotation.x = -Math.PI / 2
+    lowerFloor.updateMatrixWorld(true)
+    world.addMesh(lowerFloor)
+
+    const minimumGroundNormalY = Math.cos(THREE.MathUtils.degToRad(50))
+    const probe = world.probeGround(
+      new THREE.Vector3(0, 3, 0),
+      4,
+      { minNormalY: minimumGroundNormalY },
+    )
+
+    expect(probe).not.toBeNull()
+    expect(probe?.point.y).toBeCloseTo(2, 5)
+    expect(probe?.normal.y).toBeGreaterThan(0.99)
+  })
+
+  it('does not treat vertical stair faces as walkable ground', () => {
+    const world = createCapsuleCollisionWorld()
+    const verticalWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    verticalWall.position.y = 2
+    verticalWall.updateMatrixWorld(true)
+    world.addMesh(verticalWall)
+
+    const wallProbe = world.probeGround(new THREE.Vector3(0, 4, 0), 4)
+
+    expect(wallProbe).toBeNull()
+  })
+
+  it('selects lower walkable ground instead of a vertical face above it', () => {
+    const world = createCapsuleCollisionWorld()
+    const verticalWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    verticalWall.position.y = 2.5
+    verticalWall.updateMatrixWorld(true)
+    world.addMesh(verticalWall)
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    floor.rotation.x = -Math.PI / 2
+    floor.updateMatrixWorld(true)
+    world.addMesh(floor)
+
+    const probe = world.probeGround(new THREE.Vector3(0, 4, 0), 5)
+
+    expect(probe).not.toBeNull()
+    expect(probe?.point.y).toBeCloseTo(0, 5)
+    expect(probe?.normal.y).toBeCloseTo(1, 5)
+  })
+
+  it('continues past a tilted riser to find the walkable surface below it', () => {
+    const world = createCapsuleCollisionWorld()
+    const tiltedRiser = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    tiltedRiser.rotation.x = -0.2
+    tiltedRiser.position.y = 2.5
+    tiltedRiser.updateMatrixWorld(true)
+    world.addMesh(tiltedRiser)
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    floor.rotation.x = -Math.PI / 2
+    floor.updateMatrixWorld(true)
+    world.addMesh(floor)
+
+    const minimumGroundNormalY = Math.cos(THREE.MathUtils.degToRad(50))
+    const probe = world.probeGround(
+      new THREE.Vector3(0, 4, 0),
+      5,
+      { minNormalY: minimumGroundNormalY },
+    )
+
+    expect(probe).not.toBeNull()
+    expect(probe?.point.y).toBeCloseTo(0, 5)
+    expect(probe?.normal.y).toBeCloseTo(1, 5)
+  })
+
+  it('indexes animated skinned stair meshes by their posed bounds', () => {
+    const world = createCapsuleCollisionWorld()
+    const bone = new THREE.Bone()
+    bone.position.y = 0
+    const skeleton = new THREE.Skeleton([bone])
+    const geometry = new THREE.BoxGeometry(4, 0.2, 4)
+    const vertexCount = geometry.getAttribute('position').count
+    geometry.setAttribute(
+      'skinIndex',
+      new THREE.Float32BufferAttribute(new Float32Array(vertexCount * 4), 4),
+    )
+    const skinWeights = new Float32Array(vertexCount * 4)
+    for (let index = 0; index < vertexCount; index += 1) {
+      skinWeights[index * 4] = 1
+    }
+    geometry.setAttribute(
+      'skinWeight',
+      new THREE.Float32BufferAttribute(skinWeights, 4),
+    )
+    const skinnedStairs = new THREE.SkinnedMesh(
+      geometry,
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    skinnedStairs.add(bone)
+    skinnedStairs.bind(skeleton)
+    skinnedStairs.updateMatrixWorld(true)
+    skeleton.update()
+    world.addMesh(skinnedStairs)
+    bone.position.set(40, 2, 0)
+    bone.updateMatrixWorld(true)
+    skeleton.update()
+
+    const probe = world.probeGround(new THREE.Vector3(40, 4, 0), 3)
+
+    expect(probe).not.toBeNull()
+    expect(probe?.point.x).toBeCloseTo(40, 4)
+    expect(probe?.point.y).toBeCloseTo(2.1, 4)
   })
 
   it('queries only nearby spatial cells and builds a BVH lazily', () => {
@@ -385,6 +669,267 @@ describe('non-physics player controller', () => {
     expect(first.justJumped).toBe(true)
     expect(fixture.state.velocity.y).toBeGreaterThan(0)
     expect(second.justJumped).toBe(false)
+  })
+
+  it('descends contiguous stairs without being pushed back by each riser', () => {
+    const fixture = createCharacterFixture()
+    fixture.collisionWorld = createStepCollisionWorld()
+    fixture.object.position.set(0, 0.85, 1.2)
+    fixture.object.updateMatrixWorld(true)
+
+    const input = {
+      moveX: 0,
+      moveZ: 1,
+      turn: 0,
+      jump: false,
+      gait: 'walk' as const,
+      crouch: false,
+      interact: false,
+      camera: fixture.camera,
+    }
+    for (let frame = 0; frame < 70; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        input,
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(fixture.object.position.z).toBeLessThan(-1.5)
+    expect(fixture.object.position.y).toBeLessThan(0.3)
+    expect(fixture.state.grounded).toBe(true)
+  })
+
+  it('climbs the same stair profile when moving in the opposite direction', () => {
+    const fixture = createCharacterFixture()
+    fixture.collisionWorld = createStepCollisionWorld()
+    fixture.object.position.set(0, 0.05, -1.6)
+    fixture.object.updateMatrixWorld(true)
+    fixture.camera.position.set(0, 5, -6)
+    fixture.camera.lookAt(0, 0, 0)
+    fixture.camera.updateMatrixWorld(true)
+
+    const input = {
+      moveX: 0,
+      moveZ: 1,
+      turn: 0,
+      jump: false,
+      gait: 'walk' as const,
+      crouch: false,
+      interact: false,
+      camera: fixture.camera,
+    }
+    for (let frame = 0; frame < 70; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        input,
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(fixture.object.position.z).toBeGreaterThan(1.2)
+    expect(fixture.object.position.y).toBeGreaterThan(0.75)
+    expect(fixture.state.grounded).toBe(true)
+  })
+
+  it('descends the glass stair surface without getting stuck at its top edge', () => {
+    const fixture = createCharacterFixture()
+    const motion = moveAlongGlassStair(
+      fixture,
+      new THREE.Vector3(413.7, 17.64953494897141, -18.2),
+      new THREE.Vector3(-0.388, 0, -0.922).normalize(),
+      220,
+    )
+
+    expect(fixture.object.position.x).toBeLessThan(409.6)
+    expect(fixture.object.position.z).toBeLessThan(-28)
+    expect(fixture.object.position.y).toBeLessThan(14.1)
+    expect(fixture.state.grounded).toBe(true)
+    expect(motion.maximumVerticalVelocity).toBeLessThan(1e-5)
+  })
+
+  it('climbs the glass stair surface while keeping walkable contact grounded', () => {
+    const fixture = createCharacterFixture()
+    const motion = moveAlongGlassStair(
+      fixture,
+      new THREE.Vector3(409.7, 13.977440637902241, -27.7),
+      new THREE.Vector3(0.388, 0, 0.922).normalize(),
+      210,
+    )
+
+    expect(fixture.object.position.x).toBeGreaterThan(413.7)
+    expect(fixture.object.position.z).toBeGreaterThan(-18.2)
+    expect(fixture.object.position.y).toBeGreaterThan(17.7)
+    expect(fixture.state.grounded).toBe(true)
+    expect(motion.minimumY).toBeGreaterThan(13.9)
+    expect(motion.maximumVerticalVelocity).toBeLessThan(1e-5)
+  })
+
+  it('reacquires stair support after briefly walking off the top edge', () => {
+    const fixture = createCharacterFixture()
+    fixture.collisionWorld.probeGround = (origin, maxDistance): GroundProbe | null => {
+      if (origin.z <= 0.72 && origin.z > 0.62) {
+        return null
+      }
+      const surfaceY = origin.z > 0.72 ? 0 : -0.18
+      const distance = Math.max(0, origin.y - surfaceY)
+      if (distance > maxDistance) {
+        return null
+      }
+      return {
+        point: new THREE.Vector3(origin.x, surfaceY, origin.z),
+        normal: new THREE.Vector3(0, 1, 0),
+        distance,
+        object: new THREE.Object3D(),
+      }
+    }
+    fixture.object.position.set(0, 0.85, 1.2)
+    fixture.object.updateMatrixWorld(true)
+
+    const input = {
+      moveX: 0,
+      moveZ: 1,
+      turn: 0,
+      jump: false,
+      gait: 'walk' as const,
+      crouch: false,
+      interact: false,
+      camera: fixture.camera,
+    }
+    for (let frame = 0; frame < 70; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        input,
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(fixture.object.position.z).toBeLessThan(-1)
+    expect(fixture.object.position.y).toBeCloseTo(0.67, 3)
+    expect(fixture.state.grounded).toBe(true)
+  })
+
+  it('does not snap down ledges taller than the configured step height', () => {
+    const fixture = createCharacterFixture()
+    const world = createCapsuleCollisionWorld()
+    const top = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 0.2, 2),
+      new THREE.MeshBasicMaterial(),
+    )
+    top.position.set(0, -0.1, 1)
+    top.updateMatrixWorld(true)
+    world.addMesh(top)
+    const lowerFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 0.2, 4),
+      new THREE.MeshBasicMaterial(),
+    )
+    lowerFloor.position.set(0, -1.3, -2.2)
+    lowerFloor.updateMatrixWorld(true)
+    world.addMesh(lowerFloor)
+    fixture.collisionWorld = world
+    fixture.object.position.set(0, 0.85, 0.2)
+    fixture.object.updateMatrixWorld(true)
+
+    const input = {
+      moveX: 0,
+      moveZ: 1,
+      turn: 0,
+      jump: false,
+      gait: 'walk' as const,
+      crouch: false,
+      interact: false,
+      camera: fixture.camera,
+    }
+    for (let frame = 0; frame < 12; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        input,
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(fixture.object.position.z).toBeLessThan(0)
+    expect(fixture.object.position.y).toBeGreaterThan(0.6)
+    expect(fixture.state.grounded).toBe(false)
+  })
+
+  it('keeps the upper support when a lower surface is nearby but nothing blocks movement', () => {
+    const fixture = createCharacterFixture()
+    fixture.collisionWorld.probeGround = (origin, maxDistance): GroundProbe | null => {
+      const surfaceY = origin.y > 0.8 ? 0 : -0.2
+      const distance = Math.max(0, origin.y - surfaceY)
+      if (distance > maxDistance) {
+        return null
+      }
+      return {
+        point: new THREE.Vector3(origin.x, surfaceY, origin.z),
+        normal: new THREE.Vector3(0, 1, 0),
+        distance,
+        object: new THREE.Object3D(),
+      }
+    }
+
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 1,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+
+    expect(fixture.object.position.y).toBeCloseTo(0.85, 5)
+    expect(fixture.state.grounded).toBe(true)
+  })
+
+  it('keeps stair support when the capsule edge overlaps the tread', () => {
+    const fixture = createCharacterFixture()
+    fixture.collisionWorld.probeGround = (origin, maxDistance): GroundProbe | null => {
+      if (origin.x > -0.2) {
+        return null
+      }
+      const distance = Math.max(0, origin.y)
+      if (distance > maxDistance) {
+        return null
+      }
+      return {
+        point: new THREE.Vector3(origin.x, 0, origin.z),
+        normal: new THREE.Vector3(0, 1, 0),
+        distance,
+        object: new THREE.Object3D(),
+      }
+    }
+
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 0,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+
+    expect(fixture.object.position.y).toBeCloseTo(0.85, 5)
+    expect(fixture.state.grounded).toBe(true)
+    expect(fixture.state.lastGroundProbePointY).toBeCloseTo(0, 5)
   })
 
   it('applies capsule contact correction and removes inward velocity', () => {
