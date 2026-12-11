@@ -31,6 +31,28 @@ export const SUMMER_AFTERNOON_CAMERA_TARGET_LERP_MOBILE_RATE_PER_SECOND = -Math.
   1 - SUMMER_AFTERNOON_CAMERA_PAN_LERP_MOBILE_PER_FRAME,
 ) * SUMMER_AFTERNOON_CAMERA_FRAME_RATE
 
+/**
+ * Summer Afternoon scales the camera chase rate by the character-to-camera
+ * alignment. The chase is full speed when the character turns away and stops
+ * when the character faces the camera, preventing a held backward push from
+ * swinging the camera around and flipping the input frame.
+ */
+export function resolveSummerAfternoonCameraChaseHeadingRate(
+  cameraForward: THREE.Vector3,
+  characterForward: THREE.Vector3,
+): number {
+  const cameraForwardLength = Math.hypot(cameraForward.x, cameraForward.z)
+  const characterForwardLength = Math.hypot(characterForward.x, characterForward.z)
+  const dot = cameraForwardLength > 1e-6 && characterForwardLength > 1e-6
+    ? (
+        cameraForward.x * characterForward.x
+        + cameraForward.z * characterForward.z
+      ) / (cameraForwardLength * characterForwardLength)
+    : 1
+  const chaseScale = THREE.MathUtils.clamp(dot + 1, 0, 1)
+  return SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND * chaseScale
+}
+
 // Derived from the reference's look-target offset (0, 1.1, 0.5) and
 // target-relative camera offset (0, 1, -5.75). These constants describe the
 // equivalent camera offset from the character root used by Harmony.

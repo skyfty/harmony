@@ -7,6 +7,8 @@ import {
   type CharacterGait,
 } from './characterControlRuntime'
 
+export type NonPhysicsSteeringProfile = 'summer-afternoon' | 'configured-turn-rate'
+
 export type NonPhysicsCharacterState = {
   nodeId: string
   object: THREE.Object3D
@@ -23,6 +25,13 @@ export type NonPhysicsCharacterState = {
   jumpConsumed: boolean
   yaw: number
   initialized: boolean
+  lastYawErrorRad: number
+  lastYawAlpha: number
+  steeringProfile: NonPhysicsSteeringProfile | null
+  lastCollisionCount: number
+  lastGroundProbeDistance: number | null
+  lastGroundProbePointY: number | null
+  lastVerticalCorrection: number
 }
 
 export type NonPhysicsCharacterInput = {
@@ -34,6 +43,7 @@ export type NonPhysicsCharacterInput = {
   crouch: boolean
   interact: boolean
   camera: THREE.Camera
+  steeringProfile?: NonPhysicsSteeringProfile
 }
 
 export type NonPhysicsCharacterResult = {
@@ -48,6 +58,17 @@ export type NonPhysicsCharacterResult = {
 const UP = new THREE.Vector3(0, 1, 0)
 const DEFAULT_GRAVITY = -9.8
 const TEMP_QUATERNION = new THREE.Quaternion()
+export const SUMMER_AFTERNOON_MOVEMENT_DIRECTION_LERP_PER_FRAME = 0.075
+export const SUMMER_AFTERNOON_MOVEMENT_REFERENCE_FPS = 60
+
+export function resolveSummerAfternoonSteeringAlpha(deltaSeconds: number): number {
+  const dt = Math.max(0, Number.isFinite(deltaSeconds) ? deltaSeconds : 0)
+  if (dt <= 0) return 0
+  return 1 - Math.pow(
+    1 - SUMMER_AFTERNOON_MOVEMENT_DIRECTION_LERP_PER_FRAME,
+    dt * SUMMER_AFTERNOON_MOVEMENT_REFERENCE_FPS,
+  )
+}
 
 function approach(current: number, target: number, amount: number): number {
   if (current < target) return Math.min(target, current + amount)
@@ -75,10 +96,11 @@ export function createNonPhysicsCharacterState(params: {
   const { nodeId, object, props } = params
   const radius = Math.max(0.05, props.colliderRadius)
   const height = Math.max(radius * 2, props.colliderHeight)
-  const segmentHeight = Math.max(0, height - radius * 2)
+  const halfHeight = height * 0.5
+  const segmentHalfHeight = Math.max(0, halfHeight - radius)
   const segment = new THREE.Line3(
-    new THREE.Vector3(0, radius, 0),
-    new THREE.Vector3(0, radius + segmentHeight, 0),
+    new THREE.Vector3(0, -segmentHalfHeight, 0),
+    new THREE.Vector3(0, segmentHalfHeight, 0),
   )
   return {
     nodeId,
@@ -96,6 +118,13 @@ export function createNonPhysicsCharacterState(params: {
     jumpConsumed: false,
     yaw: resolveInitialYaw(object, props),
     initialized: false,
+    lastYawErrorRad: 0,
+    lastYawAlpha: 0,
+    steeringProfile: null,
+    lastCollisionCount: 0,
+    lastGroundProbeDistance: null,
+    lastGroundProbePointY: null,
+    lastVerticalCorrection: 0,
   }
 }
 
@@ -111,6 +140,13 @@ export function resetNonPhysicsCharacterState(
   state.jumpConsumed = false
   state.groundNormal.set(0, 1, 0)
   state.hasGroundNormal = false
+  state.lastCollisionCount = 0
+  state.lastGroundProbeDistance = null
+  state.lastGroundProbePointY = null
+  state.lastVerticalCorrection = 0
+  state.lastYawErrorRad = 0
+  state.lastYawAlpha = 0
+  state.steeringProfile = null
   state.object.updateMatrixWorld(true)
 }
 
@@ -124,6 +160,10 @@ export function updateNonPhysicsCharacter(
   const wasGrounded = state.grounded
   const props = state.props
   const inputMagnitude = Math.min(1, Math.hypot(input.moveX, input.moveZ))
+  let collisionCount = 0
+  let verticalCorrection = 0
+  const steeringProfile = input.steeringProfile ?? 'configured-turn-rate'
+  state.steeringProfile = steeringProfile
 
   input.camera.getWorldDirection(state.cameraForward)
   state.cameraForward.y = 0
@@ -150,14 +190,16 @@ export function updateNonPhysicsCharacter(
 
   const groundProbe = collisionWorld.probeGround(
     state.object.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
-    Math.max(0.2, props.stepHeight + state.capsule.radius + 0.15),
+    Math.max(0.2, props.stepHeight + props.colliderHeight * 0.5 + 0.15),
   )
   const minGroundNormalY = Math.cos(THREE.MathUtils.degToRad(props.slopeLimitDegrees))
   const probeGrounded = Boolean(
     groundProbe
-    && groundProbe.distance <= props.stepHeight + 0.08
+    && groundProbe.distance <= props.colliderHeight * 0.5 + props.stepHeight + 0.08
     && groundProbe.normal.y >= minGroundNormalY,
   )
+  state.lastGroundProbeDistance = groundProbe?.distance ?? null
+  state.lastGroundProbePointY = groundProbe?.point.y ?? null
   if (probeGrounded && groundProbe) {
     state.groundNormal.copy(groundProbe.normal).normalize()
     state.hasGroundNormal = true
@@ -166,9 +208,12 @@ export function updateNonPhysicsCharacter(
     state.grounded = true
     state.velocity.y = 0
     const currentWorldY = state.object.getWorldPosition(new THREE.Vector3()).y
-    const targetWorldY = groundProbe!.point.y + state.capsule.radius
+    const targetWorldY = groundProbe!.point.y + props.colliderHeight * 0.5
     const correction = targetWorldY - currentWorldY
-    if (Math.abs(correction) <= props.stepHeight + 0.2) state.object.position.y += correction
+    if (Math.abs(correction) <= props.stepHeight + 0.2) {
+      state.object.position.y += correction
+      verticalCorrection = correction
+    }
   } else {
     state.grounded = false
   }
@@ -196,6 +241,7 @@ export function updateNonPhysicsCharacter(
     state.object.position.add(stepMove)
     state.object.updateMatrixWorld(true)
     const hits = collisionWorld.resolveCapsule(state.object, state.capsule)
+    collisionCount += hits.length
     for (const hit of hits) {
       state.object.position.addScaledVector(hit.normal, hit.depth)
       state.object.updateMatrixWorld(true)
@@ -207,13 +253,33 @@ export function updateNonPhysicsCharacter(
 
   if (state.moveDirection.lengthSq() > 1e-8) {
     const targetYaw = Math.atan2(state.moveDirection.x, state.moveDirection.z)
-    state.yaw = approachAngle(
-      state.yaw,
-      targetYaw,
-      THREE.MathUtils.degToRad(props.turnRateDegreesPerSecond) * deltaSeconds,
+    const yawError = Math.atan2(
+      Math.sin(targetYaw - state.yaw),
+      Math.cos(targetYaw - state.yaw),
     )
+    if (steeringProfile === 'summer-afternoon') {
+      const alpha = resolveSummerAfternoonSteeringAlpha(deltaSeconds)
+      state.yaw += yawError * alpha
+      state.lastYawErrorRad = yawError
+      state.lastYawAlpha = alpha
+    } else {
+      state.yaw = approachAngle(
+        state.yaw,
+        targetYaw,
+        THREE.MathUtils.degToRad(props.turnRateDegreesPerSecond) * deltaSeconds,
+      )
+      state.lastYawErrorRad = yawError
+      state.lastYawAlpha = 1 - Math.exp(
+        -THREE.MathUtils.degToRad(props.turnRateDegreesPerSecond) * deltaSeconds,
+      )
+    }
   } else if (Math.abs(input.turn) > 1e-4) {
     state.yaw += THREE.MathUtils.degToRad(props.turnRateDegreesPerSecond) * input.turn * deltaSeconds
+    state.lastYawErrorRad = 0
+    state.lastYawAlpha = 0
+  } else {
+    state.lastYawErrorRad = 0
+    state.lastYawAlpha = 0
   }
 
   const localForward = new THREE.Vector3()
@@ -226,6 +292,8 @@ export function updateNonPhysicsCharacter(
   state.object.quaternion.setFromEuler(rotation)
   state.object.updateMatrixWorld(true)
   state.initialized = true
+  state.lastCollisionCount = collisionCount
+  state.lastVerticalCorrection = verticalCorrection
 
   if (state.grounded) state.velocity.y = 0
   return {

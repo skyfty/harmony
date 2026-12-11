@@ -13,6 +13,7 @@ import {
   SummerAfternoonCameraBlockerSource,
   SummerAfternoonCameraObstacleConstraint,
   resolveFrameRateAdjustedLerpAlpha,
+  resolveSummerAfternoonCameraChaseHeadingRate,
 } from '@schema/motion'
 import type { CameraFollowPoseConstraint } from '@schema/motion'
 
@@ -61,6 +62,24 @@ describe('Summer Afternoon follow camera profile', () => {
     )
     expect(at60).toBeCloseTo(0.05, 10)
     expect(twoStepsAt120).toBeCloseTo(at60, 10)
+  })
+
+  it('uses the current character heading when scaling camera chase', () => {
+    const cameraForward = new THREE.Vector3(0, 0, 1)
+    const fullRate = SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND
+
+    expect(resolveSummerAfternoonCameraChaseHeadingRate(
+      cameraForward,
+      new THREE.Vector3(0, 0, 1),
+    )).toBeCloseTo(fullRate, 10)
+    expect(resolveSummerAfternoonCameraChaseHeadingRate(
+      cameraForward,
+      new THREE.Vector3(1, 0, 0),
+    )).toBeCloseTo(fullRate, 10)
+    expect(resolveSummerAfternoonCameraChaseHeadingRate(
+      cameraForward,
+      new THREE.Vector3(0, 0, -1),
+    )).toBeCloseTo(0, 10)
   })
 })
 

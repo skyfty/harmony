@@ -140,7 +140,13 @@ import {
 } from '@schema/material'
 import { resolvePreviewSurfaceMaterialOptions } from '@/utils/surfaceImageDecal'
 import type { ScenePreviewSnapshot } from '@/utils/previewChannel'
-import { subscribeToScenePreview } from '@/utils/previewChannel'
+import {
+	registerScenePreviewRuntimeStateProvider,
+	subscribeToScenePreview,
+} from '@/utils/previewChannel'
+import type {
+	HarmonyPreviewRuntimeState,
+} from '@schema/editorAgentProtocol'
 import type { SceneExportOptions } from '@/types/scene-export'
 import type { StoredSceneDocument } from '@/types/stored-scene-document'
 import RuntimeBudgetPanel from '@/components/common/RuntimeBudgetPanel.vue'
@@ -211,7 +217,10 @@ import {
 	syncMeshCollisionRuntimeHost,
 	type MeshCollisionRuntimeDeps,
 } from '@schema/meshCollisionRuntimeHost'
-import { setInfiniteGroundHiddenChunkKeys } from '@schema/groundMesh'
+import {
+	sampleGroundHeight,
+	setInfiniteGroundHiddenChunkKeys,
+} from '@schema/groundMesh'
 import { prepareRuntimeGroundSceneDocument } from '@schema/groundSplatRuntimeDocument'
 import { setGroundTextureSourceResolver } from '@schema/groundTextureSourceResolver'
 import {
@@ -393,10 +402,15 @@ import {
 } from '@schema/components'
 import { characterControllerComponentDefinition } from '@schema/components/definitions/characterControllerComponent'
 import { CharacterControllerAnimationRuntimeManager } from '@schema/characterControllerAnimationRuntime'
+import type { CharacterControllerMotorGroundState } from '@schema/characterControllerAnimationRuntime'
 import { CharacterPoseLockRuntime } from '@schema/behaviors/characterPoseLockRuntime'
 import { InputBlockRuntime } from '@schema/inputBlockBehaviorRuntime'
 import { CharacterControlLockRuntime } from '@schema/lockCharacterAndMoveRuntime'
-import { resolveKeyboardCharacterGait } from '@schema/characterControlRuntime'
+import {
+	resolveCharacterCameraRelativeInput,
+	resolveCharacterControlMovementMagnitude,
+	resolveKeyboardCharacterGait,
+} from '@schema/characterControlRuntime'
 import {
 	collectCachedExternalAnimationClips,
 	getOrLoadExternalAnimationObject,
@@ -425,6 +439,10 @@ import {
 	createNonPhysicsCharacterFootIK,
 	type NonPhysicsCharacterFootIK,
 } from '@schema/nonPhysicsCharacterFootIK'
+import {
+	collectKinematicCharacterOwnedNodeIds,
+	resolveCharacterMotionAuthority,
+} from '@schema/kinematicCharacterAuthority'
 import { SceneAnimationRuntimeManager } from '@schema/sceneAnimationRuntime'
 import {
 	buildInstancedLodCullingRequest,
@@ -446,7 +464,6 @@ import {
 	SUMMER_AFTERNOON_CAMERA_INACTIVE_ROTATION_RATE_PER_SECOND,
 	SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_FORWARD,
 	SUMMER_AFTERNOON_CAMERA_LOOK_TARGET_LIFT,
-	SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND,
 	SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
 	SummerAfternoonCameraBlockerQuery,
 	SummerAfternoonCameraBlockerSource,
@@ -455,6 +472,7 @@ import {
 	VehicleDriveController,
 	CharacterAutoTourRuntimeManager,
 	resolveGroundAlignedFollowForward,
+	resolveSummerAfternoonCameraChaseHeadingRate,
 	updateBackFollowCamera,
 } from '@schema/motion'
 import type { FollowCameraMotionState, VehicleDriveRuntimeState, VehicleDriveVehicle } from '@schema/motion'
@@ -3038,6 +3056,7 @@ let scenePreviewCompiledGroundPackageCacheState: ScenePreviewCompiledGroundPacka
 let scenePreviewCompiledGroundInjected = false
 let groundCacheLoadToken = 0
 let unsubscribe: (() => void) | null = null
+let unregisterPreviewRuntimeStateProvider: (() => void) | null = null
 let livePreviewEnabled = true
 let isApplyingSnapshot = false
 let queuedSnapshot: ScenePreviewSnapshot | null = null
@@ -3492,7 +3511,9 @@ const nonPhysicsCharacterStates = new Map<string, NonPhysicsCharacterState>()
 const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>()
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld()
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>()
+const kinematicCharacterPhysicsCollisionSuppressedNodeIds = new Set<string>()
 let lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
+let lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY
 const physicsBridgeContactsByNodeId = new Map<string, PhysicsContactEvent[]>()
 const physicsBridgeCharacterMotorStateByCharacterId = new Map<number, PhysicsCharacterMotorFrameState>()
 type PhysicsBridgeBodyFrameState = {
@@ -4230,6 +4251,16 @@ const characterKeyState = reactive({
 	interact: false,
 })
 let characterInputJumpLatch = false
+const characterPadInput = {
+	active: false,
+	pointerId: -1,
+	baseX: 0,
+	baseY: 0,
+	rawX: 0,
+	rawY: 0,
+	startedAtMs: 0,
+	moved: false,
+}
 function getVehicleSpeedDisplayNowMs(): number {
 	if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
 		return performance.now()
@@ -7090,6 +7121,20 @@ watch(
 	},
 )
 
+watch(
+	() => resolveDefaultControlledCharacterNodeId(),
+	(nodeId, previousNodeId) => {
+		if (nodeId === previousNodeId) {
+			return
+		}
+		resetCharacterFollowCameraState()
+		resetCharacterNavigationControllerState(characterNavigationControllerState, characterInputYaw)
+		if (currentDocument) {
+			syncCharacterBindingsForDocument(currentDocument)
+		}
+	},
+)
+
 function isInputLikeElement(target: EventTarget | null): boolean {
 	const element = target as HTMLElement | null
 	if (!element) {
@@ -8727,6 +8772,16 @@ function resetCharacterControlInputs(): void {
 	characterResolvedInputYaw = null
 	characterInputYawInitialized = false
 	characterInputYawNodeId = null
+	resetScenePreviewCharacterPad()
+}
+
+function resetScenePreviewCharacterPad(): void {
+	characterPadInput.active = false
+	characterPadInput.pointerId = -1
+	characterPadInput.rawX = 0
+	characterPadInput.rawY = 0
+	characterPadInput.startedAtMs = 0
+	characterPadInput.moved = false
 }
 
 function resetCharacterFollowCameraState(): void {
@@ -9215,6 +9270,13 @@ function resolveCharacterRootWorldPosition(
 	target: THREE.Vector3,
 ): THREE.Vector3 {
 	const physicsNodeId = bindingNodeId ?? nodeId
+	const localCharacter = nonPhysicsCharacterStates.get(physicsNodeId)
+		?? nonPhysicsCharacterStates.get(nodeId)
+		?? null
+	if (localCharacter) {
+		protagonistObject.getWorldPosition(target)
+		return target
+	}
 	const motionTelemetry = controlledNodeMotionRuntime.get(physicsNodeId)
 	if (motionTelemetry?.hasSample
 		&& Number.isFinite(motionTelemetry.worldPosition.x)
@@ -9592,10 +9654,37 @@ function refreshCharacterControllerAnimationRuntimeEntries(): void {
 function resolveScenePreviewPhysicsBridgeCharacterMotorState(
 	nodeId: string,
 ): PhysicsCharacterMotorFrameState | null {
+	if (isLocalKinematicCharacterNode(nodeId)) {
+		return null
+	}
 	const characterId = physicsBridgeCharacterIdByNodeId.get(nodeId)
 	return typeof characterId === 'number'
 		? physicsBridgeCharacterMotorStateByCharacterId.get(characterId) ?? null
 		: null
+}
+
+function resolveScenePreviewCharacterAnimationMotorState(
+	nodeId: string,
+): CharacterControllerMotorGroundState | null {
+	const localState = nonPhysicsCharacterStates.get(nodeId)
+	if (localState) {
+		return {
+			grounded: localState.grounded,
+			groundNormal: localState.hasGroundNormal
+				? [
+						localState.groundNormal.x,
+						localState.groundNormal.y,
+						localState.groundNormal.z,
+					]
+				: null,
+			linearVelocity: [
+				localState.velocity.x,
+				localState.velocity.y,
+				localState.velocity.z,
+			],
+		}
+	}
+	return resolveScenePreviewPhysicsBridgeCharacterMotorState(nodeId)
 }
 
 type CharacterCameraMoveFrame = {
@@ -9635,22 +9724,45 @@ function resolveCharacterCameraMoveFrame(frame: CharacterCameraMoveFrame): boole
 
 function resolveCharacterCameraChaseHeadingSpeed(activeCamera: THREE.PerspectiveCamera): number {
 	activeCamera.getWorldDirection(characterControlYawForwardScratch)
-	const cameraForwardX = characterControlYawForwardScratch.x
-	const cameraForwardZ = characterControlYawForwardScratch.z
-	const cameraForwardLength = Math.hypot(cameraForwardX, cameraForwardZ)
-	const characterForwardX = characterFollowForwardScratch.x
-	const characterForwardZ = characterFollowForwardScratch.z
-	const characterForwardLength = Math.hypot(characterForwardX, characterForwardZ)
-	const dot = cameraForwardLength > 1e-6 && characterForwardLength > 1e-6
-		? (cameraForwardX * characterForwardX + cameraForwardZ * characterForwardZ)
-			/ (cameraForwardLength * characterForwardLength)
-		: 1
-	// Summer Afternoon scales its camera chase by fit(dot, -1, 0, 0, 1): full
-	// rate while the character turns away from the camera, tapering to zero
-	// when it turns to face the camera so a held backward push rotates in place
-	// instead of spinning the camera around the character.
-	const chaseScale = THREE.MathUtils.clamp(dot + 1, 0, 1)
-	return SUMMER_AFTERNOON_CAMERA_ROTATION_RATE_PER_SECOND * chaseScale
+	return resolveSummerAfternoonCameraChaseHeadingRate(
+		characterControlYawForwardScratch,
+		characterFollowForwardScratch,
+	)
+}
+
+function resolveGamepadCharacterInput(): { x: number; y: number; jump: boolean } {
+	if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+		return { x: 0, y: 0, jump: false }
+	}
+	const gamepad = navigator.getGamepads()[0] ?? null
+	if (!gamepad) {
+		return { x: 0, y: 0, jump: false }
+	}
+	const rawX = Number.isFinite(gamepad.axes[0]) ? gamepad.axes[0] ?? 0 : 0
+	const rawY = Number.isFinite(gamepad.axes[1]) ? -(gamepad.axes[1] ?? 0) : 0
+	const length = Math.hypot(rawX, rawY)
+	const deadzone = 0.15
+	const normalizedLength = length <= deadzone ? 0 : Math.min(1, (length - deadzone) / (1 - deadzone))
+	const scale = length > 1e-6 ? normalizedLength / length : 0
+	return {
+		x: rawX * scale,
+		y: rawY * scale,
+		jump: Boolean(gamepad.buttons[0]?.pressed),
+	}
+}
+
+function resolveCharacterPadInput(): { x: number; y: number } {
+	const length = Math.hypot(characterPadInput.rawX, characterPadInput.rawY)
+	const deadzone = 0.15
+	if (length <= deadzone) {
+		return { x: 0, y: 0 }
+	}
+	const normalizedLength = Math.min(1, (length - deadzone) / (1 - deadzone))
+	const scale = normalizedLength / length
+	return {
+		x: characterPadInput.rawX * scale,
+		y: characterPadInput.rawY * scale,
+	}
 }
 
 function updateCharacterAuthorityInputFromKeys(): void {
@@ -9670,22 +9782,26 @@ function updateCharacterAuthorityInputFromKeys(): void {
 	// joystick so the character never walks backward.
 	const keyboardX = (characterKeyState.right ? 1 : 0) - (characterKeyState.left ? 1 : 0)
 	const keyboardY = (characterKeyState.forward ? 1 : 0) - (characterKeyState.backward ? 1 : 0)
+	const gamepadInput = resolveGamepadCharacterInput()
+	const pointerPadInput = resolveCharacterPadInput()
 	const frame: CharacterCameraMoveFrame = { forwardX: 0, forwardZ: 1, rightX: 1, rightZ: 0 }
 	resolveCharacterCameraMoveFrame(frame)
-	const inputX = keyboardX
-	const inputY = keyboardY
-	const directionX = frame.forwardX * inputY + frame.rightX * inputX
-	const directionZ = frame.forwardZ * inputY + frame.rightZ * inputX
-	const length = Math.hypot(directionX, directionZ)
-	const hasMovement = length > CHARACTER_EFFECTIVE_MOVEMENT_THRESHOLD
+	const inputX = keyboardX + gamepadInput.x + pointerPadInput.x
+	const inputY = keyboardY + gamepadInput.y + pointerPadInput.y
+	const resolvedInput = resolveCharacterCameraRelativeInput(inputX, inputY, frame)
+	const hasMovement = resolvedInput.magnitude > CHARACTER_EFFECTIVE_MOVEMENT_THRESHOLD
 	if (hasMovement) {
-		characterDesiredInputYaw = Math.atan2(directionX, directionZ)
-		characterAuthorityInput.moveX = 0
-		characterAuthorityInput.moveZ = 1
-		characterAuthorityInput.gait = resolveKeyboardCharacterGait({
-			moving: true,
-			runHeld: characterKeyState.run,
-		})
+		characterDesiredInputYaw = Math.atan2(resolvedInput.worldX, resolvedInput.worldZ)
+		characterAuthorityInput.moveX = resolvedInput.moveX
+		const keyboardOnly = (keyboardX !== 0 || keyboardY !== 0)
+			&& Math.hypot(gamepadInput.x, gamepadInput.y, pointerPadInput.x, pointerPadInput.y) <= 1e-4
+		characterAuthorityInput.moveZ = resolvedInput.moveZ
+		characterAuthorityInput.gait = keyboardOnly
+			? resolveKeyboardCharacterGait({
+				moving: true,
+				runHeld: characterKeyState.run,
+			})
+			: (characterKeyState.run ? 'run' : 'analog')
 	} else {
 		characterDesiredInputYaw = null
 		characterAuthorityInput.moveX = 0
@@ -9695,7 +9811,7 @@ function updateCharacterAuthorityInputFromKeys(): void {
 	characterAuthorityInput.turn = 0
 	characterAuthorityInput.crouch = characterKeyState.crouch
 	characterAuthorityInput.interact = characterKeyState.interact
-	if (characterKeyState.jump) {
+	if (characterKeyState.jump || gamepadInput.jump) {
 		if (!characterInputJumpLatch) {
 			characterAuthorityInput.jump = true
 			characterInputJumpLatch = true
@@ -9777,7 +9893,7 @@ function updateCharacterControllerAnimations(delta: number): void {
 		resolveNode: (nodeId) => resolveNodeById(nodeId),
 		resolveInput: (nodeId) => resolveScenePreviewCharacterAnimationInput(nodeId),
 		resolveGroundContacts: (nodeId) => physicsBridgeContactsByNodeId.get(nodeId) ?? null,
-		resolveCharacterMotorState: resolveScenePreviewPhysicsBridgeCharacterMotorState,
+		resolveCharacterMotorState: resolveScenePreviewCharacterAnimationMotorState,
 		interruptBehaviorAnimations: (_nodeId, tokens) => {
 			tokens.forEach(stopBehaviorAnimation)
 		},
@@ -12087,6 +12203,119 @@ function setCharacterControlFlag(action: CharacterControlAction, pressed: boolea
 	updateCharacterAuthorityInputFromKeys()
 }
 
+function handleScenePreviewContextMenu(event: MouseEvent): void {
+	if (
+		vehicleDriveState.active
+		|| runtimePanelUi.value.mode !== 'character'
+		|| !runtimePanelUi.value.visible
+		|| watchExclusiveUiActive.value
+		|| gameplayInputBlocked.value
+		|| characterControlLocked.value
+	) {
+		return
+	}
+	event.preventDefault()
+	triggerScenePreviewCharacterJump()
+}
+
+function triggerScenePreviewCharacterJump(): void {
+	setCharacterControlFlag('jump', true)
+	window.setTimeout(() => {
+		if (runtimePanelUi.value.mode === 'character') {
+			setCharacterControlFlag('jump', false)
+		}
+	}, 80)
+}
+
+function handleScenePreviewPointerDown(event: PointerEvent): void {
+	const container = containerRef.value
+	if (container && typeof container.focus === 'function') {
+		container.focus({ preventScroll: true })
+	}
+	if (
+		event.button !== 0
+		|| characterPadInput.active
+		|| vehicleDriveState.active
+		|| runtimePanelUi.value.mode !== 'character'
+		|| !runtimePanelUi.value.visible
+		|| watchExclusiveUiActive.value
+		|| gameplayInputBlocked.value
+		|| characterControlLocked.value
+	) {
+		return
+	}
+	characterPadInput.active = true
+	characterPadInput.pointerId = event.pointerId
+	characterPadInput.baseX = event.clientX
+	characterPadInput.baseY = event.clientY
+	characterPadInput.rawX = 0
+	characterPadInput.rawY = 0
+	characterPadInput.startedAtMs = getVehicleSpeedDisplayNowMs()
+	characterPadInput.moved = false
+	const captureTarget = event.currentTarget as Element | null
+	if (captureTarget && typeof captureTarget.setPointerCapture === 'function') {
+		try {
+			captureTarget.setPointerCapture(event.pointerId)
+		} catch {
+			// Pointer capture is best-effort across embedded browsers.
+		}
+	}
+	event.preventDefault()
+	event.stopPropagation()
+}
+
+function handleScenePreviewPointerMove(event: PointerEvent): void {
+	if (!characterPadInput.active || event.pointerId !== characterPadInput.pointerId) {
+		return
+	}
+	const dx = event.clientX - characterPadInput.baseX
+	const dy = event.clientY - characterPadInput.baseY
+	if (Math.hypot(dx, dy) > 6) {
+		characterPadInput.moved = true
+	}
+	const radius = 75
+	let rawX = THREE.MathUtils.clamp(dx / radius, -1, 1)
+	let rawY = THREE.MathUtils.clamp(-dy / radius, -1, 1)
+	const length = Math.hypot(rawX, rawY)
+	if (length > 1) {
+		rawX /= length
+		rawY /= length
+	}
+	characterPadInput.rawX = rawX
+	characterPadInput.rawY = rawY
+	updateCharacterAuthorityInputFromKeys()
+	event.preventDefault()
+	event.stopPropagation()
+}
+
+function handleScenePreviewPointerUp(event: PointerEvent): void {
+	if (!characterPadInput.active || event.pointerId !== characterPadInput.pointerId) {
+		return
+	}
+	const shouldJump = !characterPadInput.moved
+		&& getVehicleSpeedDisplayNowMs() - characterPadInput.startedAtMs <= 220
+	const captureTarget = event.currentTarget as Element | null
+	if (captureTarget && typeof captureTarget.releasePointerCapture === 'function') {
+		try {
+			captureTarget.releasePointerCapture(event.pointerId)
+		} catch {
+			// The browser may already have released capture.
+		}
+	}
+	characterPadInput.active = false
+	characterPadInput.pointerId = -1
+	characterPadInput.rawX = 0
+	characterPadInput.rawY = 0
+	characterPadInput.startedAtMs = 0
+	characterPadInput.moved = false
+	updateCharacterAuthorityInputFromKeys()
+	if (shouldJump) {
+		triggerScenePreviewCharacterJump()
+	}
+	event.preventDefault()
+	event.stopPropagation()
+}
+
 function handleCharacterControlPointer(
 	action: CharacterControlAction,
 	pressed: boolean,
@@ -13980,6 +14209,7 @@ function handleWindowBlur() {
 	characterKeyState.crouch = false
 	characterKeyState.interact = false
 	characterInputJumpLatch = false
+	resetScenePreviewCharacterPad()
 	resetCharacterNavigationControllerState(characterNavigationControllerState, characterInputYaw)
 }
 
@@ -15807,7 +16037,13 @@ function updateScenePreviewPhysicsBridgeIndex(document: SceneJsonExportDocument,
 	physicsBridgeCharacterBodyNodeIdByControllerNodeId.clear()
 	physicsBridgeCharacterControllerNodeIdByBodyNodeId.clear()
 	nonPhysicsCharacterStates.clear()
+	nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
+	nonPhysicsCharacterFootIK.clear()
 	nonPhysicsCollisionWorld.clear()
+	nonPhysicsLandscapeCollisionRevisions.clear()
+	kinematicCharacterPhysicsCollisionSuppressedNodeIds.clear()
+	lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
+	lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY
 	physicsBridgeFrameBodiesByNodeId.clear()
 	clearManualDrivePoseHandoff()
 	physicsBridgeContactsByNodeId.clear()
@@ -15885,6 +16121,9 @@ async function initializeGroundedCharactersAtSpawn(
 		const controller = resolveCharacterControllerComponent(node)
 		const object = nodeObjectMap.get(node.id) ?? null
 		if (!controller || !object) {
+			continue
+		}
+		if (shouldUseLocalCharacterController(node)) {
 			continue
 		}
 		const props = clampCharacterControllerComponentProps(controller.props)
@@ -16066,6 +16305,7 @@ async function loadScenePreviewPhysicsBridgeScene(
 			}
 			if (
 				resolveCharacterControllerComponent(node)
+				&& !shouldUseLocalCharacterController(node)
 				&& !physicsBridgeCharacterIdByNodeId.has(node.id)
 				&& node.userData?.[GUIDE_ROUTE_ACTOR_SOURCE_USER_DATA_KEY] !== 'debug-proxy'
 			) {
@@ -16077,7 +16317,7 @@ async function loadScenePreviewPhysicsBridgeScene(
 		}
 		if (missingCharacterControllers.length > 0) {
 			appendWarningMessage(
-				`CharacterController nodes need a Rigidbody on the same node to move in preview: ${missingCharacterControllers.join(', ')}`,
+				`Physics-driven CharacterController nodes need a compatible bridge body to move in preview: ${missingCharacterControllers.join(', ')}`,
 			)
 		}
 	} catch (error) {
@@ -16313,6 +16553,9 @@ function applyScenePreviewPhysicsBridgeFrameToObjects(): void {
 }
 
 function isScenePreviewCharacterPoseLocked(nodeId: string): boolean {
+	if (isLocalKinematicCharacterNode(nodeId)) {
+		return true
+	}
 	if (characterPoseLockRuntime.isNodeLocked(nodeId)) {
 		return true
 	}
@@ -16747,7 +16990,17 @@ function syncScenePreviewPhysicsBridgeCharacterInput(): void {
 		let gait = input.gait
 		let crouch = input.crouch
 		let interact = input.interact
-		if (characterPoseLockRuntime.isNodeLocked(controllerNodeId)) {
+		const localKinematicOwnership = isLocalKinematicCharacterNode(controllerNodeId)
+			|| isLocalKinematicCharacterNode(bodyNodeId)
+		if (localKinematicOwnership) {
+			moveX = 0
+			moveZ = 0
+			yaw = null
+			jump = false
+			gait = 'analog'
+			crouch = false
+			interact = false
+		} else if (characterPoseLockRuntime.isNodeLocked(controllerNodeId)) {
 			// Keep the physics body at the authored pose while a behavior (for
 			// example SitDown) owns the character. The behavior override still
 			// observes raw input and releases the pose on the next deliberate move.
@@ -17151,21 +17404,67 @@ function removeCharacterBinding(nodeId: string): void {
 	nonPhysicsCharacterStates.delete(nodeId)
 	nonPhysicsCharacterFootIK.get(nodeId)?.dispose()
 	nonPhysicsCharacterFootIK.delete(nodeId)
+	setKinematicCharacterPhysicsCollisionSuppressed(nodeId, false)
 }
 
 function shouldUseLocalCharacterController(node: SceneNode | null): boolean {
-	return Boolean(
-		node
-		&& resolveCharacterControllerComponent(node)
-		&& !resolveRigidbodyComponent(node),
-	)
+	if (!node) {
+		return false
+	}
+	return resolveCharacterMotionAuthority({
+		nodeId: node.id,
+		controlledNodeId: resolveDefaultControlledCharacterNodeId(),
+		hasCharacterController: Boolean(resolveCharacterControllerComponent(node)),
+		hasRigidbody: Boolean(resolveRigidbodyComponent(node)),
+	}) === 'kinematic-player'
+}
+
+function isLocalKinematicCharacterNode(nodeId: string): boolean {
+  if (nonPhysicsCharacterStates.has(nodeId)) {
+    return true
+  }
+  const controllerNodeId = physicsBridgeCharacterControllerNodeIdByBodyNodeId.get(nodeId) ?? null
+  return Boolean(controllerNodeId && nonPhysicsCharacterStates.has(controllerNodeId))
+}
+
+function setKinematicCharacterPhysicsCollisionSuppressed(nodeId: string, suppressed: boolean): void {
+  const bodyId = physicsBridgeBodyIdByNodeId.get(nodeId)
+  if (typeof bodyId !== 'number') {
+    return
+  }
+  if (suppressed) {
+    if (kinematicCharacterPhysicsCollisionSuppressedNodeIds.has(nodeId)) {
+      return
+    }
+    kinematicCharacterPhysicsCollisionSuppressedNodeIds.add(nodeId)
+  } else if (!kinematicCharacterPhysicsCollisionSuppressedNodeIds.delete(nodeId)) {
+    return
+  }
+  const bridge = physicsBridge
+  if (!bridge || !physicsBridgeSceneLoaded) {
+    return
+  }
+  void bridge.setBodyCollisionEnabled({ bodyId, enabled: !suppressed }).catch((error) => {
+    console.warn('[ScenePreview] Failed to update kinematic character collision ownership', error)
+  })
+}
+
+function syncKinematicCharacterPhysicsCollisionSuppression(): void {
+  nonPhysicsCharacterStates.forEach((_state, nodeId) => {
+    setKinematicCharacterPhysicsCollisionSuppressed(nodeId, true)
+  })
 }
 
 function rebuildNonPhysicsCharacterCollisionWorld(): void {
 	nonPhysicsCollisionWorld.clear()
+	syncNonPhysicsGroundHeightSampler()
+	const characterOwnedNodeIds = collectKinematicCharacterOwnedNodeIds(currentDocument?.nodes)
 	nodeObjectMap.forEach((root, nodeId) => {
+		if (characterOwnedNodeIds.has(nodeId)) return
 		const node = resolveNodeById(nodeId)
 		if (resolveCharacterControllerComponent(node)) return
+		if (isGroundDynamicMesh(node?.dynamicMesh)) return
+		if (getProceduralLandscapeStats(nodeId)) return
 		const rigidbody = resolveRigidbodyComponent(node)
 		if (rigidbody && rigidbody.props.bodyType !== 'STATIC') return
 		root.traverse((child) => {
@@ -17174,6 +17473,46 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 			if (isProceduralLandscapeRoadBoundaryVisual(child)) return
 			nonPhysicsCollisionWorld.addMesh(child)
 		})
+	})
+}
+
+function syncNonPhysicsGroundHeightSampler(): void {
+	const document = currentDocument
+	if (!document) {
+		nonPhysicsCollisionWorld.setGroundHeightSampler(null)
+		return
+	}
+	const proceduralSampler = resolveGroundCollisionSurfaceSampler(
+		document.nodes,
+		(nodeId) => nodeObjectMap.get(nodeId) ?? null,
+	)
+	if (proceduralSampler) {
+		nonPhysicsCollisionWorld.setGroundHeightSampler(
+			(x, z) => proceduralSampler.sampleHeightAt(x, z),
+		)
+		return
+	}
+	const groundNode = resolveSharedDocumentGroundNode(document)
+	const groundMesh = groundNode?.dynamicMesh
+	if (!groundNode || groundMesh?.type !== 'Ground') {
+		nonPhysicsCollisionWorld.setGroundHeightSampler(null)
+		return
+	}
+	const groundObject = nodeObjectMap.get(groundNode.id) ?? null
+	nonPhysicsCollisionWorld.setGroundHeightSampler((worldX, worldZ) => {
+		const localPoint = new THREE.Vector3(worldX, 0, worldZ)
+		if (groundObject) {
+			groundObject.worldToLocal(localPoint)
+		}
+		const localHeight = sampleGroundHeight(groundMesh, localPoint.x, localPoint.z)
+		if (!Number.isFinite(localHeight)) {
+			return null
+		}
+		const worldPoint = new THREE.Vector3(localPoint.x, localHeight, localPoint.z)
+		if (groundObject) {
+			groundObject.localToWorld(worldPoint)
+		}
+		return worldPoint.y
 	})
 }
 
@@ -17191,7 +17530,7 @@ function syncNonPhysicsLandscapeCollisionWorld(): void {
 		changed = true
 	})
 	if (changed) {
-		rebuildNonPhysicsCharacterCollisionWorld()
+		syncNonPhysicsGroundHeightSampler()
 	}
 }
 
@@ -17212,16 +17551,19 @@ function ensureCharacterBindingForNode(nodeId: string): void {
 		const existing = nonPhysicsCharacterStates.get(nodeId)
 		if (existing && existing.object === object) {
 			existing.props = props
+			setKinematicCharacterPhysicsCollisionSuppressed(nodeId, true)
 			return
 		}
 		object.userData.nonPhysicsCharacter = true
 		nonPhysicsCharacterStates.set(nodeId, createNonPhysicsCharacterState({ nodeId, object, props }))
 		nonPhysicsCharacterFootIK.set(nodeId, createNonPhysicsCharacterFootIK(object, nonPhysicsCollisionWorld))
+		setKinematicCharacterPhysicsCollisionSuppressed(nodeId, true)
 		return
 	}
 	nonPhysicsCharacterStates.delete(nodeId)
 	nonPhysicsCharacterFootIK.get(nodeId)?.dispose()
 	nonPhysicsCharacterFootIK.delete(nodeId)
+	setKinematicCharacterPhysicsCollisionSuppressed(nodeId, false)
 	object.updateWorldMatrix(true, false)
 	const worldPosition = new THREE.Vector3()
 	const worldQuaternion = new THREE.Quaternion()
@@ -17323,10 +17665,12 @@ function syncCharacterBindingsForDocument(document: SceneJsonExportDocument | nu
 		})
 		nonPhysicsCharacterStates.clear()
 		nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
-	nonPhysicsCharacterFootIK.clear()
+		nonPhysicsCharacterFootIK.clear()
 		nonPhysicsCollisionWorld.clear()
 		nonPhysicsLandscapeCollisionRevisions.clear()
+		kinematicCharacterPhysicsCollisionSuppressedNodeIds.clear()
 		lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
+		lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY
 		return
 	}
 	const characterNodes = collectCharacterNodes(document.nodes)
@@ -17341,6 +17685,8 @@ function syncCharacterBindingsForDocument(document: SceneJsonExportDocument | nu
 		ensureCharacterBindingForNode(node.id)
 	})
 	rebuildNonPhysicsCharacterCollisionWorld()
+	syncKinematicCharacterPhysicsCollisionSuppression()
+	refreshCharacterControllerAnimationRuntimeEntries()
 }
 
 function resolveNonPhysicsCharacterInput(nodeId: string): NonPhysicsCharacterInput | null {
@@ -17356,6 +17702,9 @@ function resolveNonPhysicsCharacterInput(nodeId: string): NonPhysicsCharacterInp
 		crouch: animationInput.crouch,
 		interact: animationInput.interact,
 		camera: activeCamera,
+		steeringProfile: resolveDefaultControlledCharacterNodeId() === nodeId
+			? 'summer-afternoon'
+			: 'configured-turn-rate',
 	}
 }
 
@@ -17385,10 +17734,15 @@ function restoreNonPhysicsCharacterFootIK(): void {
 }
 
 function updateNonPhysicsCharacterFootIK(deltaSeconds: number): void {
+	const now = performance.now()
+	if (now - lastNonPhysicsFootIKUpdateAt < 1000 / 30) return
+	const elapsedSeconds = Math.min(0.1, Math.max(0.001, (now - lastNonPhysicsFootIKUpdateAt) / 1000))
+	lastNonPhysicsFootIKUpdateAt = now
 	nonPhysicsCharacterStates.forEach((state, nodeId) => {
 		if (characterPoseLockRuntime.isNodeLocked(nodeId)) return
+		if (state.velocity.x * state.velocity.x + state.velocity.z * state.velocity.z > 0.01) return
 		nonPhysicsCharacterFootIK.get(nodeId)?.update(
-			deltaSeconds,
+			Math.max(deltaSeconds, elapsedSeconds),
 			state.grounded,
 			state.velocity.x * state.velocity.x + state.velocity.z * state.velocity.z > 0.01,
 		)
@@ -18885,6 +19239,189 @@ async function updateScene(document: SceneJsonExportDocument) {
 	}
 }
 
+function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
+	const activeCamera = camera
+	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+	const controlledNode = controlledNodeId ? resolveNodeById(controlledNodeId) : null
+	const bindingNodeId = controlledNodeId
+		? resolveCharacterControllerBindingNodeId(controlledNodeId)
+		: null
+	const motionNodeId = bindingNodeId ?? controlledNodeId
+	const controlledObject = motionNodeId ? nodeObjectMap.get(motionNodeId) ?? null : null
+	const kinematicState = motionNodeId
+		? nonPhysicsCharacterStates.get(motionNodeId)
+			?? nonPhysicsCharacterStates.get(controlledNodeId ?? '')
+			?? null
+		: null
+
+	let cameraState: HarmonyPreviewRuntimeState['camera'] = null
+	if (activeCamera) {
+		activeCamera.updateMatrixWorld(true)
+		const position = activeCamera.getWorldPosition(new THREE.Vector3())
+		const quaternion = activeCamera.getWorldQuaternion(new THREE.Quaternion())
+		const forward = activeCamera.getWorldDirection(new THREE.Vector3())
+			const target = mapControls?.target.clone()
+			?? position.clone().addScaledVector(forward, 10)
+		cameraState = {
+			position: { x: position.x, y: position.y, z: position.z },
+			quaternion: {
+				x: quaternion.x,
+				y: quaternion.y,
+				z: quaternion.z,
+				w: quaternion.w,
+			},
+			target: { x: target.x, y: target.y, z: target.z },
+			forward: { x: forward.x, y: forward.y, z: forward.z },
+			fov: activeCamera.fov,
+			near: activeCamera.near,
+			far: activeCamera.far,
+		}
+	}
+
+	const controlledProps = controlledNodeId
+		? resolveDefaultControlledCharacterComponentProps()
+		: null
+	const characterAnimationNodeId = controlledProps?.targetNodeId ?? controlledNodeId
+	const characterAnimationController = characterAnimationNodeId
+		? nodeAnimationRuntime.get(characterAnimationNodeId)
+		: null
+	const characterAnimationState: HarmonyPreviewRuntimeState['animation'] = controlledNodeId
+		? {
+				controllerRegistered: characterControllerAnimationRuntime.has(controlledNodeId),
+				animationNodeId: characterAnimationNodeId,
+				activeClipName: characterAnimationController?.activeClipName ?? null,
+				availableClipNames: characterAnimationController?.clips
+					.map((clip) => clip.name)
+					.filter((name) => name.trim().length > 0) ?? [],
+				movementMagnitude: resolveCharacterControlMovementMagnitude(
+					characterAuthorityInput.moveX,
+					characterAuthorityInput.moveZ,
+				),
+				desiredYawRad: characterDesiredInputYaw,
+			}
+		: null
+
+	let controlledCharacter: HarmonyPreviewRuntimeState['controlledCharacter'] = null
+	if (controlledNodeId) {
+		const objectPosition = controlledObject
+			? controlledObject.getWorldPosition(new THREE.Vector3())
+			: null
+		const objectQuaternion = controlledObject
+			? controlledObject.getWorldQuaternion(new THREE.Quaternion())
+			: null
+		const authority = kinematicState
+			? 'kinematic-player'
+			: (
+					physicsBridgeCharacterIdByNodeId.has(controlledNodeId)
+					|| (bindingNodeId ? physicsBridgeCharacterIdByNodeId.has(bindingNodeId) : false)
+					? 'physics'
+					: 'unavailable'
+				)
+		controlledCharacter = {
+			nodeId: controlledNodeId,
+			name: controlledNode?.name ?? null,
+			bindingNodeId,
+			authority,
+			controlLocked: characterControlLocked.value,
+			objectPosition: objectPosition
+				? { x: objectPosition.x, y: objectPosition.y, z: objectPosition.z }
+				: null,
+			objectQuaternion: objectQuaternion
+				? {
+						x: objectQuaternion.x,
+						y: objectQuaternion.y,
+						z: objectQuaternion.z,
+						w: objectQuaternion.w,
+					}
+				: null,
+			kinematic: kinematicState
+				? {
+						position: (() => {
+							const position = kinematicState.object.getWorldPosition(new THREE.Vector3())
+							return { x: position.x, y: position.y, z: position.z }
+						})(),
+						quaternion: (() => {
+							const quaternion = kinematicState.object.getWorldQuaternion(new THREE.Quaternion())
+							return {
+								x: quaternion.x,
+								y: quaternion.y,
+								z: quaternion.z,
+								w: quaternion.w,
+							}
+						})(),
+						velocity: {
+							x: kinematicState.velocity.x,
+							y: kinematicState.velocity.y,
+							z: kinematicState.velocity.z,
+						},
+						grounded: kinematicState.grounded,
+						groundNormal: kinematicState.hasGroundNormal
+							? {
+									x: kinematicState.groundNormal.x,
+									y: kinematicState.groundNormal.y,
+									z: kinematicState.groundNormal.z,
+								}
+							: null,
+						lastCollisionCount: kinematicState.lastCollisionCount,
+						lastGroundProbeDistance: kinematicState.lastGroundProbeDistance,
+						lastGroundProbePointY: kinematicState.lastGroundProbePointY,
+						lastVerticalCorrection: kinematicState.lastVerticalCorrection,
+						yawRad: kinematicState.yaw,
+						lastYawErrorRad: kinematicState.lastYawErrorRad,
+						lastYawAlpha: kinematicState.lastYawAlpha,
+						steeringProfile: kinematicState.steeringProfile,
+					}
+				: null,
+		}
+	}
+	const collisionStats = nonPhysicsCollisionWorld.getStats()
+
+	return {
+		available: Boolean(renderer && rootGroup),
+		timestamp: new Date().toISOString(),
+		sceneId: currentDocument?.id ?? null,
+		snapshotRevision: lastSnapshotRevision,
+		sceneUpdatedAt: currentDocument?.updatedAt ?? null,
+		renderReady: Boolean(renderer && rootGroup),
+		playing: isPlaying.value,
+		physicsEnabled: physicsEnvironmentEnabled.value,
+		physicsBridgeLoaded: physicsBridgeSceneLoaded,
+		controlledCharacter,
+		input: {
+			moveX: characterAuthorityInput.moveX,
+			moveZ: characterAuthorityInput.moveZ,
+			turn: characterAuthorityInput.turn,
+			jump: characterAuthorityInput.jump,
+			gait: characterAuthorityInput.gait,
+			crouch: characterAuthorityInput.crouch,
+			interact: characterAuthorityInput.interact,
+			desiredYawRad: characterDesiredInputYaw,
+			keyboard: {
+				forward: characterKeyState.forward,
+				backward: characterKeyState.backward,
+				left: characterKeyState.left,
+				right: characterKeyState.right,
+				run: characterKeyState.run,
+			},
+			characterPadActive: characterPadInput.active,
+			gameplayInputBlocked: gameplayInputBlocked.value,
+			watchActive: watchExclusiveUiActive.value,
+			vehicleDriveActive: vehicleDriveState.active,
+		},
+		animation: characterAnimationState,
+		camera: cameraState,
+		collision: {
+			kinematicMeshCount: nonPhysicsCollisionWorld.meshCount(),
+			candidateMeshCount: collisionStats.candidateMeshes,
+			bvhCount: collisionStats.bvhCount,
+			lastResolveMs: collisionStats.lastResolveMs,
+			lastProbeGroundMs: collisionStats.lastProbeGroundMs,
+			groundSamples: collisionStats.groundSamples,
+			groundCacheHits: collisionStats.groundCacheHits,
+		},
+	}
+}
+
 function applySnapshot(snapshot: ScenePreviewSnapshot) {
 	if (snapshot.revision <= lastSnapshotRevision) {
 		return
@@ -19092,6 +19629,12 @@ onMounted(() => {
 	setParticleTextureResolver(resolveParticleTextureAssetSource)
 	addBehaviorRuntimeListener(behaviorRuntimeListener)
 	initRenderer()
+	void nextTick(() => {
+		containerRef.value?.focus({ preventScroll: true })
+	})
+	unregisterPreviewRuntimeStateProvider = registerScenePreviewRuntimeStateProvider(
+		buildPreviewRuntimeState,
+	)
 
 	livePreviewEnabled = true
 	unsubscribe = subscribeToScenePreview((snapshot) => {
@@ -19109,6 +19652,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
 	previewEnvironmentSwitchToken += 1
+	unregisterPreviewRuntimeStateProvider?.()
+	unregisterPreviewRuntimeStateProvider = null
 	previewEnvironmentSwitchPhase.value = 'idle'
 	guideWaypointMenuRefreshRevision += 1
 	guideWaypointThumbnailUrlCache.clear()
@@ -19253,6 +19798,12 @@ watch(watchExclusiveUiActive, (active) => {
 		<div
 			ref="containerRef"
 			class="scene-preview__canvas"
+			tabindex="0"
+			@pointerdown.capture="handleScenePreviewPointerDown"
+			@pointermove.capture="handleScenePreviewPointerMove"
+			@pointerup.capture="handleScenePreviewPointerUp"
+			@pointercancel.capture="handleScenePreviewPointerUp"
+			@contextmenu.capture="handleScenePreviewContextMenu"
 		></div>
 		<div
 			v-if="previewEnvironmentSwitchUiVisible && previewEnvironmentMenu"
@@ -20444,6 +20995,8 @@ watch(watchExclusiveUiActive, (active) => {
 	width: 100%;
 	height: 100%;
 	display: block;
+	touch-action: none;
+	outline: none;
 }
 
 .scene-preview__control-switch-overlay {

@@ -73,6 +73,7 @@ Generic writes:
 - `harmony_history`
 - `harmony_save_scene`
 - `harmony_preview_refresh`
+- `harmony_preview_state`
 
 `harmony_asset_reference_repair` runs in `preview` mode by default and lists safe derived-reference repairs without changing the scene. `apply` requires `expectedRevision` and atomically updates stale Surface Image albedo references or instanced-node source references in one undoable revision. References with no resolved authoritative asset remain listed as unresolved instead of being guessed.
 
@@ -97,6 +98,8 @@ Component schemas report whether a component uses generic or domain editing. Gen
 `harmony_asset_delete` atomically removes up to 20 unreferenced local assets from the current scene catalog. It rejects stale revisions, internal assets, and assets still referenced by nodes, components, materials, or registry paths. Cache data is retained so scene-history undo can restore the catalog entry, and callers must invoke `harmony_save_scene` explicitly after verification.
 
 `harmony_preview_refresh` broadcasts the current in-memory scene to open Preview and SceneViewer tabs without changing the scene revision. Use it before runtime-only interaction checks when the browser cannot enter Preview through the Editor button.
+
+`harmony_preview_state` requests a read-only runtime snapshot from an open Preview tab over the same BroadcastChannel. It reports scene readiness, playback and physics state, the controlled character's owner and kinematic position/velocity, recent ground/collision diagnostics, the actual Three.js camera pose, and the number of kinematic collision meshes.
 
 `harmony_camera_control` can read the live Three.js camera or set position, target, FOV, distance, orbit angles, projection, navigation mode, and named presets. `harmony_tool_control` reads and activates the same transform and viewport build tools exposed by the Editor UI.
 

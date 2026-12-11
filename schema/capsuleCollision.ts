@@ -19,13 +19,73 @@ export type GroundProbe = {
   object: THREE.Object3D
 }
 
+export type CapsuleGroundHeightSampler = (worldX: number, worldZ: number) => number | null
+
+export type CapsuleCollisionStats = {
+  totalMeshes: number
+  candidateMeshes: number
+  bvhCount: number
+  lastResolveMs: number
+  lastProbeGroundMs: number
+  groundSamples: number
+  groundCacheHits: number
+}
+
 export type CapsuleCollisionWorld = {
   addMesh(mesh: THREE.Mesh): void
   removeMesh(mesh: THREE.Mesh): void
+  refreshMeshBounds(mesh: THREE.Mesh): void
   clear(): void
+  meshCount(): number
+  getStats(): CapsuleCollisionStats
+  setGroundHeightSampler(sampler: CapsuleGroundHeightSampler | null): void
   ensureBVH(mesh: THREE.Mesh): void
   resolveCapsule(object: THREE.Object3D, capsule: CapsuleInfo): CapsuleCollisionHit[]
   probeGround(origin: THREE.Vector3, maxDistance: number): GroundProbe | null
+}
+
+type SpatialMeshEntry = {
+  mesh: THREE.Mesh
+  bounds: THREE.Box3
+  cellKeys: string[]
+}
+
+const SPATIAL_CELL_SIZE_METERS = 16
+const GROUND_SAMPLE_CACHE_MS = 20
+const GROUND_SAMPLE_CACHE_STEP_METERS = 0.1
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+function cellKey(column: number, row: number): string {
+  return `${column}:${row}`
+}
+
+function collectCellKeys(bounds: THREE.Box3): string[] {
+  const minColumn = Math.floor(bounds.min.x / SPATIAL_CELL_SIZE_METERS)
+  const maxColumn = Math.floor(bounds.max.x / SPATIAL_CELL_SIZE_METERS)
+  const minRow = Math.floor(bounds.min.z / SPATIAL_CELL_SIZE_METERS)
+  const maxRow = Math.floor(bounds.max.z / SPATIAL_CELL_SIZE_METERS)
+  const keys: string[] = []
+  for (let column = minColumn; column <= maxColumn; column += 1) {
+    for (let row = minRow; row <= maxRow; row += 1) {
+      keys.push(cellKey(column, row))
+    }
+  }
+  return keys
+}
+
+function computeMeshWorldBounds(mesh: THREE.Mesh): THREE.Box3 {
+  mesh.updateWorldMatrix(true, false)
+  mesh.geometry.computeBoundingBox()
+  const bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3()
+  if (!bounds.isEmpty()) {
+    bounds.applyMatrix4(mesh.matrixWorld)
+  }
+  return bounds
 }
 
 type CollisionTemps = {
@@ -140,51 +200,240 @@ function resolveCapsuleAgainstMesh(
 }
 
 export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
-  const meshes = new Set<THREE.Mesh>()
+  const meshEntries = new Map<THREE.Mesh, SpatialMeshEntry>()
+  const spatialCells = new Map<string, Set<THREE.Mesh>>()
   const raycaster = new THREE.Raycaster()
   const rayDirection = new THREE.Vector3(0, -1, 0)
   const temps = createCollisionTemps()
+  const builtBvhGeometries = new Set<THREE.BufferGeometry>()
+  const groundSampleCache = new Map<string, {
+    height: number | null
+    normal: THREE.Vector3
+    cachedAtMs: number
+  }>()
+  let groundHeightSampler: CapsuleGroundHeightSampler | null = null
+  let groundCacheEpochMs = Number.NEGATIVE_INFINITY
+  let lastCandidateCount = 0
+  let lastResolveMs = 0
+  let lastProbeGroundMs = 0
+  let lastGroundSamples = 0
+  let lastGroundCacheHits = 0
+
+  const removeEntryFromIndex = (entry: SpatialMeshEntry): void => {
+    for (const key of entry.cellKeys) {
+      const bucket = spatialCells.get(key)
+      bucket?.delete(entry.mesh)
+      if (bucket?.size === 0) {
+        spatialCells.delete(key)
+      }
+    }
+  }
+
+  const indexMesh = (mesh: THREE.Mesh, reuseBounds?: THREE.Box3): void => {
+    const existing = meshEntries.get(mesh)
+    if (existing) {
+      removeEntryFromIndex(existing)
+    }
+    const bounds = reuseBounds ?? computeMeshWorldBounds(mesh)
+    const entry: SpatialMeshEntry = {
+      mesh,
+      bounds,
+      cellKeys: collectCellKeys(bounds),
+    }
+    meshEntries.set(mesh, entry)
+    for (const key of entry.cellKeys) {
+      let bucket = spatialCells.get(key)
+      if (!bucket) {
+        bucket = new Set<THREE.Mesh>()
+        spatialCells.set(key, bucket)
+      }
+      bucket.add(mesh)
+    }
+  }
+
+  const collectCandidates = (bounds: THREE.Box3): THREE.Mesh[] => {
+    const candidates = new Set<THREE.Mesh>()
+    for (const key of collectCellKeys(bounds)) {
+      spatialCells.get(key)?.forEach((mesh) => candidates.add(mesh))
+    }
+    lastCandidateCount = candidates.size
+    return Array.from(candidates)
+  }
+
+  const ensureEntryBvh = (mesh: THREE.Mesh): void => {
+    if (builtBvhGeometries.has(mesh.geometry)) {
+      return
+    }
+    getGeometryBVH(mesh.geometry)
+    builtBvhGeometries.add(mesh.geometry)
+  }
+
+  const sampleHeightsAround = (
+    origin: THREE.Vector3,
+  ): { height: number; normal: THREE.Vector3 } | null => {
+    if (!groundHeightSampler) {
+      return null
+    }
+    const time = nowMs()
+    if (time - groundCacheEpochMs > GROUND_SAMPLE_CACHE_MS) {
+      groundCacheEpochMs = time
+      groundSampleCache.clear()
+    }
+    const key = `${Math.round(origin.x / GROUND_SAMPLE_CACHE_STEP_METERS)}:${Math.round(origin.z / GROUND_SAMPLE_CACHE_STEP_METERS)}`
+    const cached = groundSampleCache.get(key)
+    if (cached) {
+      lastGroundCacheHits += 1
+      return cached.height !== null && Number.isFinite(cached.height)
+        ? { height: cached.height, normal: cached.normal }
+        : null
+    }
+    const height = groundHeightSampler(origin.x, origin.z)
+    lastGroundSamples += 1
+    if (height === null || !Number.isFinite(height)) {
+      groundSampleCache.set(key, {
+        height: null,
+        normal: new THREE.Vector3(0, 1, 0),
+        cachedAtMs: time,
+      })
+      return null
+    }
+    const epsilon = 0.05
+    const left = groundHeightSampler(origin.x - epsilon, origin.z)
+    const right = groundHeightSampler(origin.x + epsilon, origin.z)
+    const back = groundHeightSampler(origin.x, origin.z - epsilon)
+    const front = groundHeightSampler(origin.x, origin.z + epsilon)
+    lastGroundSamples += 4
+    const dx = Number.isFinite(left) && Number.isFinite(right)
+      ? ((right as number) - (left as number)) / (epsilon * 2)
+      : 0
+    const dz = Number.isFinite(back) && Number.isFinite(front)
+      ? ((front as number) - (back as number)) / (epsilon * 2)
+      : 0
+    const normal = new THREE.Vector3(-dx, 1, -dz).normalize()
+    groundSampleCache.set(key, { height, normal, cachedAtMs: time })
+    return { height, normal }
+  }
 
   return {
     addMesh(mesh) {
-      if (isRaycastMesh(mesh)) {
-        meshes.add(mesh)
-        getGeometryBVH(mesh.geometry)
+      if (!isRaycastMesh(mesh)) {
+        return
       }
+      const bounds = computeMeshWorldBounds(mesh)
+      if (bounds.isEmpty()) {
+        return
+      }
+      indexMesh(mesh, bounds)
     },
     removeMesh(mesh) {
-      meshes.delete(mesh)
+      const entry = meshEntries.get(mesh)
+      if (!entry) {
+        return
+      }
+      removeEntryFromIndex(entry)
+      meshEntries.delete(mesh)
+    },
+    refreshMeshBounds(mesh) {
+      if (meshEntries.has(mesh)) {
+        indexMesh(mesh)
+      }
     },
     clear() {
-      meshes.clear()
+      meshEntries.clear()
+      spatialCells.clear()
+      groundSampleCache.clear()
+    },
+    meshCount() {
+      return meshEntries.size
+    },
+    getStats() {
+      return {
+        totalMeshes: meshEntries.size,
+        candidateMeshes: lastCandidateCount,
+        bvhCount: builtBvhGeometries.size,
+        lastResolveMs,
+        lastProbeGroundMs,
+        groundSamples: lastGroundSamples,
+        groundCacheHits: lastGroundCacheHits,
+      }
+    },
+    setGroundHeightSampler(sampler) {
+      groundHeightSampler = sampler
+      groundSampleCache.clear()
+      groundCacheEpochMs = Number.NEGATIVE_INFINITY
     },
     ensureBVH(mesh) {
-      if (isRaycastMesh(mesh)) getGeometryBVH(mesh.geometry)
+      if (isRaycastMesh(mesh)) {
+        ensureEntryBvh(mesh)
+      }
     },
     resolveCapsule(object, capsule) {
+      const startedAtMs = nowMs()
       const hits: CapsuleCollisionHit[] = []
-      for (const mesh of meshes) {
+      object.updateWorldMatrix(true, false)
+      const start = capsule.segment.start.clone().applyMatrix4(object.matrixWorld)
+      const end = capsule.segment.end.clone().applyMatrix4(object.matrixWorld)
+      const capsuleBounds = new THREE.Box3()
+        .expandByPoint(start)
+        .expandByPoint(end)
+        .expandByScalar(capsule.radius)
+      const candidates = collectCandidates(capsuleBounds)
+      for (const mesh of candidates) {
+        const entry = meshEntries.get(mesh)
+        if (!entry || !entry.bounds.intersectsBox(capsuleBounds)) {
+          continue
+        }
+        ensureEntryBvh(mesh)
         const hit = resolveCapsuleAgainstMesh(object, capsule, mesh, temps)
         if (hit) hits.push(hit)
       }
+      lastResolveMs = nowMs() - startedAtMs
       return hits
     },
     probeGround(origin, maxDistance) {
+      const startedAtMs = nowMs()
+      lastGroundSamples = 0
+      lastGroundCacheHits = 0
+      let sampledGround: GroundProbe | null = null
+      const sampledHeight = sampleHeightsAround(origin)
+      if (sampledHeight) {
+        sampledGround = {
+          point: new THREE.Vector3(origin.x, sampledHeight.height, origin.z),
+          normal: sampledHeight.normal,
+          distance: Math.max(0, origin.y - sampledHeight.height),
+          object: new THREE.Object3D(),
+        }
+      }
       raycaster.set(origin, rayDirection)
       raycaster.far = Math.max(0, maxDistance)
-      const intersections = raycaster.intersectObjects(Array.from(meshes), false)
+      const groundQueryBounds = new THREE.Box3(
+        new THREE.Vector3(origin.x, origin.y - Math.max(0, maxDistance), origin.z),
+        new THREE.Vector3(origin.x, origin.y, origin.z),
+      )
+      const intersections = raycaster.intersectObjects(
+        collectCandidates(groundQueryBounds),
+        false,
+      )
       const hit = intersections.find((entry) => entry.distance <= maxDistance)
-      if (!hit) return null
+      if (!hit) {
+        lastProbeGroundMs = nowMs() - startedAtMs
+        return sampledGround
+      }
 
       const normal = hit.face?.normal
         ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
         : new THREE.Vector3(0, 1, 0)
-      return {
+      const meshGround: GroundProbe = {
         point: hit.point.clone(),
         normal,
         distance: hit.distance,
         object: hit.object,
       }
+      lastProbeGroundMs = nowMs() - startedAtMs
+      if (!sampledGround || meshGround.point.y > sampledGround.point.y) {
+        return meshGround
+      }
+      return sampledGround
     },
   }
 }

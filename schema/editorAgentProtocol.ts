@@ -80,6 +80,7 @@ export interface HarmonyAgentCapabilities {
   componentProfiles: HarmonyAgentComponentProfile[]
   screenshots: boolean
   previewRefresh: boolean
+  previewState: boolean
   maxOperations: number
   maxRequestBytes: number
   maxAssetImportBytes: number
@@ -589,6 +590,108 @@ export interface HarmonyPreviewRefreshResult {
   timestamp: string
 }
 
+export interface HarmonyPreviewKinematicCharacterState {
+  position: Vector3Like
+  quaternion: {
+    x: number
+    y: number
+    z: number
+    w: number
+  }
+  velocity: Vector3Like
+  grounded: boolean
+  groundNormal: Vector3Like | null
+  lastCollisionCount: number
+  lastGroundProbeDistance: number | null
+  lastGroundProbePointY: number | null
+  lastVerticalCorrection: number
+  yawRad: number
+  lastYawErrorRad: number
+  lastYawAlpha: number
+  steeringProfile: 'summer-afternoon' | 'configured-turn-rate' | null
+}
+
+export interface HarmonyPreviewControlledCharacterState {
+  nodeId: string
+  name: string | null
+  bindingNodeId: string | null
+  authority: 'kinematic-player' | 'physics' | 'unavailable'
+  controlLocked: boolean
+  objectPosition: Vector3Like | null
+  objectQuaternion: {
+    x: number
+    y: number
+    z: number
+    w: number
+  } | null
+  kinematic: HarmonyPreviewKinematicCharacterState | null
+}
+
+export interface HarmonyPreviewRuntimeState {
+  available: boolean
+  timestamp: string
+  sceneId: string | null
+  snapshotRevision: number
+  sceneUpdatedAt: string | null
+  renderReady: boolean
+  playing: boolean
+  physicsEnabled: boolean
+  physicsBridgeLoaded: boolean
+  controlledCharacter: HarmonyPreviewControlledCharacterState | null
+  input: {
+    moveX: number
+    moveZ: number
+    turn: number
+    jump: boolean
+    gait: string
+    crouch: boolean
+    interact: boolean
+    desiredYawRad: number | null
+    keyboard: {
+      forward: boolean
+      backward: boolean
+      left: boolean
+      right: boolean
+      run: boolean
+    }
+    characterPadActive: boolean
+    gameplayInputBlocked: boolean
+    watchActive: boolean
+    vehicleDriveActive: boolean
+  }
+  animation: {
+    controllerRegistered: boolean
+    animationNodeId: string | null
+    activeClipName: string | null
+    availableClipNames: string[]
+    movementMagnitude: number
+    desiredYawRad: number | null
+  } | null
+  camera: {
+    position: Vector3Like
+    quaternion: {
+      x: number
+      y: number
+      z: number
+      w: number
+    }
+    target: Vector3Like
+    forward: Vector3Like
+    fov: number
+    near: number
+    far: number
+  } | null
+  collision: {
+    kinematicMeshCount: number
+    candidateMeshCount: number
+    bvhCount: number
+    lastResolveMs: number
+    lastProbeGroundMs: number
+    groundSamples: number
+    groundCacheHits: number
+  }
+}
+
 export interface HarmonyScreenshotResult {
   mimeType: 'image/png' | 'image/jpeg'
   base64: string
@@ -685,6 +788,7 @@ export const HARMONY_AGENT_METHODS = {
   history: 'history.apply',
   save: 'scene.save',
   previewRefresh: 'preview.refresh',
+  previewState: 'preview.get_state',
   screenshot: 'viewport.screenshot',
   cameraGet: 'camera.get',
   cameraSet: 'camera.set',
@@ -707,6 +811,7 @@ export const HARMONY_AGENT_TOOLS = {
   history: 'harmony_history',
   save: 'harmony_save_scene',
   previewRefresh: 'harmony_preview_refresh',
+  previewState: 'harmony_preview_state',
   screenshot: 'harmony_viewport_screenshot',
   camera: 'harmony_camera_control',
   tool: 'harmony_tool_control',

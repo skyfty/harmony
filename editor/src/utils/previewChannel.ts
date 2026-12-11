@@ -1,4 +1,7 @@
 import type { SceneJsonExportDocument } from '@schema/core'
+import type {
+  HarmonyPreviewRuntimeState,
+} from '@schema/editorAgentProtocol'
 import type { SceneAssetDiagnosticsSummary } from '@/utils/sceneAssetDiagnostics'
 import { deflate, inflate } from 'pako'
 
@@ -16,6 +19,30 @@ type PreviewMessageEvent = {
   payload: ScenePreviewSnapshot
 }
 
+type PreviewRuntimeStateRequestEvent = {
+  type: 'runtime-state-request'
+  requestId: string
+}
+
+type PreviewRuntimeStateResponseEvent = {
+  type: 'runtime-state-response'
+  requestId: string
+  state: HarmonyPreviewRuntimeState | null
+  error?: string
+}
+
+type PreviewChannelMessage =
+  | PreviewMessageEvent
+  | PreviewRuntimeStateRequestEvent
+  | PreviewRuntimeStateResponseEvent
+
+type RuntimeStateProvider = () => HarmonyPreviewRuntimeState | Promise<HarmonyPreviewRuntimeState>
+
+type PendingRuntimeStateRequest = {
+  resolve: (state: HarmonyPreviewRuntimeState | null) => void
+  timeout: ReturnType<typeof setTimeout>
+}
+
 const CHANNEL_NAME = 'harmony-scene-preview'
 const SNAPSHOT_RECORD_KEY = 'harmony:scene-preview:last'
 const SNAPSHOT_STORAGE_VERSION = 1
@@ -26,7 +53,9 @@ const SNAPSHOT_DB_VERSION = 1
 const SNAPSHOT_STORE_NAME = 'snapshots'
 
 const listeners = new Set<PreviewListener>()
+const pendingRuntimeStateRequests = new Map<string, PendingRuntimeStateRequest>()
 let channel: BroadcastChannel | null = null
+let runtimeStateProvider: RuntimeStateProvider | null = null
 let storageDisabled = false
 let lastPersistTimestamp = 0
 let snapshotDbPromise: Promise<IDBDatabase | null> | null = null
@@ -52,12 +81,48 @@ function ensureChannel(): BroadcastChannel | null {
   return channel
 }
 
-function handleChannelMessage(event: MessageEvent<PreviewMessageEvent | undefined>) {
+function handleChannelMessage(event: MessageEvent<PreviewChannelMessage | undefined>) {
   const data = event.data
-  if (!data || data.type !== 'scene-update' || !data.payload) {
+  if (!data) {
     return
   }
-  notifyListeners(data.payload)
+  if (data.type === 'scene-update' && data.payload) {
+    notifyListeners(data.payload)
+    return
+  }
+  if (data.type === 'runtime-state-request') {
+    const provider = runtimeStateProvider
+    if (!provider) {
+      return
+    }
+    void Promise.resolve()
+      .then(provider)
+      .then((state) => {
+        ensureChannel()?.postMessage({
+          type: 'runtime-state-response',
+          requestId: data.requestId,
+          state,
+        } satisfies PreviewRuntimeStateResponseEvent)
+      })
+      .catch((error) => {
+        ensureChannel()?.postMessage({
+          type: 'runtime-state-response',
+          requestId: data.requestId,
+          state: null,
+          error: error instanceof Error ? error.message : String(error),
+        } satisfies PreviewRuntimeStateResponseEvent)
+      })
+    return
+  }
+  if (data.type === 'runtime-state-response') {
+    const request = pendingRuntimeStateRequests.get(data.requestId)
+    if (!request) {
+      return
+    }
+    pendingRuntimeStateRequests.delete(data.requestId)
+    clearTimeout(request.timeout)
+    request.resolve(data.state)
+  }
 }
 
 function notifyListeners(snapshot: ScenePreviewSnapshot) {
@@ -180,6 +245,41 @@ export function subscribeToScenePreview(listener: PreviewListener): () => void {
       channel = null
     }
   }
+}
+
+export function registerScenePreviewRuntimeStateProvider(
+  provider: RuntimeStateProvider,
+): () => void {
+  runtimeStateProvider = provider
+  ensureChannel()
+  return () => {
+    if (runtimeStateProvider === provider) {
+      runtimeStateProvider = null
+    }
+  }
+}
+
+export async function requestScenePreviewRuntimeState(
+  timeoutMs = 2000,
+): Promise<HarmonyPreviewRuntimeState | null> {
+  const channelInstance = ensureChannel()
+  if (!channelInstance) {
+    return null
+  }
+  const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  return new Promise((resolve) => {
+    const timeout = setTimeout(() => {
+      pendingRuntimeStateRequests.delete(requestId)
+      resolve(null)
+    }, Math.max(100, timeoutMs))
+    pendingRuntimeStateRequests.set(requestId, { resolve, timeout })
+    channelInstance.postMessage({
+      type: 'runtime-state-request',
+      requestId,
+    } satisfies PreviewRuntimeStateRequestEvent)
+  })
 }
 
 export async function readStoredScenePreviewSnapshot(): Promise<ScenePreviewSnapshot | null> {

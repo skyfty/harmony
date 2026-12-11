@@ -22,6 +22,39 @@ export type CharacterControlRuntimeState = {
 	previousLocomotionSlot?: CharacterLocomotionSlot | null
 }
 
+export type CharacterCameraRelativeAxes = {
+	forwardX: number
+	forwardZ: number
+	rightX: number
+	rightZ: number
+}
+
+export type ResolvedCharacterCameraInput = {
+	moveX: number
+	moveZ: number
+	worldX: number
+	worldZ: number
+	magnitude: number
+}
+
+export function resolveCharacterCameraRelativeInput(
+	inputX: number,
+	inputY: number,
+	frame: CharacterCameraRelativeAxes,
+): ResolvedCharacterCameraInput {
+	const worldX = frame.forwardX * inputY + frame.rightX * inputX
+	const worldZ = frame.forwardZ * inputY + frame.rightZ * inputX
+	const rawMagnitude = Math.hypot(worldX, worldZ)
+	const scale = rawMagnitude > 1 ? 1 / rawMagnitude : 1
+	return {
+		moveX: inputX * scale,
+		moveZ: inputY * scale,
+		worldX,
+		worldZ,
+		magnitude: Math.min(1, rawMagnitude),
+	}
+}
+
 function resolveAnimationBindingClipName(
 	props: CharacterControllerComponentProps,
 	slot: CharacterControllerComponentProps['animationBindings'][number]['slot'],

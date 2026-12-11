@@ -52,7 +52,10 @@ import {
 import { exportScenePackagePublishZip } from '@/utils/scenePackagePublish'
 import { estimateEditorProjectRuntimeBudget } from '@/utils/runtimeResourceBudget'
 import type { ScenePackageSourceScene } from '@/utils/scenePackageSource'
-import { broadcastScenePreviewUpdate } from '@/utils/previewChannel'
+import {
+  broadcastScenePreviewUpdate,
+  requestScenePreviewRuntimeState,
+} from '@/utils/previewChannel'
 import { generateUuid } from '@/utils/uuid'
 import { findGroundNode } from '@/stores/groundUtils'
 import { attachGroundScatterRuntimeToNode } from '@/stores/groundScatterStore'
@@ -1111,6 +1114,7 @@ async function captureViewportScreenshot(): Promise<Blob | null> {
 useEditorAgentBridgeLifecycle({
   captureScreenshot: captureViewportScreenshot,
   refreshPreview: broadcastCurrentScenePreview,
+  getPreviewState: requestScenePreviewRuntimeState,
 })
 
 

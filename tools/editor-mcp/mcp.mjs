@@ -558,6 +558,17 @@ async function main() {
   )
 
   server.registerTool(
+    HARMONY_AGENT_TOOLS.previewState,
+    {
+      title: 'Inspect Harmony Preview runtime',
+      description: 'Read the live Preview scene, controlled character, kinematic collision state, and Three.js camera pose through the Editor bridge.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    async () => executeTool(() => call('preview.get_state', {})),
+  )
+
+  server.registerTool(
     HARMONY_AGENT_TOOLS.screenshot,
     {
       title: 'Capture Harmony viewport',

@@ -12,6 +12,7 @@ import type {
   HarmonyHistoryRequest,
   HarmonyHistoryResult,
   HarmonyPreviewRefreshResult,
+  HarmonyPreviewRuntimeState,
   HarmonySaveResult,
   HarmonySceneQuery,
   HarmonyScreenshotResult,
@@ -85,6 +86,7 @@ let reconnectAttempt = 0
 let started = false
 let screenshotProvider: (() => Promise<Blob | null>) | null = null
 let previewRefreshProvider: (() => Promise<void>) | null = null
+let previewStateProvider: (() => Promise<HarmonyPreviewRuntimeState | null>) | null = null
 let sessionId: string | null = null
 
 function getBridgeUrl(): string {
@@ -125,6 +127,7 @@ function buildCapabilities(): HarmonyAgentCapabilities {
     maxRequestBytes: HARMONY_AGENT_MAX_ITEM_BYTES,
     maxAssetImportBytes: HARMONY_AGENT_MAX_ASSET_IMPORT_REQUEST_BYTES,
     previewRefresh: Boolean(previewRefreshProvider),
+    previewState: Boolean(previewStateProvider),
   }
 }
 
@@ -394,6 +397,16 @@ async function executeRequest(
       }
       return result
     }
+    case 'preview.get_state': {
+      if (!previewStateProvider) {
+        throw new AgentBridgeError('OPERATION_NOT_SUPPORTED', 'Preview state provider is unavailable')
+      }
+      const previewState = await previewStateProvider()
+      if (!previewState) {
+        throw new AgentBridgeError('SCENE_NOT_READY', 'No ready Harmony Preview tab responded')
+      }
+      return previewState
+    }
     case 'viewport.screenshot': {
       if (!screenshotProvider) {
         throw new AgentBridgeError('OPERATION_NOT_SUPPORTED', 'Viewport screenshot provider is unavailable')
@@ -535,24 +548,29 @@ export function useAgentBridgeState(): AgentBridgeState {
 export function useEditorAgentBridge(options: {
   captureScreenshot?: () => Promise<Blob | null>
   refreshPreview?: () => Promise<void>
+  getPreviewState?: () => Promise<HarmonyPreviewRuntimeState | null>
 }): AgentBridgeState {
   screenshotProvider = options.captureScreenshot ?? null
   previewRefreshProvider = options.refreshPreview ?? null
+  previewStateProvider = options.getPreviewState ?? null
   return state
 }
 
 export function startEditorAgentBridge(options: {
   captureScreenshot?: () => Promise<Blob | null>
   refreshPreview?: () => Promise<void>
+  getPreviewState?: () => Promise<HarmonyPreviewRuntimeState | null>
 }): void {
   if (started) {
     screenshotProvider = options.captureScreenshot ?? screenshotProvider
     previewRefreshProvider = options.refreshPreview ?? previewRefreshProvider
+    previewStateProvider = options.getPreviewState ?? previewStateProvider
     return
   }
   started = true
   screenshotProvider = options.captureScreenshot ?? null
   previewRefreshProvider = options.refreshPreview ?? null
+  previewStateProvider = options.getPreviewState ?? previewStateProvider
   state.enabled = bridgeEnabled()
   state.sessionId = state.enabled ? getSessionId() : null
   if (!state.enabled) {
@@ -593,6 +611,7 @@ export function stopEditorAgentBridge(): void {
 export function useEditorAgentBridgeLifecycle(options: {
   captureScreenshot?: () => Promise<Blob | null>
   refreshPreview?: () => Promise<void>
+  getPreviewState?: () => Promise<HarmonyPreviewRuntimeState | null>
 }): AgentBridgeState {
   onMounted(() => startEditorAgentBridge(options))
   onBeforeUnmount(() => stopEditorAgentBridge())

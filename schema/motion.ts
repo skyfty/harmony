@@ -95,6 +95,7 @@ export {
   SummerAfternoonCameraBlockerSource,
   SummerAfternoonCameraObstacleConstraint,
   resolveFrameRateAdjustedLerpAlpha,
+  resolveSummerAfternoonCameraChaseHeadingRate,
 } from './summerAfternoonFollowCamera'
 export type {
   SummerAfternoonCameraBlockerRaycastHit,
