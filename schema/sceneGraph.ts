@@ -1864,6 +1864,9 @@ class SceneGraphBuilder {
       material,
       name: node.name ?? compiledStaticMesh.name ?? 'Compiled Static Mesh',
     });
+    if ((node.userData as Record<string, unknown> | undefined)?.__surfaceImage) {
+      mesh.userData.collisionExcluded = true
+    }
     this.applyTransform(mesh, node);
     this.applyVisibility(mesh, node);
 

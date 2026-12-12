@@ -158,6 +158,21 @@ function isRaycastMesh(mesh: THREE.Mesh): boolean {
   return Boolean(mesh.geometry && mesh.geometry.attributes.position)
 }
 
+function isEffectivelyVisible(object: THREE.Object3D): boolean {
+  let current: THREE.Object3D | null = object
+  while (current) {
+    if (!current.visible) {
+      return false
+    }
+    current = current.parent
+  }
+  return true
+}
+
+function isCollisionExcluded(mesh: THREE.Mesh): boolean {
+  return mesh.userData?.collisionExcluded === true
+}
+
 export function describeCollisionMesh(mesh: THREE.Mesh): string {
   let parent = mesh.parent
   while (parent && !parent.name) {
@@ -257,7 +272,6 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
   let lastGroundSamples = 0
   let lastGroundCacheHits = 0
   let lastSkinnedMeshBoundsRefreshMs = Number.NEGATIVE_INFINITY
-  let hasScheduledGroundSupportGridDebug = false
 
   const removeEntryFromIndex = (entry: SpatialMeshEntry): void => {
     for (const key of entry.cellKeys) {
@@ -397,7 +411,11 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
 
   return {
     addMesh(mesh) {
-      if (!isRaycastMesh(mesh)) {
+      if (
+        !isRaycastMesh(mesh)
+        || isCollisionExcluded(mesh)
+        || !isEffectivelyVisible(mesh)
+      ) {
         return
       }
       const bounds = computeMeshWorldBounds(mesh)
@@ -461,7 +479,12 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
       const candidates = collectCandidates(capsuleBounds)
       for (const mesh of candidates) {
         const entry = meshEntries.get(mesh)
-        if (!entry || !entry.bounds.intersectsBox(capsuleBounds)) {
+        if (
+          !entry
+          || isCollisionExcluded(mesh)
+          || !isEffectivelyVisible(mesh)
+          || !entry.bounds.intersectsBox(capsuleBounds)
+        ) {
           continue
         }
         ensureEntryBvh(mesh)
@@ -477,69 +500,6 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
       lastGroundCacheHits = 0
       const debugEnabled = isNonPhysicsCollisionDebugEnabled()
         && isInNonPhysicsCollisionDebugRegion(origin)
-      if (debugEnabled && !hasScheduledGroundSupportGridDebug) {
-        hasScheduledGroundSupportGridDebug = true
-        setTimeout(() => {
-          const results: Array<{
-            x: number
-            z: number
-            mesh: string
-            y: number
-            normalY: number
-          }> = []
-          const gridX = [412, 413, 414, 415, 416]
-          const gridZ = [-17, -18, -19, -20, -21, -22, -23]
-          for (const x of gridX) {
-            for (const z of gridZ) {
-              const hit = this.probeGround(
-                new THREE.Vector3(x, 18, z),
-                15,
-                { minNormalY: Math.cos(THREE.MathUtils.degToRad(50)) },
-              )
-              if (!hit || hit.point.y <= 7.4) {
-                continue
-              }
-              results.push({
-                x,
-                z,
-                mesh: describeCollisionMesh(hit.object as THREE.Mesh),
-                y: Number(hit.point.y.toFixed(3)),
-                normalY: Number(hit.normal.y.toFixed(3)),
-              })
-            }
-          }
-          logNonPhysicsCollisionDebug('supportGrid', {
-            x: gridX,
-            z: gridZ,
-            resultCount: results.length,
-            results,
-          }, 0)
-          const lowerResults: typeof results = []
-          for (let x = 410; x <= 419; x += 1) {
-            for (let z = -16; z >= -27; z -= 1) {
-              const hit = this.probeGround(
-                new THREE.Vector3(x, 12, z),
-                5,
-                { minNormalY: Math.cos(THREE.MathUtils.degToRad(50)) },
-              )
-              if (!hit || hit.point.y <= 7.4 || hit.point.y >= 12.9) {
-                continue
-              }
-              lowerResults.push({
-                x,
-                z,
-                mesh: describeCollisionMesh(hit.object as THREE.Mesh),
-                y: Number(hit.point.y.toFixed(3)),
-                normalY: Number(hit.normal.y.toFixed(3)),
-              })
-            }
-          }
-          logNonPhysicsCollisionDebug('supportGridLower', {
-            resultCount: lowerResults.length,
-            results: lowerResults,
-          }, 0)
-        }, 0)
-      }
       const minimumGroundNormalY = options?.minNormalY ?? MIN_WALKABLE_GROUND_NORMAL_Y
       if (startedAtMs - lastSkinnedMeshBoundsRefreshMs >= SKINNED_MESH_BOUNDS_REFRESH_MS) {
         lastSkinnedMeshBoundsRefreshMs = startedAtMs
@@ -573,6 +533,8 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
         const entry = meshEntries.get(mesh)
         return Boolean(
           entry
+          && !isCollisionExcluded(mesh)
+          && isEffectivelyVisible(mesh)
           && entry.bounds.max.y >= groundQueryBounds.min.y - 1e-6
           && entry.bounds.min.y <= groundQueryBounds.max.y + 1e-6,
         )

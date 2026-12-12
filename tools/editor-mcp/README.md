@@ -99,7 +99,7 @@ Component schemas report whether a component uses generic or domain editing. Gen
 
 `harmony_preview_refresh` broadcasts the current in-memory scene to open Preview and SceneViewer tabs without changing the scene revision. Use it before runtime-only interaction checks when the browser cannot enter Preview through the Editor button.
 
-`harmony_preview_state` requests a read-only runtime snapshot from an open Preview tab over the same BroadcastChannel. It reports scene readiness, playback and physics state, the controlled character's owner and kinematic position/velocity, recent ground/collision diagnostics, the actual Three.js camera pose, and the number of kinematic collision meshes.
+`harmony_preview_state` requests a read-only runtime snapshot from an open Preview tab over the same BroadcastChannel. It reports scene readiness, playback and physics state, the controlled character's owner and kinematic position/velocity, recent ground/collision diagnostics, the actual Three.js camera pose, and the number of kinematic collision meshes. Its bounded `collision.characterTrace` includes moving-input frames and sparse idle samples with support and collision node IDs, mesh names, normals, penetration depths, position deltas, and vertical corrections for diagnosing blocked character movement.
 
 `harmony_camera_control` can read the live Three.js camera or set position, target, FOV, distance, orbit angles, projection, navigation mode, and named presets. `harmony_tool_control` reads and activates the same transform and viewport build tools exposed by the Editor UI.
 

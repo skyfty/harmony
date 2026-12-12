@@ -627,6 +627,43 @@ export interface HarmonyPreviewControlledCharacterState {
   kinematic: HarmonyPreviewKinematicCharacterState | null
 }
 
+export interface HarmonyPreviewCollisionSupport {
+  nodeId: string | null
+  meshName: string | null
+  pointY: number | null
+  normalY: number | null
+  distance: number | null
+}
+
+export interface HarmonyPreviewCollisionContact {
+  nodeId: string | null
+  meshName: string
+  normal: Vector3Like
+  depth: number
+}
+
+export interface HarmonyPreviewCollisionTraceEntry {
+  nodeId: string
+  timestampMs: number
+  input: {
+    moveX: number
+    moveZ: number
+    jump: boolean
+    gait: string
+  }
+  cameraForward: Vector3Like
+  moveDirection: Vector3Like
+  beforePosition: Vector3Like
+  afterPosition: Vector3Like
+  positionDelta: Vector3Like
+  velocity: Vector3Like
+  grounded: boolean
+  support: HarmonyPreviewCollisionSupport | null
+  collisionCount: number
+  collisions: HarmonyPreviewCollisionContact[]
+  verticalCorrection: number
+}
+
 export interface HarmonyPreviewRuntimeState {
   available: boolean
   timestamp: string
@@ -689,6 +726,8 @@ export interface HarmonyPreviewRuntimeState {
     lastProbeGroundMs: number
     groundSamples: number
     groundCacheHits: number
+    traceRevision: number
+    characterTrace: HarmonyPreviewCollisionTraceEntry[]
   }
 }
 

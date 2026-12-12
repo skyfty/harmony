@@ -33,7 +33,7 @@ export function isInNonPhysicsCollisionDebugRegion(position: {
 
 export function logNonPhysicsCollisionDebug(
   event: string,
-  payload: Record<string, unknown>,
+  payload: unknown,
   minimumIntervalMs = 100,
 ): void {
   if (!isNonPhysicsCollisionDebugEnabled()) {

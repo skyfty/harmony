@@ -21,6 +21,7 @@ import {
   collectKinematicCharacterOwnedNodeIds,
   resolveCharacterMotionAuthority,
 } from '@schema/kinematicCharacterAuthority'
+import { createWallGroup } from '@schema/wallMesh'
 
 function createProps() {
   return clampCharacterControllerComponentProps({
@@ -218,6 +219,43 @@ function createCharacterFixture() {
 }
 
 describe('non-physics player controller', () => {
+  it('ignores invisible collision meshes and children beneath hidden groups', () => {
+    const world = createCapsuleCollisionWorld()
+    const hiddenMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 1, 4),
+      new THREE.MeshBasicMaterial(),
+    )
+    hiddenMesh.visible = false
+    hiddenMesh.updateMatrixWorld(true)
+    world.addMesh(hiddenMesh)
+
+    const hiddenParent = new THREE.Group()
+    hiddenParent.visible = false
+    const nestedMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 1, 4),
+      new THREE.MeshBasicMaterial(),
+    )
+    hiddenParent.add(nestedMesh)
+    hiddenParent.updateMatrixWorld(true)
+    world.addMesh(nestedMesh)
+
+    expect(world.meshCount()).toBe(0)
+    expect(world.probeGround(new THREE.Vector3(0, 2, 0), 3)).toBeNull()
+  })
+
+  it('excludes visual-only meshes from character collision', () => {
+    const world = createCapsuleCollisionWorld()
+    const visualMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(4, 4),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    visualMesh.userData.collisionExcluded = true
+    visualMesh.updateMatrixWorld(true)
+    world.addMesh(visualMesh)
+
+    expect(world.meshCount()).toBe(0)
+  })
+
   it.each([
     ['W', 0, 1, 0, 1, 0, -1],
     ['S', 0, -1, 0, -1, 0, 1],
@@ -734,6 +772,68 @@ describe('non-physics player controller', () => {
     expect(fixture.state.grounded).toBe(true)
   })
 
+  it('steps onto a descending stair ramp that starts just below the upper landing', () => {
+    const fixture = createCharacterFixture()
+    const world = createCapsuleCollisionWorld()
+    const landing = new THREE.Mesh(
+      new THREE.BoxGeometry(8, 0.02, 5),
+      new THREE.MeshBasicMaterial(),
+    )
+    landing.position.set(414.5, 12.944, -15.3)
+    landing.updateMatrixWorld(true)
+    world.addMesh(landing)
+
+    const ramp = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    ramp.name = 'Stair collision ramp'
+    ramp.userData.nodeId = 'stair-collision-ramp'
+    ramp.position.set(412.9513023932296, 11.550529363672283, -19.89625057479143)
+    ramp.rotation.set(-0.6351586574509588, 0.2722326199083754, 0.18625562156559428)
+    ramp.scale.set(3.0696209246803114, 0.14142075666402745, 4.677554541999407)
+    ramp.updateMatrixWorld(true)
+    world.addMesh(ramp)
+
+    fixture.collisionWorld = world
+    fixture.object.position.set(414.7111493083953, 13.804307710564023, -14.98330092839149)
+    fixture.object.updateMatrixWorld(true)
+    const direction = new THREE.Vector3(-0.548, 0, -0.836).normalize()
+    fixture.camera.position.set(
+      fixture.object.position.x - direction.x * 6,
+      fixture.object.position.y + 4,
+      fixture.object.position.z - direction.z * 6,
+    )
+    fixture.camera.lookAt(
+      fixture.object.position.x + direction.x * 6,
+      fixture.object.position.y,
+      fixture.object.position.z + direction.z * 6,
+    )
+    fixture.camera.updateMatrixWorld(true)
+
+    for (let frame = 0; frame < 100; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        {
+          moveX: 0,
+          moveZ: 1,
+          turn: 0,
+          jump: false,
+          gait: 'walk',
+          crouch: false,
+          interact: false,
+          camera: fixture.camera,
+        },
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(fixture.object.position.z).toBeLessThan(-18)
+    expect(fixture.object.position.y).toBeLessThan(12.8)
+    expect(fixture.state.grounded).toBe(true)
+  })
+
   it('descends the glass stair surface without getting stuck at its top edge', () => {
     const fixture = createCharacterFixture()
     const motion = moveAlongGlassStair(
@@ -934,10 +1034,13 @@ describe('non-physics player controller', () => {
 
   it('applies capsule contact correction and removes inward velocity', () => {
     const fixture = createCharacterFixture()
+    const blockingMesh = new THREE.Mesh()
+    blockingMesh.name = 'Blocking rail'
+    blockingMesh.userData.nodeId = 'blocking-rail-node'
     fixture.collisionWorld.resolveCapsule = () => [{
       normal: new THREE.Vector3(0, 0, 1),
       depth: 0.05,
-      mesh: new THREE.Mesh(),
+      mesh: blockingMesh,
     }]
     fixture.camera.position.set(0, 5, 5)
     fixture.camera.lookAt(0, 0, 0)
@@ -961,6 +1064,12 @@ describe('non-physics player controller', () => {
 
     expect(fixture.object.position.z).toBeGreaterThan(-0.1)
     expect(Math.max(0, -fixture.state.velocity.z)).toBeLessThan(0.5)
+    expect(fixture.state.lastCollisionHits[0]).toMatchObject({
+      nodeId: 'blocking-rail-node',
+      meshName: 'Blocking rail',
+      depth: 0.05,
+    })
+    expect(fixture.state.lastCollisionHits[0]?.normal.toArray()).toEqual([0, 0, 1])
   })
 
   it('does not tunnel through a thin static wall during repeated updates', () => {
@@ -1033,5 +1142,117 @@ describe('non-physics player controller', () => {
     expect(resolvedHitCount).toBeGreaterThan(0)
     expect(fixture.object.position.z).toBeGreaterThan(-0.65)
     expect(Math.hypot(fixture.state.velocity.x, fixture.state.velocity.z)).toBeLessThan(0.5)
+  })
+
+  it.each([
+    { wallWidth: 0.2, label: 'from the positive side', startX: 414.4, cameraX: 420.4, lookAtX: 408.4, expectedSign: 'negative' },
+    { wallWidth: 0.2, label: 'from the negative side', startX: 411.9, cameraX: 405.9, lookAtX: 417.9, expectedSign: 'positive' },
+    { wallWidth: 1, label: 'from the positive side', startX: 414.4, cameraX: 420.4, lookAtX: 408.4, expectedSign: 'negative' },
+    { wallWidth: 1, label: 'from the negative side', startX: 411.8, cameraX: 405.8, lookAtX: 417.8, expectedSign: 'positive' },
+  ])('does not tunnel through a $wallWidth m multi-segment wall $label', ({
+    wallWidth,
+    startX,
+    cameraX,
+    lookAtX,
+    expectedSign,
+  }) => {
+    const fixture = createCharacterFixture()
+    const world = createCapsuleCollisionWorld()
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(20, 0.1, 20),
+      new THREE.MeshBasicMaterial(),
+    )
+    floor.position.set(412, 7.24, -32)
+    floor.updateMatrixWorld(true)
+    world.addMesh(floor)
+
+    const wallPoints = [
+      { x: -3.6869018888332334, y: -2.743032710073919, z: -10.714424391483497 },
+      { x: -2.377237770370016, y: -2.744193925061599, z: -6.974793610785724 },
+      { x: -1.188618885185008, y: -2.7453551400492797, z: -3.487396805392862 },
+      { x: 0, y: -2.7465163550369596, z: 0 },
+      { x: 1.1886188851850648, y: -2.7476775700246394, z: 3.487396805392862 },
+      { x: 2.3772377703701295, y: -2.74883878501232, z: 6.974793610785724 },
+      { x: 5.147075807747967, y: -2.75, z: 14.647773361191714 },
+    ]
+    const wallGroupPosition = new THREE.Vector3(
+      412.5593453254239,
+      10.04,
+      -34.399706675301466,
+    )
+    const wallGroup = createWallGroup({
+      type: 'Wall',
+      chains: [{
+        closed: false,
+        points: wallPoints,
+      }],
+      openings: [],
+      dimensions: { height: 5.5, width: wallWidth, thickness: 0.2 },
+    })
+    wallGroup.position.copy(wallGroupPosition)
+    wallGroup.updateMatrixWorld(true)
+    const wallMesh = wallGroup.children.find((child): child is THREE.Mesh => (
+      child instanceof THREE.Mesh && child.name === 'WallMesh'
+    ))
+    expect(wallMesh).toBeDefined()
+    world.addMesh(wallMesh!)
+
+    fixture.collisionWorld = world
+    fixture.state.props = clampCharacterControllerComponentProps({
+      ...fixture.state.props,
+      walkSpeed: 5.4,
+      runSpeed: 8.2,
+    })
+    fixture.object.position.set(startX, 8.14, -32.5655)
+    fixture.object.updateMatrixWorld(true)
+    fixture.camera.position.set(cameraX, 10.14, -32.6)
+    fixture.camera.lookAt(lookAtX, 8.14, -32.5655)
+    fixture.camera.updateMatrixWorld(true)
+
+    for (let frame = 0; frame < 180; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        {
+          moveX: 0,
+          moveZ: 1,
+          turn: 0,
+          jump: false,
+          gait: 'walk',
+          crouch: false,
+          interact: false,
+          camera: fixture.camera,
+        },
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    const worldWallPoints = wallPoints.map((point) => (
+      new THREE.Vector3(point.x, point.y, point.z).add(wallGroupPosition)
+    ))
+    const characterPoint = new THREE.Vector3(
+      fixture.object.position.x,
+      0,
+      fixture.object.position.z,
+    )
+    let signedDistance = Number.POSITIVE_INFINITY
+    for (let index = 0; index < worldWallPoints.length - 1; index += 1) {
+      const start = worldWallPoints[index]!
+      const end = worldWallPoints[index + 1]!
+      const segmentX = end.x - start.x
+      const segmentZ = end.z - start.z
+      const length = Math.hypot(segmentX, segmentZ)
+      const cross = segmentX * (characterPoint.z - start.z)
+        - segmentZ * (characterPoint.x - start.x)
+      if (Math.abs(cross / length) < Math.abs(signedDistance)) {
+        signedDistance = cross / length
+      }
+    }
+
+    if (expectedSign === 'negative') {
+      expect(signedDistance).toBeLessThan(0)
+    } else {
+      expect(signedDistance).toBeGreaterThan(0)
+    }
   })
 })

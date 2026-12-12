@@ -5259,7 +5259,8 @@ function ensureCompiledStaticMeshRuntime(node: SceneNode): boolean {
   if (!metadata || node.dynamicMesh || getRuntimeObject(node.id)) {
     return false
   }
-  if (extractSurfaceImageMetadataFromUserData(node.userData)) {
+  const isSurfaceImage = Boolean(extractSurfaceImageMetadataFromUserData(node.userData))
+  if (isSurfaceImage) {
     const primaryMaterial = node.materials?.[0]
     if (primaryMaterial && primaryMaterial.type !== 'MeshBasicMaterial') {
       primaryMaterial.type = 'MeshBasicMaterial'
@@ -5273,6 +5274,7 @@ function ensureCompiledStaticMeshRuntime(node: SceneNode): boolean {
     runtime.receiveShadow = true
     runtime.userData = {
       ...(runtime.userData ?? {}),
+      ...(isSurfaceImage ? { collisionExcluded: true } : {}),
       [COMPILED_STATIC_MESH_USERDATA_KEY]: cloneCompiledStaticMeshMetadata(metadata),
     }
     prepareRuntimeObjectForNode(runtime)
@@ -18282,6 +18284,7 @@ export const useSceneStore = defineStore('scene', {
       runtime.receiveShadow = true
       runtime.userData = {
         ...(runtime.userData ?? {}),
+        collisionExcluded: true,
         [COMPILED_STATIC_MESH_USERDATA_KEY]: cloneCompiledStaticMeshMetadata(geometryMetadata),
         [SURFACE_IMAGE_USERDATA_KEY]: cloneSurfaceImageMetadata(normalizedSurfaceImageMetadata),
       }

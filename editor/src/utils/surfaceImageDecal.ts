@@ -211,6 +211,7 @@ export function createSurfaceImageRuntimeMesh(node: SceneNode): THREE.Mesh | nul
   mesh.receiveShadow = true
   mesh.userData = {
     ...(mesh.userData ?? {}),
+    collisionExcluded: true,
     [COMPILED_STATIC_MESH_USERDATA_KEY]: orientedMesh,
     [SURFACE_IMAGE_USERDATA_KEY]: surfaceImage,
   }

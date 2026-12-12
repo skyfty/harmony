@@ -41,7 +41,18 @@ export type NonPhysicsCharacterState = {
   lastCollisionCount: number
   lastGroundProbeDistance: number | null
   lastGroundProbePointY: number | null
+  lastGroundProbeNormalY: number | null
+  lastGroundProbeMeshName: string | null
+  lastGroundProbeNodeId: string | null
+  lastCollisionHits: NonPhysicsCollisionContact[]
   lastVerticalCorrection: number
+}
+
+export type NonPhysicsCollisionContact = {
+  nodeId: string | null
+  meshName: string
+  normal: THREE.Vector3
+  depth: number
 }
 
 export type NonPhysicsCharacterInput = {
@@ -110,6 +121,18 @@ function setObjectWorldPosition(object: THREE.Object3D, worldPosition: THREE.Vec
   TEMP_STEP_LOCAL_POSITION.copy(worldPosition)
   object.parent.worldToLocal(TEMP_STEP_LOCAL_POSITION)
   object.position.copy(TEMP_STEP_LOCAL_POSITION)
+}
+
+function resolveCollisionOwnerNodeId(object: THREE.Object3D | null | undefined): string | null {
+  let current = object ?? null
+  while (current) {
+    const nodeId = current.userData?.nodeId
+    if (typeof nodeId === 'string' && nodeId.trim().length > 0) {
+      return nodeId
+    }
+    current = current.parent
+  }
+  return null
 }
 
 function resolveStepSupport(
@@ -247,6 +270,10 @@ export function createNonPhysicsCharacterState(params: {
     lastCollisionCount: 0,
     lastGroundProbeDistance: null,
     lastGroundProbePointY: null,
+    lastGroundProbeNormalY: null,
+    lastGroundProbeMeshName: null,
+    lastGroundProbeNodeId: null,
+    lastCollisionHits: [],
     lastVerticalCorrection: 0,
   }
 }
@@ -266,6 +293,10 @@ export function resetNonPhysicsCharacterState(
   state.lastCollisionCount = 0
   state.lastGroundProbeDistance = null
   state.lastGroundProbePointY = null
+  state.lastGroundProbeNormalY = null
+  state.lastGroundProbeMeshName = null
+  state.lastGroundProbeNodeId = null
+  state.lastCollisionHits.length = 0
   state.lastVerticalCorrection = 0
   state.lastYawErrorRad = 0
   state.lastYawAlpha = 0
@@ -289,6 +320,7 @@ export function updateNonPhysicsCharacter(
   const inputMagnitude = Math.min(1, Math.hypot(input.moveX, input.moveZ))
   let collisionCount = 0
   let verticalCorrection = 0
+  const collisionHits: NonPhysicsCollisionContact[] = []
   const steeringProfile = input.steeringProfile ?? 'configured-turn-rate'
   state.steeringProfile = steeringProfile
 
@@ -328,6 +360,13 @@ export function updateNonPhysicsCharacter(
   )
   state.lastGroundProbeDistance = groundProbe?.distance ?? null
   state.lastGroundProbePointY = groundProbe?.point.y ?? null
+  state.lastGroundProbeNormalY = groundProbe?.normal.y ?? null
+  state.lastGroundProbeMeshName = groundProbe
+    ? describeCollisionMesh(groundProbe.object as THREE.Mesh)
+    : null
+  state.lastGroundProbeNodeId = groundProbe
+    ? resolveCollisionOwnerNodeId(groundProbe.object)
+    : null
   if (probeGrounded && groundProbe) {
     state.groundNormal.copy(groundProbe.normal).normalize()
     state.hasGroundNormal = true
@@ -406,6 +445,15 @@ export function updateNonPhysicsCharacter(
     for (let collisionPass = 0; collisionPass < 2; collisionPass += 1) {
       const hits = collisionWorld.resolveCapsule(state.object, state.capsule)
       collisionCount += hits.length
+      for (const hit of hits) {
+        if (collisionHits.length >= 16) break
+        collisionHits.push({
+          nodeId: resolveCollisionOwnerNodeId(hit.mesh),
+          meshName: describeCollisionMesh(hit.mesh),
+          normal: hit.normal.clone(),
+          depth: hit.depth,
+        })
+      }
       if (debugEnabled && hits.length > 0) {
         const collisionPosition = state.object.getWorldPosition(new THREE.Vector3())
         logNonPhysicsCollisionDebug('capsuleHits', {
@@ -432,7 +480,7 @@ export function updateNonPhysicsCharacter(
           })),
         })
       }
-      let raisedToStepSupport = false
+      let adoptedLookAheadSupport = false
       for (const hit of hits) {
         const isSelectedSupportContact = Boolean(
           supportGround
@@ -449,27 +497,50 @@ export function updateNonPhysicsCharacter(
           && state.moveDirection.lengthSq() > 1e-8
         ) {
           const currentWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
-          const lookAheadDistance = state.capsule.radius + 0.05
-          const raisedSupport = resolveStepSupport(
-            collisionWorld,
-            currentWorldPosition.x + state.moveDirection.x * lookAheadDistance,
-            currentWorldPosition.z + state.moveDirection.z * lookAheadDistance,
-            supportFootY,
-            props,
-            minGroundNormalY,
+          const minimumLookAheadDistance = state.capsule.radius + 0.05
+          const maximumLookAheadDistance = Math.max(
+            minimumLookAheadDistance,
+            state.capsule.radius + props.stepHeight + 0.35,
           )
-          if (
-            raisedSupport
-            && raisedSupport.point.y > supportGround.point.y + 1e-6
-          ) {
-            supportGround = raisedSupport
+          const lookAheadDistances = [
+            minimumLookAheadDistance,
+            Math.min(maximumLookAheadDistance, minimumLookAheadDistance + 0.25),
+            Math.max(minimumLookAheadDistance, maximumLookAheadDistance - 0.1),
+            maximumLookAheadDistance,
+          ]
+          let selectedLookAheadSupport: GroundProbe | null = null
+          let selectedLookAheadDistance = 0
+          for (const lookAheadDistance of lookAheadDistances) {
+            const lookAheadSupport = resolveStepSupport(
+              collisionWorld,
+              currentWorldPosition.x + state.moveDirection.x * lookAheadDistance,
+              currentWorldPosition.z + state.moveDirection.z * lookAheadDistance,
+              supportFootY,
+              props,
+              minGroundNormalY,
+            )
+            if (!lookAheadSupport) {
+              continue
+            }
+            const supportDeltaY = lookAheadSupport.point.y - supportGround.point.y
+            if (
+              supportDeltaY > STEP_TRAVERSAL_VERTICAL_TOLERANCE
+              || (supportDeltaY < -1e-6 && lookAheadSupport.object === hit.mesh)
+            ) {
+              selectedLookAheadSupport = lookAheadSupport
+              selectedLookAheadDistance = lookAheadDistance
+              break
+            }
+          }
+          if (selectedLookAheadSupport) {
+            supportGround = selectedLookAheadSupport
             supportUsesLookAhead = true
-            currentWorldPosition.x += state.moveDirection.x * lookAheadDistance
-            currentWorldPosition.z += state.moveDirection.z * lookAheadDistance
-            currentWorldPosition.y = raisedSupport.point.y + halfColliderHeight
+            currentWorldPosition.x += state.moveDirection.x * selectedLookAheadDistance
+            currentWorldPosition.z += state.moveDirection.z * selectedLookAheadDistance
+            currentWorldPosition.y = selectedLookAheadSupport.point.y + halfColliderHeight
             setObjectWorldPosition(state.object, currentWorldPosition)
             state.object.updateMatrixWorld(true)
-            raisedToStepSupport = true
+            adoptedLookAheadSupport = true
             break
           }
         }
@@ -483,7 +554,7 @@ export function updateNonPhysicsCharacter(
           state.velocity.addScaledVector(hit.normal, -state.velocity.dot(hit.normal))
         }
       }
-      if (!raisedToStepSupport) {
+      if (!adoptedLookAheadSupport) {
         break
       }
     }
@@ -502,6 +573,13 @@ export function updateNonPhysicsCharacter(
 
     state.lastGroundProbeDistance = supportGround?.distance ?? null
     state.lastGroundProbePointY = supportGround?.point.y ?? null
+    state.lastGroundProbeNormalY = supportGround?.normal.y ?? null
+    state.lastGroundProbeMeshName = supportGround
+      ? describeCollisionMesh(supportGround.object as THREE.Mesh)
+      : null
+    state.lastGroundProbeNodeId = supportGround
+      ? resolveCollisionOwnerNodeId(supportGround.object)
+      : null
     if (supportGround) {
       const correctedWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
       const targetWorldYWithSupport = supportGround.point.y + halfColliderHeight
@@ -511,6 +589,9 @@ export function updateNonPhysicsCharacter(
       state.object.updateMatrixWorld(true)
       state.lastGroundProbeDistance = supportGround?.distance ?? null
       state.lastGroundProbePointY = supportGround?.point.y ?? null
+      state.lastGroundProbeNormalY = supportGround?.normal.y ?? null
+      state.lastGroundProbeMeshName = describeCollisionMesh(supportGround.object as THREE.Mesh)
+      state.lastGroundProbeNodeId = resolveCollisionOwnerNodeId(supportGround.object)
       state.groundNormal.copy(supportGround.normal).normalize()
       state.hasGroundNormal = true
       state.grounded = true
@@ -584,6 +665,7 @@ export function updateNonPhysicsCharacter(
   state.object.updateMatrixWorld(true)
   state.initialized = true
   state.lastCollisionCount = collisionCount
+  state.lastCollisionHits = collisionHits
   state.lastVerticalCorrection = verticalCorrection
 
   if (state.grounded) state.velocity.y = 0

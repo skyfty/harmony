@@ -98,11 +98,13 @@ describe('scene store surface images', () => {
     const fallbackRuntime = createSurfaceImageRuntimeMesh(result!.node)
     expect(fallbackRuntime?.geometry.getAttribute('position').count).toBe(3)
     expect(fallbackRuntime?.geometry.getAttribute('uv').count).toBe(3)
+    expect(fallbackRuntime?.userData.collisionExcluded).toBe(true)
     expect(store.rebuildGeneratedMeshRuntimes()).toBeGreaterThan(0)
     const rebuiltRuntime = getRuntimeObject(result!.node.id) as THREE.Mesh | null
     expect(rebuiltRuntime?.isMesh).toBe(true)
     expect(rebuiltRuntime?.geometry.getAttribute('position').count).toBe(3)
     expect(rebuiltRuntime?.geometry.getAttribute('uv').count).toBe(3)
+    expect(rebuiltRuntime?.userData.collisionExcluded).toBe(true)
     expect(store.canUndo).toBe(true)
     await store.undo()
     expect(store.nodes[0]?.children?.some((node) => node.id === result!.node.id) ?? false).toBe(false)

@@ -144,9 +144,14 @@ import {
 	registerScenePreviewRuntimeStateProvider,
 	subscribeToScenePreview,
 } from '@/utils/previewChannel'
+import { NonPhysicsCollisionTraceBuffer } from '@/utils/nonPhysicsCollisionTrace'
 import type {
 	HarmonyPreviewRuntimeState,
 } from '@schema/editorAgentProtocol'
+import {
+	isNonPhysicsCollisionDebugEnabled,
+	logNonPhysicsCollisionDebug,
+} from '@schema/nonPhysicsCollisionDebug'
 import type { SceneExportOptions } from '@/types/scene-export'
 import type { StoredSceneDocument } from '@/types/stored-scene-document'
 import RuntimeBudgetPanel from '@/components/common/RuntimeBudgetPanel.vue'
@@ -3510,10 +3515,12 @@ const physicsBridgeCharacterControllerNodeIdByBodyNodeId = new Map<string, strin
 const nonPhysicsCharacterStates = new Map<string, NonPhysicsCharacterState>()
 const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>()
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld()
+const nonPhysicsCollisionTrace = new NonPhysicsCollisionTraceBuffer()
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>()
 const kinematicCharacterPhysicsCollisionSuppressedNodeIds = new Set<string>()
 let lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
 let lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY
+let lastNonPhysicsCollisionTraceAppendAt = Number.NEGATIVE_INFINITY
 const physicsBridgeContactsByNodeId = new Map<string, PhysicsContactEvent[]>()
 const physicsBridgeCharacterMotorStateByCharacterId = new Map<number, PhysicsCharacterMotorFrameState>()
 type PhysicsBridgeBodyFrameState = {
@@ -16040,6 +16047,8 @@ function updateScenePreviewPhysicsBridgeIndex(document: SceneJsonExportDocument,
 	nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
 	nonPhysicsCharacterFootIK.clear()
 	nonPhysicsCollisionWorld.clear()
+	nonPhysicsCollisionTrace.reset()
+	lastNonPhysicsCollisionTraceAppendAt = Number.NEGATIVE_INFINITY
 	nonPhysicsLandscapeCollisionRevisions.clear()
 	kinematicCharacterPhysicsCollisionSuppressedNodeIds.clear()
 	lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
@@ -17667,6 +17676,8 @@ function syncCharacterBindingsForDocument(document: SceneJsonExportDocument | nu
 		nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
 		nonPhysicsCharacterFootIK.clear()
 		nonPhysicsCollisionWorld.clear()
+		nonPhysicsCollisionTrace.reset()
+		lastNonPhysicsCollisionTraceAppendAt = Number.NEGATIVE_INFINITY
 		nonPhysicsLandscapeCollisionRevisions.clear()
 		kinematicCharacterPhysicsCollisionSuppressedNodeIds.clear()
 		lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
@@ -17715,6 +17726,7 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 		if (characterPoseLockRuntime.isNodeLocked(nodeId)) return
 		const input = resolveNonPhysicsCharacterInput(nodeId)
 		if (!input) return
+		const beforePosition = state.object.getWorldPosition(new THREE.Vector3())
 		const result = updateNonPhysicsCharacter(
 			state,
 			input,
@@ -17723,6 +17735,84 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 		)
 		state.object.updateMatrixWorld(true)
 		syncInstancedTransform(state.object)
+		const traceTimestampMs = performance.now()
+		const traceEntry: Parameters<NonPhysicsCollisionTraceBuffer['append']>[0] = {
+			nodeId,
+			timestampMs: traceTimestampMs,
+			input: {
+				moveX: input.moveX,
+				moveZ: input.moveZ,
+				jump: input.jump,
+				gait: input.gait ?? 'analog',
+			},
+			cameraForward: {
+				x: state.cameraForward.x,
+				y: state.cameraForward.y,
+				z: state.cameraForward.z,
+			},
+			moveDirection: {
+				x: state.moveDirection.x,
+				y: state.moveDirection.y,
+				z: state.moveDirection.z,
+			},
+			beforePosition: {
+				x: beforePosition.x,
+				y: beforePosition.y,
+				z: beforePosition.z,
+			},
+			afterPosition: {
+				x: result.position.x,
+				y: result.position.y,
+				z: result.position.z,
+			},
+			positionDelta: {
+				x: result.position.x - beforePosition.x,
+				y: result.position.y - beforePosition.y,
+				z: result.position.z - beforePosition.z,
+			},
+			velocity: {
+				x: result.velocity.x,
+				y: result.velocity.y,
+				z: result.velocity.z,
+			},
+			grounded: result.grounded,
+			support: state.lastGroundProbeMeshName === null
+				? null
+				: {
+						nodeId: state.lastGroundProbeNodeId,
+						meshName: state.lastGroundProbeMeshName,
+						pointY: state.lastGroundProbePointY,
+						normalY: state.lastGroundProbeNormalY,
+						distance: state.lastGroundProbeDistance,
+					},
+			collisionCount: state.lastCollisionCount,
+			collisions: state.lastCollisionHits.map((hit) => ({
+				nodeId: hit.nodeId,
+				meshName: hit.meshName,
+				normal: {
+					x: hit.normal.x,
+					y: hit.normal.y,
+					z: hit.normal.z,
+				},
+				depth: hit.depth,
+			})),
+			verticalCorrection: state.lastVerticalCorrection,
+		}
+		const hasMoveInput = Math.hypot(input.moveX, input.moveZ) > 0.05
+		if (
+			hasMoveInput
+			|| traceTimestampMs - lastNonPhysicsCollisionTraceAppendAt >= 500
+		) {
+			nonPhysicsCollisionTrace.append(traceEntry)
+			lastNonPhysicsCollisionTraceAppendAt = traceTimestampMs
+		}
+		if (isNonPhysicsCollisionDebugEnabled()) {
+			logNonPhysicsCollisionDebug('characterCollisionTrace', traceEntry, 100)
+			const planarDelta = Math.hypot(traceEntry.positionDelta.x, traceEntry.positionDelta.z)
+			if (hasMoveInput && planarDelta < 0.0005 && traceEntry.collisionCount > 0) {
+				logNonPhysicsCollisionDebug('characterStall', traceEntry, 250)
+			}
+		}
 		if (result.justLanded) {
 			scheduleCharacterControllerAnimationResync(nodeId)
 		}
@@ -19418,6 +19508,7 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 			lastProbeGroundMs: collisionStats.lastProbeGroundMs,
 			groundSamples: collisionStats.groundSamples,
 			groundCacheHits: collisionStats.groundCacheHits,
+			...nonPhysicsCollisionTrace.snapshot(),
 		},
 	}
 }
