@@ -11,8 +11,13 @@ import type {
   HarmonyEditorSessionHello,
   HarmonyHistoryRequest,
   HarmonyHistoryResult,
+  HarmonyPreviewControlRequest,
+  HarmonyPreviewControlResult,
+  HarmonyPreviewPerformanceRequest,
+  HarmonyPreviewPerformanceResult,
   HarmonyPreviewRefreshResult,
   HarmonyPreviewRuntimeState,
+  HarmonyPreviewScreenshotResult,
   HarmonySaveResult,
   HarmonySceneQuery,
   HarmonyScreenshotResult,
@@ -39,6 +44,7 @@ import {
   setAgentCameraState,
   setAgentTool,
 } from '@/agent/viewportControl'
+import type { ScenePreviewCommandMethod } from '@/utils/previewChannel'
 
 type AgentRequestPayload = {
   id: string
@@ -87,6 +93,10 @@ let started = false
 let screenshotProvider: (() => Promise<Blob | null>) | null = null
 let previewRefreshProvider: (() => Promise<void>) | null = null
 let previewStateProvider: (() => Promise<HarmonyPreviewRuntimeState | null>) | null = null
+let previewCommandProvider: ((
+  method: ScenePreviewCommandMethod,
+  params: Record<string, unknown>,
+) => Promise<unknown | null>) | null = null
 let sessionId: string | null = null
 
 function getBridgeUrl(): string {
@@ -128,6 +138,9 @@ function buildCapabilities(): HarmonyAgentCapabilities {
     maxAssetImportBytes: HARMONY_AGENT_MAX_ASSET_IMPORT_REQUEST_BYTES,
     previewRefresh: Boolean(previewRefreshProvider),
     previewState: Boolean(previewStateProvider),
+    previewControl: Boolean(previewCommandProvider),
+    previewPerformance: Boolean(previewCommandProvider),
+    previewScreenshot: Boolean(previewCommandProvider),
   }
 }
 
@@ -407,6 +420,56 @@ async function executeRequest(
       }
       return previewState
     }
+    case 'preview.get_performance': {
+      if (!previewCommandProvider) {
+        throw new AgentBridgeError('OPERATION_NOT_SUPPORTED', 'Preview command provider is unavailable')
+      }
+      const request = params as Partial<HarmonyPreviewPerformanceRequest>
+      if (
+        request.action !== 'snapshot'
+        && request.action !== 'reset'
+        && request.action !== 'set_logging'
+      ) {
+        throw new AgentBridgeError('BAD_REQUEST', 'Invalid Preview performance action')
+      }
+      const result = await previewCommandProvider(
+        'preview.get_performance',
+        params as unknown as Record<string, unknown>,
+      ) as HarmonyPreviewPerformanceResult | null
+      if (!result) {
+        throw new AgentBridgeError('SCENE_NOT_READY', 'No ready Harmony Preview tab responded')
+      }
+      return result
+    }
+    case 'preview.control': {
+      if (!previewCommandProvider) {
+        throw new AgentBridgeError('OPERATION_NOT_SUPPORTED', 'Preview command provider is unavailable')
+      }
+      const request = params as Partial<HarmonyPreviewControlRequest>
+      if (typeof request.action !== 'string') {
+        throw new AgentBridgeError('BAD_REQUEST', 'Preview control action is required')
+      }
+      const result = await previewCommandProvider(
+        'preview.control',
+        params as unknown as Record<string, unknown>,
+      ) as HarmonyPreviewControlResult | null
+      if (!result) {
+        throw new AgentBridgeError('SCENE_NOT_READY', 'No ready Harmony Preview tab responded')
+      }
+      return result
+    }
+    case 'preview.screenshot': {
+      if (!previewCommandProvider) {
+        throw new AgentBridgeError('OPERATION_NOT_SUPPORTED', 'Preview command provider is unavailable')
+      }
+      const result = await previewCommandProvider('preview.screenshot', {}) as
+        | HarmonyPreviewScreenshotResult
+        | null
+      if (!result) {
+        throw new AgentBridgeError('SCENE_NOT_READY', 'No ready Harmony Preview tab responded')
+      }
+      return result
+    }
     case 'viewport.screenshot': {
       if (!screenshotProvider) {
         throw new AgentBridgeError('OPERATION_NOT_SUPPORTED', 'Viewport screenshot provider is unavailable')
@@ -549,10 +612,15 @@ export function useEditorAgentBridge(options: {
   captureScreenshot?: () => Promise<Blob | null>
   refreshPreview?: () => Promise<void>
   getPreviewState?: () => Promise<HarmonyPreviewRuntimeState | null>
+  commandPreview?: (
+    method: ScenePreviewCommandMethod,
+    params: Record<string, unknown>,
+  ) => Promise<unknown | null>
 }): AgentBridgeState {
   screenshotProvider = options.captureScreenshot ?? null
   previewRefreshProvider = options.refreshPreview ?? null
   previewStateProvider = options.getPreviewState ?? null
+  previewCommandProvider = options.commandPreview ?? null
   return state
 }
 
@@ -560,17 +628,23 @@ export function startEditorAgentBridge(options: {
   captureScreenshot?: () => Promise<Blob | null>
   refreshPreview?: () => Promise<void>
   getPreviewState?: () => Promise<HarmonyPreviewRuntimeState | null>
+  commandPreview?: (
+    method: ScenePreviewCommandMethod,
+    params: Record<string, unknown>,
+  ) => Promise<unknown | null>
 }): void {
   if (started) {
     screenshotProvider = options.captureScreenshot ?? screenshotProvider
     previewRefreshProvider = options.refreshPreview ?? previewRefreshProvider
     previewStateProvider = options.getPreviewState ?? previewStateProvider
+    previewCommandProvider = options.commandPreview ?? previewCommandProvider
     return
   }
   started = true
   screenshotProvider = options.captureScreenshot ?? null
   previewRefreshProvider = options.refreshPreview ?? null
   previewStateProvider = options.getPreviewState ?? previewStateProvider
+  previewCommandProvider = options.commandPreview ?? null
   state.enabled = bridgeEnabled()
   state.sessionId = state.enabled ? getSessionId() : null
   if (!state.enabled) {
@@ -612,6 +686,10 @@ export function useEditorAgentBridgeLifecycle(options: {
   captureScreenshot?: () => Promise<Blob | null>
   refreshPreview?: () => Promise<void>
   getPreviewState?: () => Promise<HarmonyPreviewRuntimeState | null>
+  commandPreview?: (
+    method: ScenePreviewCommandMethod,
+    params: Record<string, unknown>,
+  ) => Promise<unknown | null>
 }): AgentBridgeState {
   onMounted(() => startEditorAgentBridge(options))
   onBeforeUnmount(() => stopEditorAgentBridge())

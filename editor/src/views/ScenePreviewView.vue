@@ -141,12 +141,24 @@ import {
 import { resolvePreviewSurfaceMaterialOptions } from '@/utils/surfaceImageDecal'
 import type { ScenePreviewSnapshot } from '@/utils/previewChannel'
 import {
+	registerScenePreviewCommandHandler,
 	registerScenePreviewRuntimeStateProvider,
 	subscribeToScenePreview,
+	type ScenePreviewCommandMethod,
 } from '@/utils/previewChannel'
 import { NonPhysicsCollisionTraceBuffer } from '@/utils/nonPhysicsCollisionTrace'
+import { PreviewPerformanceMonitor } from '@/utils/previewPerformanceMonitor'
 import type {
+	HarmonyPreviewControlRequest,
+	HarmonyPreviewControlResult,
+	HarmonyPreviewDebugState,
+	HarmonyPreviewPerformanceRequest,
+	HarmonyPreviewPerformanceResult,
+	HarmonyPreviewPerformanceSnapshot,
+	HarmonyPreviewPhysicsRuntimeState,
 	HarmonyPreviewRuntimeState,
+	HarmonyPreviewScreenshotResult,
+	HarmonyPreviewTestInput,
 } from '@schema/editorAgentProtocol'
 import {
 	isNonPhysicsCollisionDebugEnabled,
@@ -433,6 +445,12 @@ import {
 	createCapsuleCollisionWorld,
 	type CapsuleCollisionWorld,
 } from '@schema/capsuleCollision'
+import {
+	createRigidbodyCollisionMeshProxyForNode,
+	isCollidableRenderMesh,
+	type RigidbodyCollisionMeshProxy,
+} from '@schema/rigidbodyCollisionMesh'
+import { shouldStepScenePreviewPhysics } from '@schema/physicsStepPolicy'
 import {
 	createNonPhysicsCharacterState,
 	resetNonPhysicsCharacterState,
@@ -812,6 +830,26 @@ const isRendererDebugVisible = ref(false)
 const isInstancingDebugVisible = ref(false)
 const isGroundChunkStatsVisible = ref(false)
 const isRuntimeBudgetPanelVisible = ref(false)
+let previewPerformanceLoggingEnabled = false
+let previewTraceCaptureUntilMs = 0
+let previewPerformanceLogAt = Number.NEGATIVE_INFINITY
+let previewSlowFrameLogAt = Number.NEGATIVE_INFINITY
+const previewTestInput: HarmonyPreviewTestInput & {
+	active: boolean
+	expiresAtMs: number
+	jumpPulse: boolean
+} = reactive({
+	active: false,
+	expiresAtMs: 0,
+	jumpPulse: false,
+	moveX: 0,
+	moveZ: 0,
+	turn: 0,
+	jump: false,
+	run: false,
+	crouch: false,
+	interact: false,
+})
 const runtimeBudgetProfileId = ref<RuntimeResourceBudgetProfileId>('mid-high')
 const runtimeBudgetTargetPlatform = ref<RuntimeTargetPlatform>('both')
 const isDebugOverlayVisible = computed(
@@ -3062,6 +3100,7 @@ let scenePreviewCompiledGroundInjected = false
 let groundCacheLoadToken = 0
 let unsubscribe: (() => void) | null = null
 let unregisterPreviewRuntimeStateProvider: (() => void) | null = null
+let unregisterPreviewCommandHandler: (() => void) | null = null
 let livePreviewEnabled = true
 let isApplyingSnapshot = false
 let queuedSnapshot: ScenePreviewSnapshot | null = null
@@ -3516,6 +3555,9 @@ const nonPhysicsCharacterStates = new Map<string, NonPhysicsCharacterState>()
 const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>()
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld()
 const nonPhysicsCollisionTrace = new NonPhysicsCollisionTraceBuffer()
+const previewPerformanceMonitor = new PreviewPerformanceMonitor()
+const nonPhysicsCollisionProxies = new Map<string, RigidbodyCollisionMeshProxy>()
+const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>()
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>()
 const kinematicCharacterPhysicsCollisionSuppressedNodeIds = new Set<string>()
 let lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
@@ -3523,6 +3565,12 @@ let lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY
 let lastNonPhysicsCollisionTraceAppendAt = Number.NEGATIVE_INFINITY
 const physicsBridgeContactsByNodeId = new Map<string, PhysicsContactEvent[]>()
 const physicsBridgeCharacterMotorStateByCharacterId = new Map<number, PhysicsCharacterMotorFrameState>()
+const physicsBridgeBodyTypeCounts = {
+	static: 0,
+	dynamic: 0,
+	kinematic: 0,
+}
+let lastPhysicsBridgeStepMs = 0
 type PhysicsBridgeBodyFrameState = {
 	position: THREE.Vector3
 	quaternion: THREE.Quaternion
@@ -9785,6 +9833,27 @@ function updateCharacterAuthorityInputFromKeys(): void {
 		characterInputJumpLatch = false
 		return
 	}
+	if (previewTestInput.active) {
+		if (previewTestInput.expiresAtMs > 0 && Date.now() >= previewTestInput.expiresAtMs) {
+			clearPreviewTestInput()
+		} else {
+			const moving = Math.hypot(previewTestInput.moveX, previewTestInput.moveZ) > 0.001
+			characterAuthorityInput.moveX = previewTestInput.moveX
+			characterAuthorityInput.moveZ = previewTestInput.moveZ
+			characterAuthorityInput.turn = previewTestInput.turn
+			characterAuthorityInput.jump = previewTestInput.jump || previewTestInput.jumpPulse
+			characterAuthorityInput.gait = previewTestInput.run && moving
+				? 'run'
+				: moving
+					? 'walk'
+					: 'analog'
+			characterAuthorityInput.crouch = previewTestInput.crouch
+			characterAuthorityInput.interact = previewTestInput.interact
+			characterDesiredInputYaw = null
+			previewTestInput.jumpPulse = false
+			return
+		}
+	}
 	// Keyboard maps W/A/S/D to camera-relative directions, matching the mobile
 	// joystick so the character never walks backward.
 	const keyboardX = (characterKeyState.right ? 1 : 0) - (characterKeyState.left ? 1 : 0)
@@ -9829,6 +9898,19 @@ function updateCharacterAuthorityInputFromKeys(): void {
 	}
 	characterInputJumpLatch = false
 	characterAuthorityInput.jump = false
+}
+
+function clearPreviewTestInput(): void {
+	previewTestInput.active = false
+	previewTestInput.expiresAtMs = 0
+	previewTestInput.jumpPulse = false
+	previewTestInput.moveX = 0
+	previewTestInput.moveZ = 0
+	previewTestInput.turn = 0
+	previewTestInput.jump = false
+	previewTestInput.run = false
+	previewTestInput.crouch = false
+	previewTestInput.interact = false
 }
 
 function resolveCharacterYawShortestDelta(current: number, target: number): number {
@@ -14386,20 +14468,28 @@ function updatePlaybackSystemsForFrame(delta: number): boolean {
 		cameraWorldDirection: camera.getWorldDirection(landscapeFrameCameraDirection),
 		environment: currentSlowroadsEnvironmentState,
 	})
+	const componentStartedAt = performance.now()
 	if (!landscapeBuildPumpActive) {
 		previewComponentManager.update(delta)
 	}
 	ensureSlowroadsEnvironmentRuntime()
 	slowroadsEnvironment?.update(delta)
 	updateCharacterPathFollow(delta)
+	previewPerformanceMonitor.setPhase('component', performance.now() - componentStartedAt)
 	flushParticleRuntimeCommands()
 	updateCharacterAuthorityInputFromKeys()
 	updateMoveToSessionForFrame(delta)
+	const characterStartedAt = performance.now()
 	updateNonPhysicsCharacters(delta)
 	restoreNonPhysicsCharacterFootIK()
+	previewPerformanceMonitor.setPhase('character', performance.now() - characterStartedAt)
+	const animationStartedAt = performance.now()
 	updateCharacterControllerAnimations(delta)
 	nodeAnimationRuntime.update(delta)
+	previewPerformanceMonitor.setPhase('animation', performance.now() - animationStartedAt)
+	const footIKStartedAt = performance.now()
 	updateNonPhysicsCharacterFootIK(delta)
+	previewPerformanceMonitor.setPhase('footIK', performance.now() - footIKStartedAt)
 	activeBehaviorSounds.forEach((instance) => {
 		if (!instance.params.spatial || instance.stopped) {
 			return
@@ -14692,6 +14782,7 @@ function startAnimationLoop() {
 	clock.reset()
 	const renderLoop = () => {
 		animationFrameHandle = requestAnimationFrame(renderLoop)
+		previewPerformanceMonitor.beginFrame()
 		fpsStats?.begin()
 		clock.update()
 		const delta = clock.getDelta()
@@ -14719,7 +14810,16 @@ function startAnimationLoop() {
 
 		// 2) Simulation (only when playing)
 		if (isPlaying.value) {
+			const simulationStartedAt = performance.now()
 			vehicleTransformDriveUpdated = updatePlaybackSystemsForFrame(delta)
+			previewPerformanceMonitor.setPhase('simulation', performance.now() - simulationStartedAt)
+		} else {
+			previewPerformanceMonitor.setPhase('simulation', 0)
+			previewPerformanceMonitor.setPhase('component', 0)
+			previewPerformanceMonitor.setPhase('character', 0)
+			previewPerformanceMonitor.setPhase('animation', 0)
+			previewPerformanceMonitor.setPhase('footIK', 0)
+			previewPerformanceMonitor.setPhase('physicsStep', 0)
 		}
 		retryPendingAutoTourManualTakeover()
 		retryPendingVehicleDriveIfNeeded()
@@ -14742,7 +14842,9 @@ function startAnimationLoop() {
 		if (!watchCameraLocked && characterFollowCameraActive && !autoTourFollowCameraActive) {
 			updateCharacterFollowCamera(delta, activeCamera, false)
 		}
+		const cameraSystemsStartedAt = performance.now()
 		updateCameraDependentSystemsForFrame(activeCamera, delta)
+		previewPerformanceMonitor.setPhase('cameraSystems', performance.now() - cameraSystemsStartedAt)
 		syncCameraFarToSceneFog(activeCamera)
 		updateBillboardInstanceCameraWorldPosition(activeCamera.position)
 		updatePunchBadgeOverlayEntries(activeCamera, delta)
@@ -14755,12 +14857,16 @@ function startAnimationLoop() {
 		physicsCollisionDebugRuntime.update()
 
 		// 4) Render + stats
+		const renderStartedAt = performance.now()
 		updateAttachedTerrainTextureStreams(currentScene, activeCamera)
 		currentRenderer.render(currentScene, activeCamera)
+		previewPerformanceMonitor.setPhase('render', performance.now() - renderStartedAt)
 		syncRendererDebugForFrame(currentRenderer, currentScene)
 		syncInstancedMatrixUploadEstimateForFrame()
 		fpsStats?.end()
 		updateMemoryStats()
+		previewPerformanceMonitor.endFrame()
+		logPreviewPerformanceIfNeeded()
 	}
 	renderLoop()
 }
@@ -16047,6 +16153,8 @@ function updateScenePreviewPhysicsBridgeIndex(document: SceneJsonExportDocument,
 	nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
 	nonPhysicsCharacterFootIK.clear()
 	nonPhysicsCollisionWorld.clear()
+	clearNonPhysicsCollisionProxies()
+	nonPhysicsCollisionProxyDiagnosticKeys.clear()
 	nonPhysicsCollisionTrace.reset()
 	lastNonPhysicsCollisionTraceAppendAt = Number.NEGATIVE_INFINITY
 	nonPhysicsLandscapeCollisionRevisions.clear()
@@ -16058,7 +16166,18 @@ function updateScenePreviewPhysicsBridgeIndex(document: SceneJsonExportDocument,
 	physicsBridgeContactsByNodeId.clear()
 	physicsBridgeCharacterMotorStateByCharacterId.clear()
 	behaviorCollisionState.clear()
+	physicsBridgeBodyTypeCounts.static = 0
+	physicsBridgeBodyTypeCounts.dynamic = 0
+	physicsBridgeBodyTypeCounts.kinematic = 0
+	lastPhysicsBridgeStepMs = 0
 	asset.bodies.forEach((body) => {
+		if (body.type === 'dynamic') {
+			physicsBridgeBodyTypeCounts.dynamic += 1
+		} else if (body.type === 'kinematic') {
+			physicsBridgeBodyTypeCounts.kinematic += 1
+		} else {
+			physicsBridgeBodyTypeCounts.static += 1
+		}
 		if (!body.userDataKey) {
 			return
 		}
@@ -16718,6 +16837,7 @@ function applyScenePreviewPhysicsBridgeTransformSyncBatch(
 }
 
 function stepScenePreviewPhysicsBridge(delta: number): void {
+	const needsStep = physicsBridgeNeedsStep()
 	if (
 		delta <= 0
 		|| !physicsEnvironmentEnabled.value
@@ -16725,15 +16845,28 @@ function stepScenePreviewPhysicsBridge(delta: number): void {
 		|| !physicsBridgeSceneLoaded
 		|| physicsBridgeCollisionBootstrapGate.hasPending()
 		|| physicsBridgeStepPromise
+		|| !needsStep
 	) {
+		if (
+			delta > 0
+			&& physicsEnvironmentEnabled.value
+			&& physicsBridgeSceneLoaded
+			&& !physicsBridgeCollisionBootstrapGate.hasPending()
+			&& !needsStep
+		) {
+			updateBehaviorCollisions()
+		}
 		return
 	}
 	const bridge = physicsBridge
+	const startedAtMs = performance.now()
 	physicsBridgeStepPromise = bridge.step(delta * 1000)
 		.then((frame) => {
 			if (bridge !== physicsBridge) {
 				return
 			}
+			lastPhysicsBridgeStepMs = performance.now() - startedAtMs
+			previewPerformanceMonitor.setPhase('physicsStep', lastPhysicsBridgeStepMs)
 			consumeScenePreviewPhysicsBridgeStepFrame(frame)
 			updateBehaviorCollisions()
 		})
@@ -16745,12 +16878,23 @@ function stepScenePreviewPhysicsBridge(delta: number): void {
 		})
 }
 
+function physicsBridgeNeedsStep(): boolean {
+	return shouldStepScenePreviewPhysics({
+		dynamicBodyCount: physicsBridgeBodyTypeCounts.dynamic,
+		kinematicBodyCount: physicsBridgeBodyTypeCounts.kinematic,
+		vehicleCount: physicsBridgeVehicleIdByNodeId.size,
+		physicsCharacterNodeIds: physicsBridgeCharacterIdByNodeId.keys(),
+		locallyControlledCharacterNodeIds: nonPhysicsCharacterStates,
+	})
+}
+
 function syncScenePreviewPhysicsBridgeBodyTransforms(): void {
 	if (
 		!physicsBridge
 		|| !physicsBridgeSceneLoaded
 		|| physicsBridgeBodySyncPromise
 		|| !physicsBridgeBodyIdByNodeId.size
+		|| !physicsBridgeNeedsStep()
 	) {
 		return
 	}
@@ -16977,7 +17121,7 @@ function isScenePreviewCharacterBridgeInputSnapshotClose(
 }
 
 function syncScenePreviewPhysicsBridgeCharacterInput(): void {
-	if (!physicsBridge || !physicsBridgeSceneLoaded) {
+	if (!physicsBridge || !physicsBridgeSceneLoaded || !physicsBridgeCharacterIdByNodeId.size) {
 		return
 	}
 	const bridge = physicsBridge
@@ -17464,10 +17608,37 @@ function syncKinematicCharacterPhysicsCollisionSuppression(): void {
   })
 }
 
+function clearNonPhysicsCollisionProxies(): void {
+	nonPhysicsCollisionProxies.forEach((proxy) => proxy.geometry.dispose())
+	nonPhysicsCollisionProxies.clear()
+}
+
+function reportNonPhysicsCollisionProxyDiagnostic(
+	node: SceneNode,
+	status: 'missing-shape' | 'invalid-shape' | 'unsupported-shape',
+	shapeKind: string | null,
+): void {
+	const key = `${node.id}:${status}:${shapeKind ?? 'none'}`
+	if (nonPhysicsCollisionProxyDiagnosticKeys.has(key)) {
+		return
+	}
+	nonPhysicsCollisionProxyDiagnosticKeys.add(key)
+	console.warn(
+		`[ScenePreview] Static Rigidbody collision proxy unavailable ${JSON.stringify({
+			nodeId: node.id,
+			nodeName: node.name,
+			status,
+			shapeKind,
+		})}`,
+	)
+}
+
 function rebuildNonPhysicsCharacterCollisionWorld(): void {
 	nonPhysicsCollisionWorld.clear()
+	clearNonPhysicsCollisionProxies()
 	syncNonPhysicsGroundHeightSampler()
 	const characterOwnedNodeIds = collectKinematicCharacterOwnedNodeIds(currentDocument?.nodes)
+	const indexedCollisionMeshes = new Set<THREE.Mesh>()
 	nodeObjectMap.forEach((root, nodeId) => {
 		if (characterOwnedNodeIds.has(nodeId)) return
 		const node = resolveNodeById(nodeId)
@@ -17476,12 +17647,49 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 		if (getProceduralLandscapeStats(nodeId)) return
 		const rigidbody = resolveRigidbodyComponent(node)
 		if (rigidbody && rigidbody.props.bodyType !== 'STATIC') return
+		let hasRealCollisionMesh = false
 		root.traverse((child) => {
 			if (!(child instanceof THREE.Mesh)) return
 			if (child.userData?.characterController || child.userData?.nonPhysicsCharacter) return
 			if (isProceduralLandscapeRoadBoundaryVisual(child)) return
+			if (!isCollidableRenderMesh(child)) return
+			if (indexedCollisionMeshes.has(child)) {
+				hasRealCollisionMesh = true
+				return
+			}
+			const meshCountBefore = nonPhysicsCollisionWorld.meshCount()
 			nonPhysicsCollisionWorld.addMesh(child)
+			if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+				indexedCollisionMeshes.add(child)
+				hasRealCollisionMesh = true
+			}
 		})
+		if (hasRealCollisionMesh) {
+			return
+		}
+		if (!rigidbody || !node) return
+		const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+			node,
+			runtimeObject: root,
+		})
+		if (proxyResult.status === 'created') {
+			const meshCountBefore = nonPhysicsCollisionWorld.meshCount()
+			nonPhysicsCollisionWorld.addMesh(proxyResult.proxy.mesh)
+			if (nonPhysicsCollisionWorld.meshCount() <= meshCountBefore) {
+				proxyResult.proxy.geometry.dispose()
+				reportNonPhysicsCollisionProxyDiagnostic(node, 'invalid-shape', proxyResult.proxy.shapeKind)
+				return
+			}
+			nonPhysicsCollisionProxies.set(nodeId, proxyResult.proxy)
+			return
+		}
+		if (proxyResult.status !== 'not-static-rigidbody') {
+			reportNonPhysicsCollisionProxyDiagnostic(
+				node,
+				proxyResult.status,
+				proxyResult.shapeKind,
+			)
+		}
 	})
 }
 
@@ -17676,6 +17884,8 @@ function syncCharacterBindingsForDocument(document: SceneJsonExportDocument | nu
 		nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
 		nonPhysicsCharacterFootIK.clear()
 		nonPhysicsCollisionWorld.clear()
+		clearNonPhysicsCollisionProxies()
+		nonPhysicsCollisionProxyDiagnosticKeys.clear()
 		nonPhysicsCollisionTrace.reset()
 		lastNonPhysicsCollisionTraceAppendAt = Number.NEGATIVE_INFINITY
 		nonPhysicsLandscapeCollisionRevisions.clear()
@@ -17726,7 +17936,12 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 		if (characterPoseLockRuntime.isNodeLocked(nodeId)) return
 		const input = resolveNonPhysicsCharacterInput(nodeId)
 		if (!input) return
-		const beforePosition = state.object.getWorldPosition(new THREE.Vector3())
+		const traceTimestampMs = performance.now()
+		const captureTrace = previewTraceCaptureUntilMs > traceTimestampMs
+			|| isNonPhysicsCollisionDebugEnabled()
+		const beforePosition = captureTrace
+			? state.object.getWorldPosition(new THREE.Vector3())
+			: null
 		const result = updateNonPhysicsCharacter(
 			state,
 			input,
@@ -17735,82 +17950,83 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 		)
 		state.object.updateMatrixWorld(true)
 		syncInstancedTransform(state.object)
-		const traceTimestampMs = performance.now()
-		const traceEntry: Parameters<NonPhysicsCollisionTraceBuffer['append']>[0] = {
-			nodeId,
-			timestampMs: traceTimestampMs,
-			input: {
-				moveX: input.moveX,
-				moveZ: input.moveZ,
-				jump: input.jump,
-				gait: input.gait ?? 'analog',
-			},
-			cameraForward: {
-				x: state.cameraForward.x,
-				y: state.cameraForward.y,
-				z: state.cameraForward.z,
-			},
-			moveDirection: {
-				x: state.moveDirection.x,
-				y: state.moveDirection.y,
-				z: state.moveDirection.z,
-			},
-			beforePosition: {
-				x: beforePosition.x,
-				y: beforePosition.y,
-				z: beforePosition.z,
-			},
-			afterPosition: {
-				x: result.position.x,
-				y: result.position.y,
-				z: result.position.z,
-			},
-			positionDelta: {
-				x: result.position.x - beforePosition.x,
-				y: result.position.y - beforePosition.y,
-				z: result.position.z - beforePosition.z,
-			},
-			velocity: {
-				x: result.velocity.x,
-				y: result.velocity.y,
-				z: result.velocity.z,
-			},
-			grounded: result.grounded,
-			support: state.lastGroundProbeMeshName === null
-				? null
-				: {
-						nodeId: state.lastGroundProbeNodeId,
-						meshName: state.lastGroundProbeMeshName,
-						pointY: state.lastGroundProbePointY,
-						normalY: state.lastGroundProbeNormalY,
-						distance: state.lastGroundProbeDistance,
-					},
-			collisionCount: state.lastCollisionCount,
-			collisions: state.lastCollisionHits.map((hit) => ({
-				nodeId: hit.nodeId,
-				meshName: hit.meshName,
-				normal: {
-					x: hit.normal.x,
-					y: hit.normal.y,
-					z: hit.normal.z,
+		if (captureTrace && beforePosition) {
+			const traceEntry: Parameters<NonPhysicsCollisionTraceBuffer['append']>[0] = {
+				nodeId,
+				timestampMs: traceTimestampMs,
+				input: {
+					moveX: input.moveX,
+					moveZ: input.moveZ,
+					jump: input.jump,
+					gait: input.gait ?? 'analog',
 				},
-				depth: hit.depth,
-			})),
-			verticalCorrection: state.lastVerticalCorrection,
-		}
-		const hasMoveInput = Math.hypot(input.moveX, input.moveZ) > 0.05
-		if (
-			hasMoveInput
-			|| traceTimestampMs - lastNonPhysicsCollisionTraceAppendAt >= 500
-		) {
-			nonPhysicsCollisionTrace.append(traceEntry)
-			lastNonPhysicsCollisionTraceAppendAt = traceTimestampMs
-		}
-		if (isNonPhysicsCollisionDebugEnabled()) {
-			logNonPhysicsCollisionDebug('characterCollisionTrace', traceEntry, 100)
-			const planarDelta = Math.hypot(traceEntry.positionDelta.x, traceEntry.positionDelta.z)
-			if (hasMoveInput && planarDelta < 0.0005 && traceEntry.collisionCount > 0) {
-				logNonPhysicsCollisionDebug('characterStall', traceEntry, 250)
+				cameraForward: {
+					x: state.cameraForward.x,
+					y: state.cameraForward.y,
+					z: state.cameraForward.z,
+				},
+				moveDirection: {
+					x: state.moveDirection.x,
+					y: state.moveDirection.y,
+					z: state.moveDirection.z,
+				},
+				beforePosition: {
+					x: beforePosition.x,
+					y: beforePosition.y,
+					z: beforePosition.z,
+				},
+				afterPosition: {
+					x: result.position.x,
+					y: result.position.y,
+					z: result.position.z,
+				},
+				positionDelta: {
+					x: result.position.x - beforePosition.x,
+					y: result.position.y - beforePosition.y,
+					z: result.position.z - beforePosition.z,
+				},
+				velocity: {
+					x: result.velocity.x,
+					y: result.velocity.y,
+					z: result.velocity.z,
+				},
+				grounded: result.grounded,
+				support: state.lastGroundProbeMeshName === null
+					? null
+					: {
+							nodeId: state.lastGroundProbeNodeId,
+							meshName: state.lastGroundProbeMeshName,
+							pointY: state.lastGroundProbePointY,
+							normalY: state.lastGroundProbeNormalY,
+							distance: state.lastGroundProbeDistance,
+						},
+				collisionCount: state.lastCollisionCount,
+				collisions: state.lastCollisionHits.map((hit) => ({
+					nodeId: hit.nodeId,
+					meshName: hit.meshName,
+					normal: {
+						x: hit.normal.x,
+						y: hit.normal.y,
+						z: hit.normal.z,
+					},
+					depth: hit.depth,
+				})),
+				verticalCorrection: state.lastVerticalCorrection,
+			}
+			const hasMoveInput = Math.hypot(input.moveX, input.moveZ) > 0.05
+			if (
+				hasMoveInput
+				|| traceTimestampMs - lastNonPhysicsCollisionTraceAppendAt >= 500
+			) {
+				nonPhysicsCollisionTrace.append(traceEntry)
+				lastNonPhysicsCollisionTraceAppendAt = traceTimestampMs
+			}
+			if (isNonPhysicsCollisionDebugEnabled()) {
+				logNonPhysicsCollisionDebug('characterCollisionTrace', traceEntry, 100)
+				const planarDelta = Math.hypot(traceEntry.positionDelta.x, traceEntry.positionDelta.z)
+				if (hasMoveInput && planarDelta < 0.0005 && traceEntry.collisionCount > 0) {
+					logNonPhysicsCollisionDebug('characterStall', traceEntry, 250)
+				}
 			}
 		}
 		if (result.justLanded) {
@@ -19098,6 +19314,9 @@ function resolveScenePreviewDeviceProfileId(document: SceneJsonExportDocument): 
 }
 
 async function updateScene(document: SceneJsonExportDocument) {
+	clearPreviewTestInput()
+	previewTraceCaptureUntilMs = 0
+	previewPerformanceMonitor.reset()
 	scenePreviewDriveBindingsReady.value = false
 	guideWaypointMenuRefreshRevision += 1
 	guideWaypointMenuRefreshSignature = ''
@@ -19301,6 +19520,10 @@ async function updateScene(document: SceneJsonExportDocument) {
 				targetParent.add(proxy)
 				registerSubtree(proxy, pendingObjects)
 			})
+			// Initial physics synchronization runs before deferred instancing proxies
+			// are reattached. Rebuild once more so static Rigidbody proxies can supply
+			// character collision geometry for nodes that no longer own render meshes.
+			rebuildNonPhysicsCharacterCollisionWorld()
 		}
 		scenePreviewDriveBindingsReady.value = true
 		guideWaypointMenuContextRevision.value += 1
@@ -19327,6 +19550,122 @@ async function updateScene(document: SceneJsonExportDocument) {
 		})
 		throw error
 	}
+}
+
+function buildPreviewPhysicsRuntimeState(): HarmonyPreviewPhysicsRuntimeState {
+	return {
+		bodyCount:
+			physicsBridgeBodyTypeCounts.static
+			+ physicsBridgeBodyTypeCounts.dynamic
+			+ physicsBridgeBodyTypeCounts.kinematic,
+		staticBodyCount: physicsBridgeBodyTypeCounts.static,
+		dynamicBodyCount: physicsBridgeBodyTypeCounts.dynamic,
+		kinematicBodyCount: physicsBridgeBodyTypeCounts.kinematic,
+		vehicleCount: physicsBridgeVehicleIdByNodeId.size,
+		characterCount: physicsBridgeCharacterIdByNodeId.size,
+		needsStep: physicsBridgeNeedsStep(),
+		pending: Boolean(physicsBridgeStepPromise),
+		lastStepMs: lastPhysicsBridgeStepMs,
+	}
+}
+
+function buildPreviewPerformanceSnapshot(): HarmonyPreviewPerformanceSnapshot {
+	const frame = previewPerformanceMonitor.getFrameSummary()
+	const phases = previewPerformanceMonitor.getPhaseTimes()
+	const counts = {
+		objectCount: 0,
+		meshCount: 0,
+		instancedMeshCount: 0,
+		instancedInstanceCount: 0,
+	}
+	rootGroup?.traverse((object) => {
+		counts.objectCount += 1
+		const mesh = object as THREE.Mesh & { isInstancedMesh?: boolean; count?: number }
+		if (mesh.isMesh === true) {
+			counts.meshCount += 1
+		}
+		if (mesh.isInstancedMesh === true) {
+			counts.instancedMeshCount += 1
+			counts.instancedInstanceCount += Math.max(0, Math.trunc(mesh.count ?? 0))
+		}
+	})
+	const eligibleInstancingNodes = currentDocument
+		? Array.from(collectRuntimeModelNodesByAssetId(currentDocument.nodes ?? []).values())
+			.reduce((total, nodes) => total + nodes.length, 0)
+		: 0
+	const rendererSize = new THREE.Vector2()
+	renderer?.getSize(rendererSize)
+	const rendererInfo = renderer?.info
+	return {
+		available: Boolean(renderer && rootGroup),
+		timestamp: new Date().toISOString(),
+		sampleCount: frame.sampleCount,
+		fps: frame.fps,
+		frame: frame.frame,
+		render: {
+			calls: rendererInfo?.render?.calls ?? 0,
+			triangles: rendererInfo?.render?.triangles ?? 0,
+			points: rendererInfo?.render?.points ?? 0,
+			lines: rendererInfo?.render?.lines ?? 0,
+			geometries: rendererInfo?.memory?.geometries ?? 0,
+			textures: rendererInfo?.memory?.textures ?? 0,
+			width: Math.max(0, Math.round(rendererSize.x * (renderer?.getPixelRatio() ?? 1))),
+			height: Math.max(0, Math.round(rendererSize.y * (renderer?.getPixelRatio() ?? 1))),
+			pixelRatio: renderer?.getPixelRatio() ?? 1,
+		},
+		scene: {
+			...counts,
+			modelInstancingEligibleNodeCount: eligibleInstancingNodes,
+		},
+		simulation: {
+			playing: isPlaying.value,
+			physicsEnabled: physicsEnvironmentEnabled.value,
+			physicsNeedsStep: physicsBridgeNeedsStep(),
+			physicsPending: Boolean(physicsBridgeStepPromise),
+			totalMs: phases.simulation,
+			componentMs: phases.component,
+			characterMs: phases.character,
+			animationMs: phases.animation,
+			footIKMs: phases.footIK,
+			cameraSystemsMs: phases.cameraSystems,
+			physicsStepMs: phases.physicsStep,
+			renderMs: phases.render,
+		},
+		physics: buildPreviewPhysicsRuntimeState(),
+	}
+}
+
+function logPreviewPerformanceIfNeeded(): void {
+	if (!previewPerformanceLoggingEnabled) {
+		return
+	}
+	const now = performance.now()
+	const frame = previewPerformanceMonitor.getFrameSummary()
+	if (frame.lastFrameMs > 50 && now - previewSlowFrameLogAt >= 2000) {
+		previewSlowFrameLogAt = now
+		console.warn(`[ScenePreviewPerf] Slow frame ${JSON.stringify({
+			frameMs: Number(frame.lastFrameMs.toFixed(2)),
+			phases: previewPerformanceMonitor.getPhaseTimes(),
+			physics: buildPreviewPhysicsRuntimeState(),
+		})}`)
+	}
+	if (now - previewPerformanceLogAt < 2000) {
+		return
+	}
+	previewPerformanceLogAt = now
+	const snapshot = buildPreviewPerformanceSnapshot()
+	console.info(`[ScenePreviewPerf] ${JSON.stringify({
+		fps: Number(snapshot.fps.toFixed(1)),
+		frameMs: {
+			avg: Number(snapshot.frame.avgMs.toFixed(2)),
+			p95: Number(snapshot.frame.p95Ms.toFixed(2)),
+			max: Number(snapshot.frame.maxMs.toFixed(2)),
+		},
+		render: snapshot.render,
+		scene: snapshot.scene,
+		simulation: snapshot.simulation,
+		physics: snapshot.physics,
+	})}`)
 }
 
 function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
@@ -19465,6 +19804,7 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 		}
 	}
 	const collisionStats = nonPhysicsCollisionWorld.getStats()
+	const physicsState = buildPreviewPhysicsRuntimeState()
 
 	return {
 		available: Boolean(renderer && rootGroup),
@@ -19476,6 +19816,8 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 		playing: isPlaying.value,
 		physicsEnabled: physicsEnvironmentEnabled.value,
 		physicsBridgeLoaded: physicsBridgeSceneLoaded,
+		physics: physicsState,
+		performance: buildPreviewPerformanceSnapshot(),
 		controlledCharacter,
 		input: {
 			moveX: characterAuthorityInput.moveX,
@@ -19511,6 +19853,147 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 			...nonPhysicsCollisionTrace.snapshot(),
 		},
 	}
+}
+
+function buildPreviewDebugState(): HarmonyPreviewDebugState {
+	return {
+		performanceLogging: previewPerformanceLoggingEnabled,
+		traceCaptureRemainingMs: Math.max(0, previewTraceCaptureUntilMs - performance.now()),
+		rendererStats: isRendererDebugVisible.value,
+		instancingStats: isInstancingDebugVisible.value,
+		runtimeBudget: isRuntimeBudgetPanelVisible.value,
+		groundStreamingStats: isGroundChunkStatsVisible.value,
+		meshCollisionStats: isMeshCollisionDebugVisible.value,
+		physicsCollisionDebug: isPhysicsCollisionDebugVisible.value,
+	}
+}
+
+function clampPreviewInput(value: unknown): number {
+	return typeof value === 'number' && Number.isFinite(value)
+		? THREE.MathUtils.clamp(value, -1, 1)
+		: 0
+}
+
+function handlePreviewControlRequest(
+	request: HarmonyPreviewControlRequest,
+): HarmonyPreviewControlResult {
+	if (![
+		'play',
+		'pause',
+		'set_input',
+		'clear_input',
+		'set_debug',
+		'capture_trace',
+	].includes(request.action)) {
+		throw new Error(`Unsupported Preview control action: ${String(request.action)}`)
+	}
+	const beforeDebug = buildPreviewDebugState()
+	const beforePlaying = isPlaying.value
+	const durationMs = THREE.MathUtils.clamp(Number(request.durationMs) || 1000, 100, 60000)
+	switch (request.action) {
+		case 'play':
+			isPlaying.value = true
+			break
+		case 'pause':
+			isPlaying.value = false
+			break
+		case 'set_input': {
+			const input = request.input ?? {}
+			previewTestInput.moveX = clampPreviewInput(input.moveX)
+			previewTestInput.moveZ = clampPreviewInput(input.moveZ)
+			previewTestInput.turn = clampPreviewInput(input.turn)
+			previewTestInput.jump = input.jump === true
+			previewTestInput.jumpPulse = input.jump === true
+			previewTestInput.run = input.run === true
+			previewTestInput.crouch = input.crouch === true
+			previewTestInput.interact = input.interact === true
+			previewTestInput.active = true
+			previewTestInput.expiresAtMs = Date.now() + durationMs
+			break
+		}
+		case 'clear_input':
+			clearPreviewTestInput()
+			break
+		case 'capture_trace':
+			nonPhysicsCollisionTrace.reset()
+			previewTraceCaptureUntilMs = performance.now()
+				+ THREE.MathUtils.clamp(Number(request.traceDurationMs) || 10000, 250, 60000)
+			break
+		case 'set_debug': {
+			const debug = request.debug ?? {}
+			if (debug.performanceLogging !== undefined) {
+				previewPerformanceLoggingEnabled = debug.performanceLogging === true
+			}
+			if (debug.rendererStats !== undefined) {
+				isRendererDebugVisible.value = debug.rendererStats === true
+			}
+			if (debug.instancingStats !== undefined) {
+				isInstancingDebugVisible.value = debug.instancingStats === true
+			}
+			if (debug.runtimeBudget !== undefined) {
+				isRuntimeBudgetPanelVisible.value = debug.runtimeBudget === true
+			}
+			if (debug.groundStreamingStats !== undefined) {
+				isGroundChunkStatsVisible.value = debug.groundStreamingStats === true
+			}
+			if (debug.meshCollisionStats !== undefined) {
+				isMeshCollisionDebugVisible.value = debug.meshCollisionStats === true
+			}
+			if (debug.physicsCollisionDebug !== undefined) {
+				isPhysicsCollisionDebugVisible.value = debug.physicsCollisionDebug === true
+				physicsCollisionDebugRuntime.setVisible(isPhysicsCollisionDebugVisible.value)
+			}
+			break
+		}
+	}
+	return {
+		changed:
+			beforePlaying !== isPlaying.value
+			|| JSON.stringify(beforeDebug) !== JSON.stringify(buildPreviewDebugState())
+			|| request.action === 'capture_trace'
+			|| request.action === 'set_input'
+			|| request.action === 'clear_input',
+		action: request.action,
+		playing: isPlaying.value,
+		debug: buildPreviewDebugState(),
+	}
+}
+
+function handlePreviewPerformanceRequest(
+	request: HarmonyPreviewPerformanceRequest,
+): HarmonyPreviewPerformanceResult {
+	if (request.action !== 'snapshot' && request.action !== 'reset' && request.action !== 'set_logging') {
+		throw new Error(`Unsupported Preview performance action: ${String(request.action)}`)
+	}
+	let changed = false
+	if (request.action === 'reset') {
+		previewPerformanceMonitor.reset()
+		changed = true
+	} else if (request.action === 'set_logging') {
+		previewPerformanceLoggingEnabled = request.enabled === true
+		previewPerformanceLogAt = Number.NEGATIVE_INFINITY
+		changed = true
+	}
+	return {
+		changed,
+		performance: buildPreviewPerformanceSnapshot(),
+	}
+}
+
+async function handlePreviewCommand(
+	method: ScenePreviewCommandMethod,
+	params: Record<string, unknown>,
+): Promise<unknown> {
+	if (method === 'preview.get_performance') {
+		return handlePreviewPerformanceRequest(params as unknown as HarmonyPreviewPerformanceRequest)
+	}
+	if (method === 'preview.control') {
+		return handlePreviewControlRequest(params as unknown as HarmonyPreviewControlRequest)
+	}
+	if (method === 'preview.screenshot') {
+		return capturePreviewScreenshotResult()
+	}
+	throw new Error(`Unsupported Preview command: ${method}`)
 }
 
 function applySnapshot(snapshot: ScenePreviewSnapshot) {
@@ -19660,6 +20143,44 @@ async function canvasToBlob(canvas: HTMLCanvasElement, mimeType = 'image/png'): 
 	}
 }
 
+async function capturePreviewScreenshotBlob(mimeType = 'image/png'): Promise<Blob | null> {
+	const currentRenderer = renderer
+	const currentScene = scene
+	const activeCamera = camera
+	if (!currentRenderer || !currentScene || !activeCamera) {
+		return null
+	}
+	currentRenderer.render(currentScene, activeCamera)
+	return canvasToBlob(currentRenderer.domElement, mimeType)
+}
+
+async function capturePreviewScreenshotResult(): Promise<HarmonyPreviewScreenshotResult | null> {
+	const blob = await capturePreviewScreenshotBlob('image/png')
+	if (!blob) {
+		return null
+	}
+	const base64 = await new Promise<string>((resolve, reject) => {
+		const reader = new FileReader()
+		reader.onerror = () => reject(reader.error ?? new Error('Failed to encode Preview screenshot'))
+		reader.onload = () => {
+			const result = typeof reader.result === 'string' ? reader.result : ''
+			resolve(result.includes(',') ? result.slice(result.indexOf(',') + 1) : result)
+		}
+		reader.readAsDataURL(blob)
+	})
+	const bitmap = await createImageBitmap(blob)
+	const result: HarmonyPreviewScreenshotResult = {
+		mimeType: 'image/png',
+		base64,
+		width: bitmap.width,
+		height: bitmap.height,
+		sceneId: currentDocument?.id ?? null,
+		snapshotRevision: lastSnapshotRevision,
+	}
+	bitmap.close()
+	return result
+}
+
 function setTransientStatusMessage(message: string): void {
 	if (screenshotStatusTimer) {
 		clearTimeout(screenshotStatusTimer)
@@ -19689,8 +20210,7 @@ async function captureScreenshot() {
 
 	screenshotBusy.value = true
 	try {
-		currentRenderer.render(currentScene, activeCamera)
-		const blob = await canvasToBlob(currentRenderer.domElement, 'image/png')
+		const blob = await capturePreviewScreenshotBlob('image/png')
 		if (!blob) {
 			setTransientStatusMessage('Failed to capture screenshot')
 			return
@@ -19726,6 +20246,7 @@ onMounted(() => {
 	unregisterPreviewRuntimeStateProvider = registerScenePreviewRuntimeStateProvider(
 		buildPreviewRuntimeState,
 	)
+	unregisterPreviewCommandHandler = registerScenePreviewCommandHandler(handlePreviewCommand)
 
 	livePreviewEnabled = true
 	unsubscribe = subscribeToScenePreview((snapshot) => {
@@ -19745,6 +20266,10 @@ onBeforeUnmount(() => {
 	previewEnvironmentSwitchToken += 1
 	unregisterPreviewRuntimeStateProvider?.()
 	unregisterPreviewRuntimeStateProvider = null
+	unregisterPreviewCommandHandler?.()
+	unregisterPreviewCommandHandler = null
+	clearPreviewTestInput()
+	previewTraceCaptureUntilMs = 0
 	previewEnvironmentSwitchPhase.value = 'idle'
 	guideWaypointMenuRefreshRevision += 1
 	guideWaypointThumbnailUrlCache.clear()

@@ -31,18 +31,54 @@ type PreviewRuntimeStateResponseEvent = {
   error?: string
 }
 
+export type ScenePreviewCommandMethod =
+  | 'preview.get_performance'
+  | 'preview.control'
+  | 'preview.screenshot'
+
+type PreviewCommandRequestEvent = {
+  type: 'command-request'
+  requestId: string
+  method: ScenePreviewCommandMethod
+  params: Record<string, unknown>
+}
+
+type PreviewCommandResponseEvent = {
+  type: 'command-response'
+  requestId: string
+  result?: unknown
+  error?: string
+}
+
 type PreviewChannelMessage =
   | PreviewMessageEvent
   | PreviewRuntimeStateRequestEvent
   | PreviewRuntimeStateResponseEvent
+  | PreviewCommandRequestEvent
+  | PreviewCommandResponseEvent
 
 type RuntimeStateProvider = () => HarmonyPreviewRuntimeState | Promise<HarmonyPreviewRuntimeState>
+type PreviewCommandHandler = (
+  method: ScenePreviewCommandMethod,
+  params: Record<string, unknown>,
+) => unknown | Promise<unknown>
 
 type PendingRuntimeStateRequest = {
   resolve: (state: HarmonyPreviewRuntimeState | null) => void
   timeout: ReturnType<typeof setTimeout>
 }
 
+type PendingPreviewCommandRequest = {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timeout: ReturnType<typeof setTimeout>
+}
+
+const PREVIEW_COMMAND_METHODS = new Set<ScenePreviewCommandMethod>([
+  'preview.get_performance',
+  'preview.control',
+  'preview.screenshot',
+])
 const CHANNEL_NAME = 'harmony-scene-preview'
 const SNAPSHOT_RECORD_KEY = 'harmony:scene-preview:last'
 const SNAPSHOT_STORAGE_VERSION = 1
@@ -54,8 +90,10 @@ const SNAPSHOT_STORE_NAME = 'snapshots'
 
 const listeners = new Set<PreviewListener>()
 const pendingRuntimeStateRequests = new Map<string, PendingRuntimeStateRequest>()
+const pendingPreviewCommands = new Map<string, PendingPreviewCommandRequest>()
 let channel: BroadcastChannel | null = null
 let runtimeStateProvider: RuntimeStateProvider | null = null
+let previewCommandHandler: PreviewCommandHandler | null = null
 let storageDisabled = false
 let lastPersistTimestamp = 0
 let snapshotDbPromise: Promise<IDBDatabase | null> | null = null
@@ -122,6 +160,43 @@ function handleChannelMessage(event: MessageEvent<PreviewChannelMessage | undefi
     pendingRuntimeStateRequests.delete(data.requestId)
     clearTimeout(request.timeout)
     request.resolve(data.state)
+    return
+  }
+  if (data.type === 'command-request') {
+    const handler = previewCommandHandler
+    if (!handler || !PREVIEW_COMMAND_METHODS.has(data.method)) {
+      return
+    }
+    void Promise.resolve()
+      .then(() => handler(data.method, data.params))
+      .then((result) => {
+        ensureChannel()?.postMessage({
+          type: 'command-response',
+          requestId: data.requestId,
+          result,
+        } satisfies PreviewCommandResponseEvent)
+      })
+      .catch((error) => {
+        ensureChannel()?.postMessage({
+          type: 'command-response',
+          requestId: data.requestId,
+          error: error instanceof Error ? error.message : String(error),
+        } satisfies PreviewCommandResponseEvent)
+      })
+    return
+  }
+  if (data.type === 'command-response') {
+    const request = pendingPreviewCommands.get(data.requestId)
+    if (!request) {
+      return
+    }
+    pendingPreviewCommands.delete(data.requestId)
+    clearTimeout(request.timeout)
+    if (data.error) {
+      request.reject(new Error(data.error))
+      return
+    }
+    request.resolve(data.result)
   }
 }
 
@@ -279,6 +354,52 @@ export async function requestScenePreviewRuntimeState(
       type: 'runtime-state-request',
       requestId,
     } satisfies PreviewRuntimeStateRequestEvent)
+  })
+}
+
+export function registerScenePreviewCommandHandler(
+  handler: PreviewCommandHandler,
+): () => void {
+  previewCommandHandler = handler
+  ensureChannel()
+  return () => {
+    if (previewCommandHandler === handler) {
+      previewCommandHandler = null
+    }
+  }
+}
+
+export async function requestScenePreviewCommand<TResult = unknown>(
+  method: ScenePreviewCommandMethod,
+  params: Record<string, unknown> = {},
+  timeoutMs = 5000,
+): Promise<TResult | null> {
+  if (!PREVIEW_COMMAND_METHODS.has(method)) {
+    throw new Error(`Unsupported Preview command: ${method}`)
+  }
+  const channelInstance = ensureChannel()
+  if (!channelInstance) {
+    return null
+  }
+  const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  return new Promise<TResult | null>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      pendingPreviewCommands.delete(requestId)
+      resolve(null)
+    }, Math.max(100, timeoutMs))
+    pendingPreviewCommands.set(requestId, {
+      resolve: (value) => resolve(value as TResult),
+      reject,
+      timeout,
+    })
+    channelInstance.postMessage({
+      type: 'command-request',
+      requestId,
+      method,
+      params,
+    } satisfies PreviewCommandRequestEvent)
   })
 }
 

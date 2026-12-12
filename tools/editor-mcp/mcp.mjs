@@ -569,6 +569,88 @@ async function main() {
   )
 
   server.registerTool(
+    HARMONY_AGENT_TOOLS.previewPerformance,
+    {
+      title: 'Inspect Harmony Preview performance',
+      description: 'Read rolling Preview frame timings and render/simulation counters, reset the sample window, or toggle periodic performance logging.',
+      inputSchema: z.object({
+        action: z.enum(['snapshot', 'reset', 'set_logging']).default('snapshot'),
+        enabled: z.boolean().optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => executeTool(() => call('preview.get_performance', args)),
+  )
+
+  server.registerTool(
+    HARMONY_AGENT_TOOLS.previewControl,
+    {
+      title: 'Control Harmony Preview test runtime',
+      description: 'Play or pause Preview, set temporary character test input, capture collision trace frames, or toggle Preview debug overlays. These actions never modify the scene revision.',
+      inputSchema: z.object({
+        action: z.enum(['play', 'pause', 'set_input', 'clear_input', 'set_debug', 'capture_trace']),
+        input: z.object({
+          moveX: z.number().min(-1).max(1).optional(),
+          moveZ: z.number().min(-1).max(1).optional(),
+          turn: z.number().min(-1).max(1).optional(),
+          jump: z.boolean().optional(),
+          run: z.boolean().optional(),
+          crouch: z.boolean().optional(),
+          interact: z.boolean().optional(),
+        }).optional(),
+        durationMs: z.number().int().min(100).max(60000).optional(),
+        traceDurationMs: z.number().int().min(250).max(60000).optional(),
+        debug: z.object({
+          performanceLogging: z.boolean().optional(),
+          rendererStats: z.boolean().optional(),
+          instancingStats: z.boolean().optional(),
+          runtimeBudget: z.boolean().optional(),
+          groundStreamingStats: z.boolean().optional(),
+          meshCollisionStats: z.boolean().optional(),
+          physicsCollisionDebug: z.boolean().optional(),
+        }).optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => executeTool(() => call('preview.control', args)),
+  )
+
+  server.registerTool(
+    HARMONY_AGENT_TOOLS.previewScreenshot,
+    {
+      title: 'Capture Harmony Preview',
+      description: 'Capture the live Preview canvas without downloading a file.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const screenshot = await call('preview.screenshot', {})
+        return {
+          content: [
+            {
+              type: 'image',
+              data: screenshot.base64,
+              mimeType: screenshot.mimeType,
+            },
+            {
+              type: 'text',
+              text: JSON.stringify({
+                sceneId: screenshot.sceneId,
+                snapshotRevision: screenshot.snapshotRevision,
+                width: screenshot.width,
+                height: screenshot.height,
+              }, null, 2),
+            },
+          ],
+        }
+      } catch (error) {
+        return errorResult(error)
+      }
+    },
+  )
+
+  server.registerTool(
     HARMONY_AGENT_TOOLS.screenshot,
     {
       title: 'Capture Harmony viewport',

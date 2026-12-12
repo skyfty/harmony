@@ -3,9 +3,9 @@ import type { SceneNode } from '@schema/core'
 import {
   DEFAULT_RIGIDBODY_COLLIDER_TYPE,
   type RigidbodyPhysicsShape,
-  type RigidbodyVector3Tuple,
 } from '@schema/components'
 import { getCachedModelObject } from '@schema/modelObjectCache'
+import { buildRigidbodyCollisionGeometry } from '@schema/rigidbodyCollisionMesh'
 import {
   buildStoredShapeFromFrameFit,
   fitColliderShapeInFrame,
@@ -95,133 +95,10 @@ export function buildConvexShapeOverlay(params: {
   shape: RigidbodyPhysicsShape
   scale: THREE.Vector3
 }): { geometry: THREE.BufferGeometry; offset: THREE.Vector3 } | null {
-  const { shape, scale } = params
-  const applyScale = shape.applyScale === true
-  const scaleX = applyScale ? scale.x : 1
-  const scaleY = applyScale ? scale.y : 1
-  const scaleZ = applyScale ? scale.z : 1
-  const shapeOffsetTuple = shape.offset ?? [0, 0, 0]
-  const offset = new THREE.Vector3(
-    (shapeOffsetTuple[0] ?? 0) * scaleX,
-    (shapeOffsetTuple[1] ?? 0) * scaleY,
-    (shapeOffsetTuple[2] ?? 0) * scaleZ,
-  )
-  const shapeRotationTuple = shape.rotation ?? [0, 0, 0]
-  const shapeQuaternion = new THREE.Quaternion()
-    .setFromEuler(new THREE.Euler(shapeRotationTuple[0] ?? 0, shapeRotationTuple[1] ?? 0, shapeRotationTuple[2] ?? 0, 'XYZ'))
-    .normalize()
-
-  const positions: number[] = []
-  const indices: number[] = []
-  const pointHelper = new THREE.Vector3()
-  const partOffsetHelper = new THREE.Vector3()
-  const partQuaternionHelper = new THREE.Quaternion()
-
-  const appendPart = (
-    vertices: RigidbodyVector3Tuple[],
-    faces: number[][],
-    partOffset: RigidbodyVector3Tuple | undefined,
-    partRotation: RigidbodyVector3Tuple | undefined,
-  ): boolean => {
-    const sourceVertices = Array.isArray(vertices) ? vertices : []
-    if (sourceVertices.length < 4) {
-      return false
-    }
-    const validVertices: RigidbodyVector3Tuple[] = []
-    for (const vertex of sourceVertices) {
-      if (!Array.isArray(vertex) || vertex.length < 3) {
-        return false
-      }
-      const x = Number(vertex[0])
-      const y = Number(vertex[1])
-      const z = Number(vertex[2])
-      if (![x, y, z].every((value) => Number.isFinite(value))) {
-        return false
-      }
-      validVertices.push([x, y, z])
-    }
-    const baseIndex = positions.length / 3
-    const partOffsetTuple = partOffset ?? [0, 0, 0]
-    partOffsetHelper.set(
-      (partOffsetTuple[0] ?? 0) * scaleX,
-      (partOffsetTuple[1] ?? 0) * scaleY,
-      (partOffsetTuple[2] ?? 0) * scaleZ,
-    ).applyQuaternion(shapeQuaternion)
-    const partRotationTuple = partRotation ?? [0, 0, 0]
-    partQuaternionHelper
-      .setFromEuler(new THREE.Euler(partRotationTuple[0] ?? 0, partRotationTuple[1] ?? 0, partRotationTuple[2] ?? 0, 'XYZ'))
-      .normalize()
-    validVertices.forEach((vertex) => {
-      pointHelper
-        .set(vertex[0] * scaleX, vertex[1] * scaleY, vertex[2] * scaleZ)
-        .applyQuaternion(partQuaternionHelper)
-        .applyQuaternion(shapeQuaternion)
-        .add(partOffsetHelper)
-      positions.push(pointHelper.x, pointHelper.y, pointHelper.z)
-    })
-    if (!Array.isArray(faces)) {
-      return true
-    }
-    faces.forEach((face) => {
-      if (!Array.isArray(face) || face.length < 3) {
-        return
-      }
-      const first = Math.trunc(Number(face[0]))
-      if (!Number.isInteger(first) || first < 0 || first >= validVertices.length) {
-        return
-      }
-      for (let index = 1; index + 1 < face.length; index += 1) {
-        const b = Math.trunc(Number(face[index]))
-        const c = Math.trunc(Number(face[index + 1]))
-        if (!Number.isInteger(b) || !Number.isInteger(c)) {
-          continue
-        }
-        if (b < 0 || c < 0 || b >= validVertices.length || c >= validVertices.length) {
-          continue
-        }
-        indices.push(baseIndex + first, baseIndex + b, baseIndex + c)
-      }
-    })
-    return true
-  }
-
-  if (shape.kind === 'static-mesh') {
-    const baseIndex = positions.length / 3
-    shape.vertices.forEach((vertex) => {
-      pointHelper
-        .set(vertex[0] * scaleX, vertex[1] * scaleY, vertex[2] * scaleZ)
-        .applyQuaternion(shapeQuaternion)
-        .add(offset)
-      positions.push(pointHelper.x, pointHelper.y, pointHelper.z)
-    })
-    shape.indices.forEach((vertexIndex) => {
-      const index = Math.trunc(vertexIndex)
-      if (Number.isInteger(index) && index >= 0 && index < shape.vertices.length) {
-        indices.push(baseIndex + index)
-      }
-    })
-  } else if (shape.kind === 'convex') {
-    appendPart(shape.vertices, shape.faces, undefined, undefined)
-  } else if (shape.kind === 'convex-mesh') {
-    const parts = Array.isArray(shape.parts) ? shape.parts : []
-    parts.forEach((part) => {
-      appendPart(part.vertices, part.faces, part.offset, part.rotation)
-    })
-  } else {
-    return null
-  }
-
-  if (positions.length < 9 || indices.length < 3) {
-    return null
-  }
-
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  geometry.setIndex(indices)
-  geometry.computeVertexNormals()
-  geometry.computeBoundingBox()
-  geometry.computeBoundingSphere()
-  return { geometry, offset }
+  return buildRigidbodyCollisionGeometry({
+    shape: params.shape,
+    scale: params.scale,
+  })
 }
 
 export function constrainColliderGroupTransform(

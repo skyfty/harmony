@@ -81,6 +81,9 @@ export interface HarmonyAgentCapabilities {
   screenshots: boolean
   previewRefresh: boolean
   previewState: boolean
+  previewControl: boolean
+  previewPerformance: boolean
+  previewScreenshot: boolean
   maxOperations: number
   maxRequestBytes: number
   maxAssetImportBytes: number
@@ -664,6 +667,139 @@ export interface HarmonyPreviewCollisionTraceEntry {
   verticalCorrection: number
 }
 
+export interface HarmonyPreviewFrameTimingSummary {
+  avgMs: number
+  p50Ms: number
+  p95Ms: number
+  maxMs: number
+  longFrameCount: number
+}
+
+export interface HarmonyPreviewPerformanceSnapshot {
+  available: boolean
+  timestamp: string
+  sampleCount: number
+  fps: number
+  frame: HarmonyPreviewFrameTimingSummary
+  render: {
+    calls: number
+    triangles: number
+    points: number
+    lines: number
+    geometries: number
+    textures: number
+    width: number
+    height: number
+    pixelRatio: number
+  }
+  scene: {
+    objectCount: number
+    meshCount: number
+    instancedMeshCount: number
+    instancedInstanceCount: number
+    modelInstancingEligibleNodeCount: number
+  }
+  simulation: {
+    playing: boolean
+    physicsEnabled: boolean
+    physicsNeedsStep: boolean
+    physicsPending: boolean
+    totalMs: number
+    componentMs: number
+    characterMs: number
+    animationMs: number
+    footIKMs: number
+    cameraSystemsMs: number
+    physicsStepMs: number
+    renderMs: number
+  }
+  physics: HarmonyPreviewPhysicsRuntimeState
+}
+
+export interface HarmonyPreviewPhysicsRuntimeState {
+  bodyCount: number
+  staticBodyCount: number
+  dynamicBodyCount: number
+  kinematicBodyCount: number
+  vehicleCount: number
+  characterCount: number
+  needsStep: boolean
+  pending: boolean
+  lastStepMs: number
+}
+
+export interface HarmonyPreviewDebugState {
+  performanceLogging: boolean
+  traceCaptureRemainingMs: number
+  rendererStats: boolean
+  instancingStats: boolean
+  runtimeBudget: boolean
+  groundStreamingStats: boolean
+  meshCollisionStats: boolean
+  physicsCollisionDebug: boolean
+}
+
+export interface HarmonyPreviewTestInput {
+  moveX: number
+  moveZ: number
+  turn: number
+  jump: boolean
+  run: boolean
+  crouch: boolean
+  interact: boolean
+}
+
+export type HarmonyPreviewControlAction =
+  | 'play'
+  | 'pause'
+  | 'set_input'
+  | 'clear_input'
+  | 'set_debug'
+  | 'capture_trace'
+
+export interface HarmonyPreviewControlRequest {
+  action: HarmonyPreviewControlAction
+  input?: Partial<HarmonyPreviewTestInput>
+  durationMs?: number
+  traceDurationMs?: number
+  debug?: Partial<Pick<
+    HarmonyPreviewDebugState,
+    | 'performanceLogging'
+    | 'rendererStats'
+    | 'instancingStats'
+    | 'runtimeBudget'
+    | 'groundStreamingStats'
+    | 'meshCollisionStats'
+    | 'physicsCollisionDebug'
+  >>
+}
+
+export interface HarmonyPreviewControlResult {
+  changed: boolean
+  action: HarmonyPreviewControlAction
+  playing: boolean
+  debug: HarmonyPreviewDebugState
+}
+
+export interface HarmonyPreviewPerformanceRequest {
+  action: 'snapshot' | 'reset' | 'set_logging'
+  enabled?: boolean
+}
+
+export interface HarmonyPreviewPerformanceResult {
+  changed: boolean
+  performance: HarmonyPreviewPerformanceSnapshot
+}
+
+export interface HarmonyPreviewScreenshotResult {
+  mimeType: 'image/png' | 'image/jpeg'
+  base64: string
+  width: number
+  height: number
+  sceneId: string | null
+  snapshotRevision: number
+}
+
 export interface HarmonyPreviewRuntimeState {
   available: boolean
   timestamp: string
@@ -674,6 +810,8 @@ export interface HarmonyPreviewRuntimeState {
   playing: boolean
   physicsEnabled: boolean
   physicsBridgeLoaded: boolean
+  physics: HarmonyPreviewPhysicsRuntimeState
+  performance: HarmonyPreviewPerformanceSnapshot
   controlledCharacter: HarmonyPreviewControlledCharacterState | null
   input: {
     moveX: number
@@ -828,6 +966,9 @@ export const HARMONY_AGENT_METHODS = {
   save: 'scene.save',
   previewRefresh: 'preview.refresh',
   previewState: 'preview.get_state',
+  previewControl: 'preview.control',
+  previewPerformance: 'preview.get_performance',
+  previewScreenshot: 'preview.screenshot',
   screenshot: 'viewport.screenshot',
   cameraGet: 'camera.get',
   cameraSet: 'camera.set',
@@ -851,6 +992,9 @@ export const HARMONY_AGENT_TOOLS = {
   save: 'harmony_save_scene',
   previewRefresh: 'harmony_preview_refresh',
   previewState: 'harmony_preview_state',
+  previewControl: 'harmony_preview_control',
+  previewPerformance: 'harmony_preview_performance',
+  previewScreenshot: 'harmony_preview_screenshot',
   screenshot: 'harmony_viewport_screenshot',
   camera: 'harmony_camera_control',
   tool: 'harmony_tool_control',

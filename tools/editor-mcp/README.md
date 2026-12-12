@@ -74,6 +74,9 @@ Generic writes:
 - `harmony_save_scene`
 - `harmony_preview_refresh`
 - `harmony_preview_state`
+- `harmony_preview_performance`
+- `harmony_preview_control`
+- `harmony_preview_screenshot`
 
 `harmony_asset_reference_repair` runs in `preview` mode by default and lists safe derived-reference repairs without changing the scene. `apply` requires `expectedRevision` and atomically updates stale Surface Image albedo references or instanced-node source references in one undoable revision. References with no resolved authoritative asset remain listed as unresolved instead of being guessed.
 
@@ -99,7 +102,9 @@ Component schemas report whether a component uses generic or domain editing. Gen
 
 `harmony_preview_refresh` broadcasts the current in-memory scene to open Preview and SceneViewer tabs without changing the scene revision. Use it before runtime-only interaction checks when the browser cannot enter Preview through the Editor button.
 
-`harmony_preview_state` requests a read-only runtime snapshot from an open Preview tab over the same BroadcastChannel. It reports scene readiness, playback and physics state, the controlled character's owner and kinematic position/velocity, recent ground/collision diagnostics, the actual Three.js camera pose, and the number of kinematic collision meshes. Its bounded `collision.characterTrace` includes moving-input frames and sparse idle samples with support and collision node IDs, mesh names, normals, penetration depths, position deltas, and vertical corrections for diagnosing blocked character movement.
+`harmony_preview_state` requests a read-only runtime snapshot from an open Preview tab over the same BroadcastChannel. It reports scene readiness, playback and physics state, rolling performance timings, the controlled character's owner and kinematic position/velocity, recent ground/collision diagnostics, the actual Three.js camera pose, and the number of kinematic collision meshes. Use `harmony_preview_control` with `capture_trace` before a movement test; the bounded `collision.characterTrace` then includes input frames with support and collision node IDs, mesh names, normals, penetration depths, position deltas, and vertical corrections.
+
+`harmony_preview_performance` reads rolling FPS/frame-time and render/simulation counters, resets the sample window, or enables rate-limited performance logging. `harmony_preview_control` can temporarily play/pause Preview, inject bounded test input, arm character collision tracing, and toggle debug overlays without changing the scene revision. `harmony_preview_screenshot` returns the live Preview canvas directly.
 
 `harmony_camera_control` can read the live Three.js camera or set position, target, FOV, distance, orbit angles, projection, navigation mode, and named presets. `harmony_tool_control` reads and activates the same transform and viewport build tools exposed by the Editor UI.
 

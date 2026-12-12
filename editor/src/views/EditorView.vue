@@ -54,6 +54,7 @@ import { estimateEditorProjectRuntimeBudget } from '@/utils/runtimeResourceBudge
 import type { ScenePackageSourceScene } from '@/utils/scenePackageSource'
 import {
   broadcastScenePreviewUpdate,
+  requestScenePreviewCommand,
   requestScenePreviewRuntimeState,
 } from '@/utils/previewChannel'
 import { generateUuid } from '@/utils/uuid'
@@ -1115,6 +1116,7 @@ useEditorAgentBridgeLifecycle({
   captureScreenshot: captureViewportScreenshot,
   refreshPreview: broadcastCurrentScenePreview,
   getPreviewState: requestScenePreviewRuntimeState,
+  commandPreview: requestScenePreviewCommand,
 })
 
 

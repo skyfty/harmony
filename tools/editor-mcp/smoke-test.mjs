@@ -38,6 +38,9 @@ try {
     'harmony_save_scene',
     'harmony_preview_refresh',
     'harmony_preview_state',
+    'harmony_preview_performance',
+    'harmony_preview_control',
+    'harmony_preview_screenshot',
     'harmony_viewport_screenshot',
     'harmony_camera_control',
     'harmony_tool_control',
@@ -88,6 +91,24 @@ try {
   const toolStatePayload = JSON.parse(toolStateText)
   if (!toolStatePayload.activeTransformTool || !Array.isArray(toolStatePayload.availableBuildTools)) {
     throw new Error(`Tool state is invalid: ${toolStateText}`)
+  }
+  let previewPerformance = null
+  try {
+    console.error('[smoke] sampling Preview performance')
+    const performance = await client.callTool({
+      name: 'harmony_preview_performance',
+      arguments: { action: 'snapshot' },
+    })
+    if (!performance.isError) {
+      const performanceText = performance.content?.find((entry) => entry.type === 'text')?.text ?? ''
+      const performancePayload = JSON.parse(performanceText)
+      previewPerformance = performancePayload.performance
+      if (!previewPerformance || !previewPerformance.frame || !previewPerformance.physics) {
+        throw new Error(`Preview performance response is invalid: ${performanceText}`)
+      }
+    }
+  } catch (error) {
+    console.error(`[smoke] Preview performance unavailable: ${error instanceof Error ? error.message : String(error)}`)
   }
   console.error('[smoke] querying scene')
   const query = await client.callTool({
@@ -402,6 +423,8 @@ try {
     cameraProjection: cameraPayload.projection,
     activeTransformTool: toolStatePayload.activeTransformTool,
     activeBuildTool: toolStatePayload.activeBuildTool,
+    previewFps: previewPerformance?.fps ?? null,
+    previewPhysicsNeedsStep: previewPerformance?.physics?.needsStep ?? null,
     writeResult,
   }, null, 2))
 } finally {
