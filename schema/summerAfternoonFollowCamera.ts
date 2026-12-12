@@ -365,16 +365,30 @@ export class SummerAfternoonCameraObstacleConstraint {
       const hit = this.query.raycast(params.desiredTarget, direction, fullDistance)
       let targetDistance = fullDistance
       if (hit) {
-        targetDistance = Math.min(
-          fullDistance,
-          Math.max(
-            Math.max(0.05, colliderRadius) * this.minimumColliderScale,
-            hit.distance * this.distanceRatio,
-          ),
+        const obstacleSafeDistance = Math.max(
+          0.05,
+          hit.distance * this.distanceRatio,
         )
+        const capsuleFloor =
+          Math.max(0.05, colliderRadius) * this.minimumColliderScale
+        // The obstacle is a hard upper bound. Prefer the capsule floor when it
+        // still leaves the camera in front of the blocker, but never use it to
+        // push the camera through a nearby wall.
+        targetDistance = Math.min(fullDistance, obstacleSafeDistance)
+        if (capsuleFloor <= obstacleSafeDistance) {
+          targetDistance = Math.max(targetDistance, capsuleFloor)
+        }
       }
 
-      if (!this.initialized || immediate || params.deltaSeconds <= 0) {
+      if (
+        !this.initialized
+        || immediate
+        || params.deltaSeconds <= 0
+        || targetDistance < this.currentDistance
+      ) {
+        // Pulling inward is a collision correction, so it must complete on the
+        // frame the blocker is detected. Smoothing this step renders the camera
+        // inside the wall while the arm catches up.
         this.currentDistance = targetDistance
         this.initialized = true
       } else {
@@ -383,6 +397,7 @@ export class SummerAfternoonCameraObstacleConstraint {
           params.deltaSeconds,
         )
         this.currentDistance += (targetDistance - this.currentDistance) * alpha
+        this.currentDistance = Math.min(this.currentDistance, targetDistance)
       }
 
       params.camera.position

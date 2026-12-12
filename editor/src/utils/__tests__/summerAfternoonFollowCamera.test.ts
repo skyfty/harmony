@@ -172,6 +172,20 @@ describe('Summer Afternoon camera blocker raycast', () => {
 })
 
 describe('Summer Afternoon camera obstacle constraint', () => {
+  it('leaves an unobstructed follow pose at the full arm distance', () => {
+    const query = new SummerAfternoonCameraBlockerQuery()
+    const constraint = new SummerAfternoonCameraObstacleConstraint(query)
+    const camera = new THREE.PerspectiveCamera()
+    const target = new THREE.Vector3(0, 1, 0)
+    const desiredPosition = new THREE.Vector3(0, 2, -5.75)
+    const pose = createPose(camera, target, desiredPosition)
+
+    constraint.createPoseConstraint(0.35)(pose)
+
+    expect(camera.position.distanceTo(desiredPosition)).toBeLessThan(1e-10)
+    query.dispose()
+  })
+
   it('pulls the arm to 90 percent of the hit distance with the capsule floor', () => {
     const query = new SummerAfternoonCameraBlockerQuery()
     const blocker = createBlocker(-3)
@@ -194,7 +208,38 @@ describe('Summer Afternoon camera obstacle constraint', () => {
     query.dispose()
   })
 
-  it('never pulls the camera inside 1.25 times the character capsule radius', () => {
+  it('pulls in immediately on the first blocked frame instead of easing through the wall', () => {
+    const query = new SummerAfternoonCameraBlockerQuery()
+    const constraint = new SummerAfternoonCameraObstacleConstraint(query)
+    const camera = new THREE.PerspectiveCamera()
+    const target = new THREE.Vector3(0, 1, 0)
+    const desiredPosition = new THREE.Vector3(0, 2, -5.75)
+    const pose = createPose(camera, target, desiredPosition)
+    const applyConstraint = constraint.createPoseConstraint(0.35)
+    pose.deltaSeconds = 1 / 60
+
+    applyConstraint(pose)
+    expect(camera.position.distanceTo(target))
+      .toBeCloseTo(target.distanceTo(desiredPosition), 5)
+
+    const blocker = createBlocker(-3)
+    query.setBlockers([blocker])
+    const direction = desiredPosition.clone().sub(target).normalize()
+    const hitDistance = query.raycast(
+      target,
+      direction,
+      target.distanceTo(desiredPosition),
+    )!.distance
+    applyConstraint(pose)
+
+    expect(camera.position.distanceTo(target)).toBeCloseTo(
+      hitDistance * SUMMER_AFTERNOON_CAMERA_OBSTACLE_DISTANCE_RATIO,
+      5,
+    )
+    query.dispose()
+  })
+
+  it('keeps the wall bound when the capsule floor would place the camera beyond it', () => {
     const query = new SummerAfternoonCameraBlockerQuery()
     const blocker = createBlocker(-0.55)
     query.setBlockers([blocker])
@@ -203,12 +248,62 @@ describe('Summer Afternoon camera obstacle constraint', () => {
     const target = new THREE.Vector3(0, 1, 0)
     const desiredPosition = new THREE.Vector3(0, 2, -5.75)
     const pose = createPose(camera, target, desiredPosition)
+    const direction = desiredPosition.clone().sub(target).normalize()
+    const hitDistance = query.raycast(
+      target,
+      direction,
+      target.distanceTo(desiredPosition),
+    )!.distance
 
     constraint.createPoseConstraint(0.5, true)(pose)
 
-    expect(camera.position.distanceTo(target)).toBeCloseTo(0.625, 5)
+    expect(camera.position.distanceTo(target)).toBeCloseTo(
+      hitDistance * SUMMER_AFTERNOON_CAMERA_OBSTACLE_DISTANCE_RATIO,
+      5,
+    )
+    expect(camera.position.distanceTo(target)).toBeLessThan(0.625)
     query.dispose()
   })
+
+  it.each([60, 120])(
+    'never crosses the wall while the character approaches it at %i FPS',
+    (fps) => {
+      const query = new SummerAfternoonCameraBlockerQuery()
+      const blocker = createBlocker(-3)
+      query.setBlockers([blocker])
+      const constraint = new SummerAfternoonCameraObstacleConstraint(query)
+      const applyConstraint = constraint.createPoseConstraint(0.35)
+      const camera = new THREE.PerspectiveCamera()
+      const target = new THREE.Vector3(0, 1, 0)
+      const desiredPosition = new THREE.Vector3()
+      const followOffset = new THREE.Vector3(0, 1, -5.75)
+      const deltaSeconds = 1 / fps
+      const wallNearFace = -2.75
+
+      for (let frame = 1; frame <= fps; frame += 1) {
+        target.z = -2 * (frame / fps)
+        desiredPosition.copy(target).add(followOffset)
+        const pose = createPose(camera, target, desiredPosition)
+        pose.deltaSeconds = deltaSeconds
+        applyConstraint(pose)
+
+        const direction = desiredPosition.clone().sub(target).normalize()
+        const hit = query.raycast(
+          target,
+          direction,
+          target.distanceTo(desiredPosition),
+        )
+        if (hit) {
+          const safeDistance = hit.distance
+            * SUMMER_AFTERNOON_CAMERA_OBSTACLE_DISTANCE_RATIO
+          expect(camera.position.distanceTo(target))
+            .toBeLessThanOrEqual(safeDistance + 1e-6)
+        }
+        expect(camera.position.z).toBeGreaterThan(wallNearFace)
+      }
+      query.dispose()
+    },
+  )
 
   it('recovers toward the full arm after blockers are cleared', () => {
     const query = new SummerAfternoonCameraBlockerQuery()
