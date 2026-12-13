@@ -243,6 +243,8 @@ export type PhysicsCharacterInputCommand = {
   jump: boolean
   /** Explicit locomotion tier for digital/keyboard controls. */
   gait?: PhysicsCharacterGait
+  /** Runtime-only multiplier for this character's horizontal movement speed. */
+  speedScale?: number
   crouch: boolean
   interact: boolean
   resetState?: boolean

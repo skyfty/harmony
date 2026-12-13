@@ -572,10 +572,9 @@ async function main() {
     HARMONY_AGENT_TOOLS.previewPerformance,
     {
       title: 'Inspect Harmony Preview performance',
-      description: 'Read rolling Preview frame timings and render/simulation counters, reset the sample window, or toggle periodic performance logging.',
+      description: 'Read rolling Preview frame timings and render/simulation counters, or reset the sample window.',
       inputSchema: z.object({
-        action: z.enum(['snapshot', 'reset', 'set_logging']).default('snapshot'),
-        enabled: z.boolean().optional(),
+        action: z.enum(['snapshot', 'reset']).default('snapshot'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
@@ -601,7 +600,6 @@ async function main() {
         durationMs: z.number().int().min(100).max(60000).optional(),
         traceDurationMs: z.number().int().min(250).max(60000).optional(),
         debug: z.object({
-          performanceLogging: z.boolean().optional(),
           rendererStats: z.boolean().optional(),
           instancingStats: z.boolean().optional(),
           runtimeBudget: z.boolean().optional(),

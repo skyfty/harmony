@@ -56,6 +56,8 @@ import {
   clonePlanningImagesComponentProps,
   CHARACTER_CONTROLLER_COMPONENT_TYPE,
   clampCharacterControllerComponentProps,
+  CAMERA_ZONE_COMPONENT_TYPE,
+  clampCameraZoneComponentProps,
 } from '@schema/components'
 import {resolveBoundaryWallReferenceNodeId} from '@schema/boundaryWallReference'
 
@@ -155,6 +157,14 @@ export function normalizeNodeComponents(
     normalized[CHARACTER_CONTROLLER_COMPONENT_TYPE] = {
       ...characterController,
       props: clampCharacterControllerComponentProps(characterController.props),
+    }
+  }
+
+  const cameraZone = normalized[CAMERA_ZONE_COMPONENT_TYPE]
+  if (cameraZone?.props) {
+    normalized[CAMERA_ZONE_COMPONENT_TYPE] = {
+      ...cameraZone,
+      props: clampCameraZoneComponentProps(cameraZone.props),
     }
   }
 

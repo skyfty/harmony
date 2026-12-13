@@ -43,6 +43,7 @@ const AGENT_DOMAIN_BY_COMPONENT_TYPE: Record<string, HarmonyAgentDomain> = {
   behavior: 'behavior',
   billboard: 'builder',
   boundaryWall: 'builder',
+  cameraZone: 'builder',
   characterController: 'actor',
   cityGenerator: 'builder',
   displayBoard: 'builder',

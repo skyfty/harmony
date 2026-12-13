@@ -428,7 +428,6 @@ async function executeRequest(
       if (
         request.action !== 'snapshot'
         && request.action !== 'reset'
-        && request.action !== 'set_logging'
       ) {
         throw new AgentBridgeError('BAD_REQUEST', 'Invalid Preview performance action')
       }

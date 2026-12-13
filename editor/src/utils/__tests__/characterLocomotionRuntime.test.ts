@@ -40,7 +40,11 @@ type LegacyCharacterControllerProps = Partial<CharacterControllerComponentProps>
   sprintSpeed?: number
 }
 
-function simulateHorizontalSpeed(gait: PhysicsCharacterGait, magnitude = 1): number {
+function simulateHorizontalSpeed(
+  gait: PhysicsCharacterGait,
+  magnitude = 1,
+  speedScale = 1,
+): number {
   const state = createPhysicsCharacterMotorState(0)
   for (let index = 0; index < 180; index += 1) {
     stepPhysicsCharacterMotor(characterDesc, state, {
@@ -49,6 +53,7 @@ function simulateHorizontalSpeed(gait: PhysicsCharacterGait, magnitude = 1): num
       yaw: 0,
       jump: false,
       gait,
+      speedScale,
       crouch: false,
       deltaSeconds: 1 / 60,
       gravityY: -9.8,
@@ -78,12 +83,17 @@ describe('character locomotion runtime', () => {
     expect(resolveCharacterControlSpeed(characterProps, 0.25)).toBeCloseTo(1.2, 5)
     expect(resolveCharacterControlSpeed(characterProps, 0.5)).toBeCloseTo(2.4, 5)
     expect(resolveCharacterControlSpeed(characterProps, 1)).toBeCloseTo(5.2, 5)
+    expect(resolveCharacterControlSpeed(characterProps, 1, { gait: 'walk' }, 0.7)).toBeCloseTo(1.68, 5)
+    expect(resolveCharacterControlSpeed(characterProps, 1, { gait: 'run' }, 0.7)).toBeCloseTo(3.64, 5)
   })
 
   it('accelerates the physics motor to each selected gait speed', () => {
     expect(simulateHorizontalSpeed('walk')).toBeCloseTo(2.4, 1)
     expect(simulateHorizontalSpeed('run')).toBeCloseTo(5.2, 1)
     expect(simulateHorizontalSpeed('analog', 0.25)).toBeCloseTo(1.2, 1)
+    expect(simulateHorizontalSpeed('walk', 1, 0.7)).toBeCloseTo(1.68, 1)
+    expect(simulateHorizontalSpeed('run', 1, 0.7)).toBeCloseTo(3.64, 1)
+    expect(simulateHorizontalSpeed('analog', 0.5, 0.7)).toBeCloseTo(1.68, 1)
   })
 
   it('applies hysteresis around the analog walk/run threshold', () => {

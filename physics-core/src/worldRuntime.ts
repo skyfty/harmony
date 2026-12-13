@@ -397,6 +397,7 @@ export abstract class PhysicsWorldBase<
         turnRateRadiansPerSecond: input.turnRateRadiansPerSecond,
         jump: input.jump,
         gait: input.gait,
+        speedScale: input.speedScale,
         crouch: input.crouch,
         interact: input.interact,
         deltaSeconds,

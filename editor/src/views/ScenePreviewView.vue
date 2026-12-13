@@ -75,6 +75,7 @@ import type { WatchRestorePositionSource } from '@schema/core'
 import {
 	GUIDE_ROUTE_COMPONENT_TYPE,
 	cameraBlockerComponentDefinition,
+	cameraZoneComponentDefinition,
 	VIEW_POINT_COMPONENT_TYPE,
 	applyViewPointCameraProjection,
 	clampGuideRouteComponentProps,
@@ -160,10 +161,6 @@ import type {
 	HarmonyPreviewScreenshotResult,
 	HarmonyPreviewTestInput,
 } from '@schema/editorAgentProtocol'
-import {
-	isNonPhysicsCollisionDebugEnabled,
-	logNonPhysicsCollisionDebug,
-} from '@schema/nonPhysicsCollisionDebug'
 import type { SceneExportOptions } from '@/types/scene-export'
 import type { StoredSceneDocument } from '@/types/stored-scene-document'
 import RuntimeBudgetPanel from '@/components/common/RuntimeBudgetPanel.vue'
@@ -507,6 +504,10 @@ import {
 } from '@schema/motion'
 import type { FollowCameraMotionState, VehicleDriveRuntimeState, VehicleDriveVehicle } from '@schema/motion'
 import type { CameraFollowPlacement } from '@harmony/schema/followCameraController'
+import {
+	applyCameraZoneFastFollow,
+	CameraZoneRuntime,
+} from '@schema/cameraZoneRuntime'
 import { createBridgeVehicleProxy } from '@schema/motion'
 import { createBridgePhysicsBodyProxy } from '@schema/bridgePhysicsBodyProxy'
 import type { AutoTourCameraRouteData } from '@harmony/schema/autoTourCameraAvoidanceController'
@@ -837,10 +838,7 @@ const isRendererDebugVisible = ref(false)
 const isInstancingDebugVisible = ref(false)
 const isGroundChunkStatsVisible = ref(false)
 const isRuntimeBudgetPanelVisible = ref(false)
-let previewPerformanceLoggingEnabled = false
 let previewTraceCaptureUntilMs = 0
-let previewPerformanceLogAt = Number.NEGATIVE_INFINITY
-let previewSlowFrameLogAt = Number.NEGATIVE_INFINITY
 const previewTestInput: HarmonyPreviewTestInput & {
 	active: boolean
 	expiresAtMs: number
@@ -2244,6 +2242,7 @@ previewComponentManager.registerDefinition(waterComponentDefinition)
 previewComponentManager.registerDefinition(behaviorComponentDefinition)
 previewComponentManager.registerDefinition(characterControllerComponentDefinition)
 previewComponentManager.registerDefinition(cameraBlockerComponentDefinition)
+previewComponentManager.registerDefinition(cameraZoneComponentDefinition)
 previewComponentManager.registerDefinition(lodComponentDefinition)
 previewComponentManager.registerDefinition(guideRouteComponentDefinition)
 previewComponentManager.registerDefinition(autoTourComponentDefinition)
@@ -4457,6 +4456,7 @@ const vehicleDriveCameraFollowState = {
 const characterFollowCameraState = createCameraFollowState()
 const characterFollowCameraController = new FollowCameraController()
 const characterFollowCameraMotionState: FollowCameraMotionState = createFollowCameraMotionState()
+const characterCameraZoneRuntime = new CameraZoneRuntime()
 const characterCameraBlockerQuery = new SummerAfternoonCameraBlockerQuery()
 const characterCameraBlockerSource = new SummerAfternoonCameraBlockerSource(characterCameraBlockerQuery)
 const characterCameraObstacleConstraint = new SummerAfternoonCameraObstacleConstraint(characterCameraBlockerQuery)
@@ -8858,6 +8858,7 @@ function resetCharacterFollowCameraState(): void {
 	characterFollowGroundNormalScratch.set(0, 1, 0)
 	resetCameraFollowState(characterFollowCameraState)
 	resetFollowCameraMotionState(characterFollowCameraMotionState)
+	characterCameraZoneRuntime.reset()
 	characterCameraBlockerSource.reset()
 	characterCameraObstacleConstraint.reset()
 	resetCharacterNavigationControllerState(characterNavigationControllerState, characterInputYaw)
@@ -9509,13 +9510,31 @@ function updateCharacterFollowCamera(
 		protagonistObject,
 		characterFollowAnchorPosition,
 	)
-	const characterFollowCameraOffset = resolveCharacterFollowCameraOffset(characterFollowCameraOffsetScratch)
 	const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId)
+	const activeCameraZone = characterAutoTourActive
+		? null
+		: characterCameraZoneRuntime.resolve(currentDocument?.nodes ?? null, anchorWorld)
+	const characterFollowCameraOffset = activeCameraZone
+		? resolveBackFollowCameraLocalOffset(
+				characterFollowCameraOffsetScratch,
+				activeCameraZone.props.cameraDistance,
+				activeCameraZone.props.cameraHeight,
+			)
+		: resolveCharacterFollowCameraOffset(characterFollowCameraOffsetScratch)
+	const effectiveFollowPlacement = activeCameraZone
+		? {
+				...followPlacement,
+				distance: activeCameraZone.props.cameraDistance,
+				heightOffset: activeCameraZone.props.cameraHeight,
+				targetLift: activeCameraZone.props.targetLift,
+				targetForward: activeCameraZone.props.targetForward,
+			}
+		: followPlacement
 	characterCameraBlockerSource.sync(
 		currentDocument,
 		(nodeId) => nodeObjectMap.get(nodeId) ?? null,
 	)
-	const characterFollowTuning = characterAutoTourActive
+	let characterFollowTuning = characterAutoTourActive
 		? createAutoTourFollowCameraTuning({
 				headingLerpSpeed: characterSteeringActive
 					? Math.max(characterCameraChaseHeadingSpeed, 1e-4)
@@ -9533,11 +9552,17 @@ function updateCharacterFollowCamera(
 				targetLerpSpeed: SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
 				positionLerpSpeed: 0,
 			}
+	if (activeCameraZone) {
+		characterFollowTuning = applyCameraZoneFastFollow(
+			characterFollowTuning,
+			activeCameraZone.props.fastFollowEnabled,
+		)
+	}
 	const updated = updateBackFollowCamera({
 		controller: characterFollowCameraController,
 		motion: characterFollowCameraMotionState,
 		follow: characterFollowCameraState,
-		placement: followPlacement,
+		placement: effectiveFollowPlacement,
 		anchorWorld,
 		desiredForwardWorld,
 		velocityWorld: motionTelemetry?.hasSample ? motionTelemetry.worldLinearVelocity : null,
@@ -9557,6 +9582,7 @@ function updateCharacterFollowCamera(
 			: characterCameraObstacleConstraint.createPoseConstraint(
 					resolveDefaultControlledCharacterComponentProps()?.colliderRadius ?? 0.35,
 					immediate,
+					activeCameraZone?.props.obstaclePullInRatio ?? 1,
 				),
 	})
 	if (updated) {
@@ -10419,7 +10445,7 @@ function acquireCharacterBehaviorPoseLock(
 		fallbackQuaternion,
 		poseOffset,
 		applyWorldPose: (position, quaternion) => {
-			applyMoveToSubjectWorldPose(ownerNodeId, position, quaternion, { log: false })
+			applyMoveToSubjectWorldPose(ownerNodeId, position, quaternion)
 		},
 	})
 	if (!acquired) {
@@ -10513,7 +10539,6 @@ function releaseCharacterBehaviorPoseLock(token: string, restorePosition = true)
 					exitState.ownerNodeId,
 					exitPose.position,
 					alignedQuaternion,
-					{ log: false },
 				)
 			} else {
 				console.warn('[ScenePreview] Character pose exit could not resolve a safe standing pose.', {
@@ -10682,12 +10707,9 @@ function applyMoveToSubjectWorldPose(
 	subjectNodeId: string,
 	worldPosition: THREE.Vector3,
 	worldQuaternion: THREE.Quaternion,
-	options: { log?: boolean } = {},
 ): void {
 	const binding = resolveMoveToSubjectBinding(subjectNodeId)
 	const bindingKind = binding?.bindingKind ?? 'none'
-	const log = options.log === false ? () => {} : logWatchRestore
-	log(`worldPose.apply.begin nodeId=${subjectNodeId} bindingKind=${bindingKind} hasBody=${Boolean(binding?.body)} hasBindingObject=${Boolean(binding?.object)} pos=${formatWatchRestoreVec3(worldPosition)} quat=${formatWatchRestoreQuat(worldQuaternion)}`)
 	if (binding?.body) {
 		applyMoveToPhysicsBodyWorldPose({
 			body: binding.body,
@@ -10705,12 +10727,10 @@ function applyMoveToSubjectWorldPose(
 		if (bindingKind === 'character') {
 			syncMoveToCharacterControllerYaw(subjectNodeId, worldQuaternion)
 		}
-		log(`worldPose.apply.done path=body nodeId=${subjectNodeId}`)
 		return
 	}
 	const object = resolveMoveToSubjectObject(subjectNodeId)
 	if (!object) {
-		log(`worldPose.apply.fail reason=no-subject-object nodeId=${subjectNodeId}`)
 		return
 	}
 	applyMoveToObjectWorldPose(object, worldPosition, worldQuaternion)
@@ -10726,7 +10746,6 @@ function applyMoveToSubjectWorldPose(
 	if (bindingKind === 'character') {
 		syncMoveToCharacterControllerYaw(subjectNodeId, worldQuaternion)
 	}
-	log(`worldPose.apply.done path=object nodeId=${subjectNodeId}`)
 }
 
 function applyMoveToCameraTargetPose(targetPose: ReturnType<typeof buildMoveToTargetPose>): void {
@@ -10740,24 +10759,6 @@ function applyMoveToCameraTargetPose(targetPose: ReturnType<typeof buildMoveToTa
 		mapControls.target.copy(placement.lookAt)
 		mapControls.update()
 	}
-}
-
-function formatWatchRestoreVec3(value: THREE.Vector3): string {
-	return `(${value.x.toFixed(3)},${value.y.toFixed(3)},${value.z.toFixed(3)})`
-}
-
-function formatWatchRestoreQuat(value: THREE.Quaternion): string {
-	return `(${value.x.toFixed(3)},${value.y.toFixed(3)},${value.z.toFixed(3)},${value.w.toFixed(3)})`
-}
-
-function formatWatchRestoreStoreKeys(): string {
-	const keys = Array.from(watchRestorePoseStore.snapshots.keys())
-	return keys.length ? keys.join('|') : '-'
-}
-
-/** Shared diagnostic logger (always on, single string for easy copying). */
-function logWatchRestore(message: string): void {
-	console.log(`[WatchRestore] ${message}`)
 }
 
 function captureActiveWatchRestoreCameraPose(): WatchRestoreCameraPoseSnapshot | null {
@@ -10823,40 +10824,34 @@ function captureMoveToSubjectRestorePose(
 	subjectType: ReturnType<typeof resolveMoveToSubjectType>,
 	subjectNodeId: string | null,
 ): void {
-	logWatchRestore(`moveTo.capture.begin subjectType=${subjectType} subjectNodeId=${subjectNodeId ?? '-'} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	if (subjectType === 'camera') {
 		const activeCamera = camera
 		if (!activeCamera) {
-			logWatchRestore('moveTo.capture.skip reason=camera-unavailable')
 			return
 		}
-		const recorded = recordWatchRestorePose(watchRestorePoseStore, {
+		recordWatchRestorePose(watchRestorePoseStore, {
 			subjectType,
 			subjectNodeId: null,
 			position: activeCamera.position,
 			quaternion: activeCamera.quaternion,
 		})
-		logWatchRestore(`moveTo.capture.done subjectType=camera recorded=${recorded} pos=${formatWatchRestoreVec3(activeCamera.position)} quat=${formatWatchRestoreQuat(activeCamera.quaternion)} storeKeys=${formatWatchRestoreStoreKeys()}`)
 		return
 	}
 	if (!subjectNodeId) {
-		logWatchRestore(`moveTo.capture.skip reason=no-subject-node subjectType=${subjectType}`)
 		return
 	}
 	const pose = getMoveToSubjectCurrentPose(subjectNodeId)
 	if (!pose) {
-		logWatchRestore(`moveTo.capture.skip reason=subject-pose-unavailable subjectNodeId=${subjectNodeId}`)
 		return
 	}
 	const cameraPose = captureActiveWatchRestoreCameraPose()
-	const recorded = recordWatchRestorePose(watchRestorePoseStore, {
+	recordWatchRestorePose(watchRestorePoseStore, {
 		subjectType,
 		subjectNodeId,
 		position: pose.position,
 		quaternion: pose.quaternion,
 		...(cameraPose ? { camera: cameraPose } : {}),
 	})
-	logWatchRestore(`moveTo.capture.done subjectType=${subjectType} subjectNodeId=${subjectNodeId} recorded=${recorded} pos=${formatWatchRestoreVec3(pose.position)} quat=${formatWatchRestoreQuat(pose.quaternion)} camera=${cameraPose ? formatWatchRestoreVec3(cameraPose.position) : '-'} storeKeys=${formatWatchRestoreStoreKeys()}`)
 }
 
 /**
@@ -10870,51 +10865,26 @@ function captureMoveToSubjectRestorePose(
 function restoreControlledSubjectPoseAfterWatch(
 	restorePositionSource: WatchRestorePositionSource,
 ): boolean {
-	logWatchRestore(`leave.restore.begin source=${restorePositionSource} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	if (restorePositionSource !== 'moveToPreviousPose') {
-		logWatchRestore(`leave.restore.skip reason=source-disabled source=${restorePositionSource}`)
 		return false
 	}
 	if (vehicleDriveState.active) {
-		logWatchRestore(`leave.restore.skip reason=vehicle-drive-active vehicleNodeId=${vehicleDriveState.nodeId ?? '-'}`)
 		return false
 	}
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
 	if (!controlledNodeId) {
-		logWatchRestore('leave.restore.skip reason=no-controlled-character')
 		return false
 	}
 	const snapshot = consumeWatchRestorePose(watchRestorePoseStore, 'character', controlledNodeId)
 	if (!snapshot) {
-		logWatchRestore(`leave.restore.skip reason=no-snapshot controlledNodeId=${controlledNodeId} storeKeys=${formatWatchRestoreStoreKeys()}`)
 		return false
 	}
-	logWatchRestore(`leave.restore.snapshot subjectType=${snapshot.subjectType} subjectNodeId=${snapshot.subjectNodeId ?? '-'} pos=${formatWatchRestoreVec3(snapshot.position)} quat=${formatWatchRestoreQuat(snapshot.quaternion)} controlledNodeId=${controlledNodeId}`)
-	const beforePose = getMoveToSubjectCurrentPose(controlledNodeId)
-	logWatchRestore(`leave.restore.pre nodeId=${controlledNodeId} pos=${beforePose ? formatWatchRestoreVec3(beforePose.position) : 'unavailable'} quat=${beforePose ? formatWatchRestoreQuat(beforePose.quaternion) : 'unavailable'}`)
 	applyMoveToSubjectWorldPose(controlledNodeId, snapshot.position, snapshot.quaternion)
 	// Rebuild the follow camera from the restored actor instead of letting it
 	// interpolate from the vehicle position it tracked during the photo shot.
 	resetCharacterFollowCameraState()
 	const followCameraUpdated = camera ? updateCharacterFollowCamera(0, camera, true) : false
-	const appliedPose = getMoveToSubjectCurrentPose(controlledNodeId)
-	logWatchRestore(`leave.restore.applied nodeId=${controlledNodeId} followCameraUpdated=${followCameraUpdated} cameraMode=${characterCameraMode.value} pos=${appliedPose ? formatWatchRestoreVec3(appliedPose.position) : 'unavailable'} quat=${appliedPose ? formatWatchRestoreQuat(appliedPose.quaternion) : 'unavailable'} storeKeys=${formatWatchRestoreStoreKeys()}`)
-	scheduleWatchRestorePoseVerify(controlledNodeId)
 	return followCameraUpdated
-}
-
-let watchRestoreVerifyTimer: number | null = null
-
-/** Re-check the applied pose shortly after restore to catch physics pull-back. */
-function scheduleWatchRestorePoseVerify(controlledNodeId: string): void {
-	if (watchRestoreVerifyTimer !== null) {
-		window.clearTimeout(watchRestoreVerifyTimer)
-	}
-	watchRestoreVerifyTimer = window.setTimeout(() => {
-		watchRestoreVerifyTimer = null
-		const pose = getMoveToSubjectCurrentPose(controlledNodeId)
-		logWatchRestore(`leave.restore.verify nodeId=${controlledNodeId} pos=${pose ? formatWatchRestoreVec3(pose.position) : 'unavailable'} quat=${pose ? formatWatchRestoreQuat(pose.quaternion) : 'unavailable'}`)
-	}, 400)
 }
 
 function resetMoveToSubjectInputs(): void {
@@ -11274,11 +11244,9 @@ function resolveCameraTweenTarget(activeCamera: THREE.PerspectiveCamera): THREE.
 
 function captureWatchRestoreSnapshotIfNeeded(targetNodeId: string | null): void {
 	if (activeWatchRestoreSnapshot.value && isCameraWatchRedundant(targetNodeId)) {
-		logWatchRestore(`watch.enter.redundant target=${targetNodeId ?? '-'} currentSource=${activeWatchRestorePositionSource.value}`)
 		return
 	}
 	activeWatchRestoreSnapshot.value = captureViewControlSnapshot()
-	logWatchRestore(`watch.enter.capture target=${targetNodeId ?? '-'} hasSnapshot=${activeWatchRestoreSnapshot.value !== null} prevSource=${activeWatchRestorePositionSource.value} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	watchUiRestoreState.value = {
 		isDebugMenuOpen: isDebugMenuOpen.value,
 		isVolumeMenuOpen: isVolumeMenuOpen.value,
@@ -11286,7 +11254,6 @@ function captureWatchRestoreSnapshotIfNeeded(targetNodeId: string | null): void 
 }
 
 function clearActiveWatchState(): void {
-	logWatchRestore(`watch.state.clear prevSource=${activeWatchRestorePositionSource.value} hadSnapshot=${activeWatchRestoreSnapshot.value !== null} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	activeWatchRestoreSnapshot.value = null
 	activeWatchRestorePositionSource.value = 'none'
 	watchUiRestoreState.value = null
@@ -11343,9 +11310,7 @@ function leaveActiveWatchView(): void {
 	const snapshot = activeWatchRestoreSnapshot.value
 	const activeCamera = camera
 	const restoreCameraPose = resolveActiveWatchRestoreCameraPose()
-	logWatchRestore(`leave.click mode=${cameraViewState.mode} hasSnapshot=${snapshot !== null} hasCamera=${activeCamera !== null} source=${activeWatchRestorePositionSource.value} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	if (!snapshot || !activeCamera) {
-		logWatchRestore(`leave.skip reason=${!snapshot ? 'no-snapshot' : 'no-camera'}`)
 		return
 	}
 	startCameraLookTween({
@@ -11363,7 +11328,6 @@ function leaveActiveWatchView(): void {
 		},
 		duration: CAMERA_WATCH_LEAVE_TWEEN_DURATION,
 		onComplete: () => {
-			logWatchRestore('leave.tween.complete')
 			// Read before clearActiveWatchState(): clearing resets the source to 'none'.
 			const restorePositionSource = activeWatchRestorePositionSource.value
 			applyViewControlSnapshot(snapshot)
@@ -11371,8 +11335,7 @@ function leaveActiveWatchView(): void {
 			clearActiveWatchState()
 			const followCameraSynced = restoreControlledSubjectPoseAfterWatch(restorePositionSource)
 			if (restoreCameraPose && !followCameraSynced) {
-				const applied = applyActiveWatchRestoreCameraPose(restoreCameraPose)
-				logWatchRestore(`leave.camera.final applied=${applied} pos=${formatWatchRestoreVec3(restoreCameraPose.position)} target=${formatWatchRestoreVec3(restoreCameraPose.target)}`)
+				applyActiveWatchRestoreCameraPose(restoreCameraPose)
 			}
 			scenePreviewPerf.markInstancedCullingDirty()
 		},
@@ -11445,7 +11408,6 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
 	const targetId = event.targetNodeId ?? event.nodeId ?? null
 	const result = performWatchFocus(targetId, event.caging)
 	if (!result.success) {
-		logWatchRestore(`watch.event.failed target=${targetId ?? '-'} source=${event.restorePositionSource} message=${result.message ?? '-'}`)
 		resolveBehaviorToken(event.token, { type: 'fail', message: result.message })
 		return
 	}
@@ -11453,7 +11415,6 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
 	cameraShotFinalPoseHeld = false
 	// Remember the configured leave-restore source for this watch session.
 	activeWatchRestorePositionSource.value = event.restorePositionSource
-	logWatchRestore(`watch.event.ok target=${targetId ?? '-'} caging=${event.caging} source=${event.restorePositionSource} storeKeys=${formatWatchRestoreStoreKeys()}`)
 	resolveBehaviorToken(event.token, { type: 'continue' })
 }
 
@@ -14874,7 +14835,6 @@ function startAnimationLoop() {
 		fpsStats?.end()
 		updateMemoryStats()
 		previewPerformanceMonitor.endFrame()
-		logPreviewPerformanceIfNeeded()
 	}
 	renderLoop()
 }
@@ -14908,11 +14868,6 @@ function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
 	resetProtagonistPoseState()
 	resetCharacterFollowCameraState()
 	clearWatchRestorePoseStore(watchRestorePoseStore)
-	logWatchRestore('store.clear reason=dispose-scene')
-	if (watchRestoreVerifyTimer !== null) {
-		window.clearTimeout(watchRestoreVerifyTimer)
-		watchRestoreVerifyTimer = null
-	}
 	characterAuthorityInput.moveX = 0
 	characterAuthorityInput.moveZ = 0
 	characterAuthorityInput.turn = 0
@@ -18027,7 +17982,6 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 		if (!input) return
 		const traceTimestampMs = performance.now()
 		const captureTrace = previewTraceCaptureUntilMs > traceTimestampMs
-			|| isNonPhysicsCollisionDebugEnabled()
 		const beforePosition = captureTrace
 			? state.object.getWorldPosition(new THREE.Vector3())
 			: null
@@ -18109,13 +18063,6 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 			) {
 				nonPhysicsCollisionTrace.append(traceEntry)
 				lastNonPhysicsCollisionTraceAppendAt = traceTimestampMs
-			}
-			if (isNonPhysicsCollisionDebugEnabled()) {
-				logNonPhysicsCollisionDebug('characterCollisionTrace', traceEntry, 100)
-				const planarDelta = Math.hypot(traceEntry.positionDelta.x, traceEntry.positionDelta.z)
-				if (hasMoveInput && planarDelta < 0.0005 && traceEntry.collisionCount > 0) {
-					logNonPhysicsCollisionDebug('characterStall', traceEntry, 250)
-				}
 			}
 		}
 		if (result.justLanded) {
@@ -19724,39 +19671,6 @@ function buildPreviewPerformanceSnapshot(): HarmonyPreviewPerformanceSnapshot {
 	}
 }
 
-function logPreviewPerformanceIfNeeded(): void {
-	if (!previewPerformanceLoggingEnabled) {
-		return
-	}
-	const now = performance.now()
-	const frame = previewPerformanceMonitor.getFrameSummary()
-	if (frame.lastFrameMs > 50 && now - previewSlowFrameLogAt >= 2000) {
-		previewSlowFrameLogAt = now
-		console.warn(`[ScenePreviewPerf] Slow frame ${JSON.stringify({
-			frameMs: Number(frame.lastFrameMs.toFixed(2)),
-			phases: previewPerformanceMonitor.getPhaseTimes(),
-			physics: buildPreviewPhysicsRuntimeState(),
-		})}`)
-	}
-	if (now - previewPerformanceLogAt < 2000) {
-		return
-	}
-	previewPerformanceLogAt = now
-	const snapshot = buildPreviewPerformanceSnapshot()
-	console.info(`[ScenePreviewPerf] ${JSON.stringify({
-		fps: Number(snapshot.fps.toFixed(1)),
-		frameMs: {
-			avg: Number(snapshot.frame.avgMs.toFixed(2)),
-			p95: Number(snapshot.frame.p95Ms.toFixed(2)),
-			max: Number(snapshot.frame.maxMs.toFixed(2)),
-		},
-		render: snapshot.render,
-		scene: snapshot.scene,
-		simulation: snapshot.simulation,
-		physics: snapshot.physics,
-	})}`)
-}
-
 function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 	const activeCamera = camera
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
@@ -19946,7 +19860,6 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 
 function buildPreviewDebugState(): HarmonyPreviewDebugState {
 	return {
-		performanceLogging: previewPerformanceLoggingEnabled,
 		traceCaptureRemainingMs: Math.max(0, previewTraceCaptureUntilMs - performance.now()),
 		rendererStats: isRendererDebugVisible.value,
 		instancingStats: isInstancingDebugVisible.value,
@@ -20010,9 +19923,6 @@ function handlePreviewControlRequest(
 			break
 		case 'set_debug': {
 			const debug = request.debug ?? {}
-			if (debug.performanceLogging !== undefined) {
-				previewPerformanceLoggingEnabled = debug.performanceLogging === true
-			}
 			if (debug.rendererStats !== undefined) {
 				isRendererDebugVisible.value = debug.rendererStats === true
 			}
@@ -20051,16 +19961,12 @@ function handlePreviewControlRequest(
 function handlePreviewPerformanceRequest(
 	request: HarmonyPreviewPerformanceRequest,
 ): HarmonyPreviewPerformanceResult {
-	if (request.action !== 'snapshot' && request.action !== 'reset' && request.action !== 'set_logging') {
+	if (request.action !== 'snapshot' && request.action !== 'reset') {
 		throw new Error(`Unsupported Preview performance action: ${String(request.action)}`)
 	}
 	let changed = false
 	if (request.action === 'reset') {
 		previewPerformanceMonitor.reset()
-		changed = true
-	} else if (request.action === 'set_logging') {
-		previewPerformanceLoggingEnabled = request.enabled === true
-		previewPerformanceLogAt = Number.NEGATIVE_INFINITY
 		changed = true
 	}
 	return {

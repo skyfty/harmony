@@ -1,16 +1,9 @@
 <script setup lang="ts">
-import { onLaunch, onShow, onHide } from "@dcloudio/uni-app";
+import { onLaunch } from "@dcloudio/uni-app";
 import { ensureMiniRuntimeConfig } from '@/platform/runtime';
 
 onLaunch(() => {
   void ensureMiniRuntimeConfig();
-  console.log("App Launch");
-});
-onShow(() => {
-  console.log("App Show");
-});
-onHide(() => {
-  console.log("App Hide");
 });
 </script>
 <style>

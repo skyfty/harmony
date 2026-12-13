@@ -1,10 +1,5 @@
 import * as THREE from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
-import {
-  isInNonPhysicsCollisionDebugRegion,
-  isNonPhysicsCollisionDebugEnabled,
-  logNonPhysicsCollisionDebug,
-} from './nonPhysicsCollisionDebug'
 
 export type CapsuleInfo = {
   segment: THREE.Line3
@@ -498,8 +493,6 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
       const startedAtMs = nowMs()
       lastGroundSamples = 0
       lastGroundCacheHits = 0
-      const debugEnabled = isNonPhysicsCollisionDebugEnabled()
-        && isInNonPhysicsCollisionDebugRegion(origin)
       const minimumGroundNormalY = options?.minNormalY ?? MIN_WALKABLE_GROUND_NORMAL_Y
       if (startedAtMs - lastSkinnedMeshBoundsRefreshMs >= SKINNED_MESH_BOUNDS_REFRESH_MS) {
         lastSkinnedMeshBoundsRefreshMs = startedAtMs
@@ -543,23 +536,6 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
         relevantCandidates,
         false,
       )
-      const debugRayHits = debugEnabled
-        ? intersections.slice(0, 24).map((intersection) => {
-            const normal = intersection.face?.normal
-              ? intersection.face.normal.clone()
-                .transformDirection(intersection.object.matrixWorld)
-                .normalize()
-              : new THREE.Vector3(0, 1, 0)
-            if (normal.y < 0) normal.negate()
-            return {
-              mesh: describeCollisionMesh(intersection.object as THREE.Mesh),
-              pointY: Number(intersection.point.y.toFixed(4)),
-              distance: Number(intersection.distance.toFixed(4)),
-              normalY: Number(normal.y.toFixed(4)),
-              passesSlope: normal.y >= minimumGroundNormalY,
-            }
-          })
-        : []
       let meshGround: GroundProbe | null = null
       const regularAcceptedMeshes = new Set<THREE.Mesh>()
       for (const intersection of intersections) {
@@ -608,50 +584,6 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
         : !sampledGround || meshGround.point.y > sampledGround.point.y
           ? meshGround
           : sampledGround
-      if (debugEnabled) {
-        logNonPhysicsCollisionDebug('probeGround', {
-          origin: {
-            x: Number(origin.x.toFixed(3)),
-            y: Number(origin.y.toFixed(3)),
-            z: Number(origin.z.toFixed(3)),
-          },
-          maxDistance: Number(maxDistance.toFixed(3)),
-          minimumNormalY: Number(minimumGroundNormalY.toFixed(4)),
-          candidates: relevantCandidates.map(describeCollisionMesh),
-          rayHits: debugRayHits,
-          reverseWindingHits: fallbackProbes
-            .filter((entry): entry is GroundProbe => Boolean(entry))
-            .map((entry) => ({
-              mesh: describeCollisionMesh(entry.object as THREE.Mesh),
-              pointY: Number(entry.point.y.toFixed(4)),
-              distance: Number(entry.distance.toFixed(4)),
-              normalY: Number(entry.normal.y.toFixed(4)),
-              passesSlope: entry.normal.y >= minimumGroundNormalY,
-            })),
-          sampledGround: sampledGround
-            ? {
-                pointY: Number(sampledGround.point.y.toFixed(4)),
-                normalY: Number(sampledGround.normal.y.toFixed(4)),
-              }
-            : null,
-          meshGround: meshGround
-            ? {
-                mesh: describeCollisionMesh(meshGround.object as THREE.Mesh),
-                pointY: Number(meshGround.point.y.toFixed(4)),
-                distance: Number(meshGround.distance.toFixed(4)),
-                normalY: Number(meshGround.normal.y.toFixed(4)),
-              }
-            : null,
-          selectedGround: selectedGround
-            ? {
-                mesh: describeCollisionMesh(selectedGround.object as THREE.Mesh),
-                pointY: Number(selectedGround.point.y.toFixed(4)),
-                distance: Number(selectedGround.distance.toFixed(4)),
-                normalY: Number(selectedGround.normal.y.toFixed(4)),
-              }
-            : null,
-        })
-      }
       lastProbeGroundMs = nowMs() - startedAtMs
       return selectedGround
     },

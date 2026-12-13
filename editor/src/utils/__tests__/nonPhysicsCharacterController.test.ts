@@ -292,6 +292,33 @@ describe('non-physics player controller', () => {
     expect(result.magnitude).toBeCloseTo(1, 6)
   })
 
+  it('applies a runtime speed scale to the local non-physics controller', () => {
+    const fixture = createCharacterFixture()
+    for (let index = 0; index < 180; index += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        {
+          moveX: 0,
+          moveZ: 1,
+          turn: 0,
+          jump: false,
+          gait: 'walk',
+          speedScale: 0.7,
+          crouch: false,
+          interact: false,
+          camera: fixture.camera,
+        },
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(Math.hypot(
+      fixture.state.velocity.x,
+      fixture.state.velocity.z,
+    )).toBeCloseTo(2.1, 1)
+  })
+
   it('converts the Summer Afternoon per-frame steering lerp to a stable frame-rate alpha', () => {
     const at60 = resolveSummerAfternoonSteeringAlpha(1 / 60)
     const twoStepsAt120 = 1 - Math.pow(

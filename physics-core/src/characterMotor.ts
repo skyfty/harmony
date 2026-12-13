@@ -29,6 +29,7 @@ export type PhysicsCharacterMotorInput = {
   turnRateRadiansPerSecond?: number | null
   jump: boolean
   gait?: PhysicsCharacterGait
+  speedScale?: number
   crouch: boolean
   interact?: boolean
   deltaSeconds: number
@@ -253,29 +254,39 @@ function normalizeYaw(value: number): number {
 function resolveCharacterSpeed(
   desc: PhysicsCharacterDesc,
   movementMagnitude: number,
-  input: Pick<PhysicsCharacterMotorInput, 'crouch' | 'gait'>,
+  input: Pick<PhysicsCharacterMotorInput, 'crouch' | 'gait' | 'speedScale'>,
 ): number {
   if (movementMagnitude <= 0.05) {
     return 0
   }
+  let baseSpeed = 0
   if (input.crouch) {
-    return Math.max(0, desc.walkSpeed * 0.4)
+    baseSpeed = Math.max(0, desc.walkSpeed * 0.4)
+  } else {
+    switch (input.gait) {
+      case 'walk':
+        baseSpeed = Math.max(0, desc.walkSpeed)
+        break
+      case 'run':
+        baseSpeed = Math.max(0, desc.runSpeed)
+        break
+      default: {
+        const normalizedMagnitude = Math.min(1, Math.max(0, movementMagnitude))
+        if (normalizedMagnitude <= ANALOG_WALK_THRESHOLD) {
+          baseSpeed = Math.max(0, desc.walkSpeed * normalizedMagnitude / ANALOG_WALK_THRESHOLD)
+        } else {
+          const blend = (normalizedMagnitude - ANALOG_WALK_THRESHOLD)
+            / (1 - ANALOG_WALK_THRESHOLD)
+          baseSpeed = Math.max(0, desc.walkSpeed + (desc.runSpeed - desc.walkSpeed) * blend)
+        }
+        break
+      }
+    }
   }
-  switch (input.gait) {
-    case 'walk':
-      return Math.max(0, desc.walkSpeed)
-    case 'run':
-      return Math.max(0, desc.runSpeed)
-    default:
-      break
-  }
-  const normalizedMagnitude = Math.min(1, Math.max(0, movementMagnitude))
-  if (normalizedMagnitude <= ANALOG_WALK_THRESHOLD) {
-    return Math.max(0, desc.walkSpeed * normalizedMagnitude / ANALOG_WALK_THRESHOLD)
-  }
-  const blend = (normalizedMagnitude - ANALOG_WALK_THRESHOLD)
-    / (1 - ANALOG_WALK_THRESHOLD)
-  return Math.max(0, desc.walkSpeed + (desc.runSpeed - desc.walkSpeed) * blend)
+  const speedScale = typeof input.speedScale === 'number' && Number.isFinite(input.speedScale)
+    ? Math.max(0, input.speedScale)
+    : 1
+  return baseSpeed * speedScale
 }
 
 function resolveGroundNormal(

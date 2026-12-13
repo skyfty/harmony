@@ -11,11 +11,6 @@ import {
   resolveCharacterControlSpeed,
   type CharacterGait,
 } from './characterControlRuntime'
-import {
-  isInNonPhysicsCollisionDebugRegion,
-  isNonPhysicsCollisionDebugEnabled,
-  logNonPhysicsCollisionDebug,
-} from './nonPhysicsCollisionDebug'
 
 export type NonPhysicsSteeringProfile = 'summer-afternoon' | 'configured-turn-rate'
 
@@ -63,6 +58,7 @@ export type NonPhysicsCharacterInput = {
   turn: number
   jump: boolean
   gait?: CharacterGait
+  speedScale?: number
   crouch: boolean
   interact: boolean
   camera: THREE.Camera
@@ -162,23 +158,7 @@ function resolveStepSupport(
     maxDistance,
     probeOptions,
   )
-  const debugEnabled = isNonPhysicsCollisionDebugEnabled()
-    && isInNonPhysicsCollisionDebugRegion({ x: worldX, y: footY, z: worldZ })
   if (isSupportValid(centerSupport)) {
-    if (debugEnabled) {
-      logNonPhysicsCollisionDebug('stepSupport', {
-        worldX: Number(worldX.toFixed(3)),
-        worldZ: Number(worldZ.toFixed(3)),
-        footY: Number(footY.toFixed(3)),
-        maximumFootDelta: Number(maximumFootDelta.toFixed(3)),
-        sample: 'center',
-        support: {
-          pointY: Number(centerSupport.point.y.toFixed(3)),
-          distance: Number(centerSupport.distance.toFixed(3)),
-          normalY: Number(centerSupport.normal.y.toFixed(3)),
-        },
-      })
-    }
     return centerSupport
   }
   let bestSupport: GroundProbe | null = null
@@ -199,31 +179,6 @@ function resolveStepSupport(
     if (!bestSupport || support.point.y > bestSupport.point.y) {
       bestSupport = support
     }
-  }
-  if (debugEnabled) {
-    const debugBestSupport = bestSupport as GroundProbe | null
-    const debugCenterSupport = centerSupport as unknown as GroundProbe | null
-    logNonPhysicsCollisionDebug('stepSupport', {
-      worldX: Number(worldX.toFixed(3)),
-      worldZ: Number(worldZ.toFixed(3)),
-      footY: Number(footY.toFixed(3)),
-      maximumFootDelta: Number(maximumFootDelta.toFixed(3)),
-      sample: 'footprint',
-      centerSupport: debugCenterSupport
-        ? {
-            pointY: Number(debugCenterSupport.point.y.toFixed(3)),
-            distance: Number(debugCenterSupport.distance.toFixed(3)),
-            normalY: Number(debugCenterSupport.normal.y.toFixed(3)),
-          }
-        : null,
-      bestSupport: debugBestSupport
-        ? {
-            pointY: Number(debugBestSupport.point.y.toFixed(3)),
-            distance: Number(debugBestSupport.distance.toFixed(3)),
-            normalY: Number(debugBestSupport.normal.y.toFixed(3)),
-          }
-        : null,
-    })
   }
   return bestSupport
 }
@@ -319,10 +274,7 @@ export function updateNonPhysicsCharacter(
   const deltaSeconds = THREE.MathUtils.clamp(rawDeltaSeconds, 0, 1 / 30)
   const wasGrounded = state.grounded
   const props = state.props
-  const debugStartWorldPosition = state.object.getWorldPosition(new THREE.Vector3())
-  const debugEnabled = isNonPhysicsCollisionDebugEnabled()
-    && isInNonPhysicsCollisionDebugRegion(debugStartWorldPosition)
-  const debugSubsteps = debugEnabled ? [] as Array<Record<string, unknown>> : null
+  const startWorldPosition = state.object.getWorldPosition(new THREE.Vector3())
   const inputMagnitude = Math.min(1, Math.hypot(input.moveX, input.moveZ))
   let collisionCount = 0
   let verticalCorrection = 0
@@ -344,7 +296,7 @@ export function updateNonPhysicsCharacter(
   const speed = resolveCharacterControlSpeed(props, inputMagnitude, {
     gait: input.gait,
     crouching: input.crouch,
-  })
+  }, input.speedScale)
 
   const targetX = state.moveDirection.x * speed
   const targetZ = state.moveDirection.z * speed
@@ -476,32 +428,6 @@ export function updateNonPhysicsCharacter(
           depth: hit.depth,
         })
       }
-      if (debugEnabled && hits.length > 0) {
-        const collisionPosition = state.object.getWorldPosition(new THREE.Vector3())
-        logNonPhysicsCollisionDebug('capsuleHits', {
-          substep: i,
-          collisionPass,
-          targetWorldX: Number(targetWorldX.toFixed(3)),
-          targetWorldZ: Number(targetWorldZ.toFixed(3)),
-          position: {
-            x: Number(collisionPosition.x.toFixed(3)),
-            y: Number(collisionPosition.y.toFixed(3)),
-            z: Number(collisionPosition.z.toFixed(3)),
-          },
-          supportGround: supportGround
-            ? describeCollisionMesh(supportGround.object as THREE.Mesh)
-            : null,
-          hits: hits.map((hit) => ({
-            mesh: describeCollisionMesh(hit.mesh),
-            normal: {
-              x: Number(hit.normal.x.toFixed(3)),
-              y: Number(hit.normal.y.toFixed(3)),
-              z: Number(hit.normal.z.toFixed(3)),
-            },
-            depth: Number(hit.depth.toFixed(3)),
-          })),
-        })
-      }
       let adoptedLookAheadSupport = false
       for (const hit of hits) {
         const isSelectedSupportContact = Boolean(
@@ -531,8 +457,8 @@ export function updateNonPhysicsCharacter(
           // Restore the frame start instead of letting that outgoing-side
           // normal push the character through the surface.
           const currentWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
-          currentWorldPosition.x = debugStartWorldPosition.x
-          currentWorldPosition.z = debugStartWorldPosition.z
+          currentWorldPosition.x = startWorldPosition.x
+          currentWorldPosition.z = startWorldPosition.z
           setObjectWorldPosition(state.object, currentWorldPosition)
           state.object.updateMatrixWorld(true)
           state.velocity.x = 0
@@ -652,28 +578,6 @@ export function updateNonPhysicsCharacter(
     } else {
       state.grounded = false
     }
-    if (debugEnabled) {
-      const debugPosition = state.object.getWorldPosition(new THREE.Vector3())
-      debugSubsteps?.push({
-        substep: i,
-        targetWorldX: Number(targetWorldX.toFixed(3)),
-        targetWorldZ: Number(targetWorldZ.toFixed(3)),
-        support: supportGround
-          ? {
-              mesh: supportGround.object.name || supportGround.object.type,
-              pointY: Number(supportGround.point.y.toFixed(3)),
-            }
-          : null,
-        supportUsesLookAhead,
-        collisionCount,
-        grounded: state.grounded,
-        position: {
-          x: Number(debugPosition.x.toFixed(3)),
-          y: Number(debugPosition.y.toFixed(3)),
-          z: Number(debugPosition.z.toFixed(3)),
-        },
-      })
-    }
   }
 
   if (state.moveDirection.lengthSq() > 1e-8) {
@@ -722,44 +626,6 @@ export function updateNonPhysicsCharacter(
   state.lastVerticalCorrection = verticalCorrection
 
   if (state.grounded) state.velocity.y = 0
-  if (debugEnabled) {
-    const finalPosition = state.object.getWorldPosition(new THREE.Vector3())
-    logNonPhysicsCollisionDebug('characterUpdate', {
-      input: {
-        moveX: Number(input.moveX.toFixed(3)),
-        moveZ: Number(input.moveZ.toFixed(3)),
-        jump: input.jump,
-      },
-      startPosition: {
-        x: Number(debugStartWorldPosition.x.toFixed(3)),
-        y: Number(debugStartWorldPosition.y.toFixed(3)),
-        z: Number(debugStartWorldPosition.z.toFixed(3)),
-      },
-      finalPosition: {
-        x: Number(finalPosition.x.toFixed(3)),
-        y: Number(finalPosition.y.toFixed(3)),
-        z: Number(finalPosition.z.toFixed(3)),
-      },
-      velocity: {
-        x: Number(state.velocity.x.toFixed(3)),
-        y: Number(state.velocity.y.toFixed(3)),
-        z: Number(state.velocity.z.toFixed(3)),
-      },
-      initialGroundProbe: groundProbe
-        ? {
-            mesh: groundProbe.object.name || groundProbe.object.type,
-            pointY: Number(groundProbe.point.y.toFixed(3)),
-            distance: Number(groundProbe.distance.toFixed(3)),
-            normalY: Number(groundProbe.normal.y.toFixed(3)),
-            grounded: probeGrounded,
-          }
-        : null,
-      grounded: state.grounded,
-      collisionCount,
-      verticalCorrection: Number(verticalCorrection.toFixed(3)),
-      substeps: debugSubsteps,
-    })
-  }
   return {
     grounded: state.grounded,
     justLanded: !wasGrounded && state.grounded,

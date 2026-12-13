@@ -778,6 +778,18 @@ import {
   type CapsuleCollisionWorld,
 } from '@harmony/schema/capsuleCollision';
 import {
+  createRigidbodyCollisionMeshProxyForNode,
+  isCollidableRenderMesh,
+  type RigidbodyCollisionMeshProxy,
+} from '@harmony/schema/rigidbodyCollisionMesh';
+import {
+  createImportedModelCollisionMeshProxyForNode,
+  createModelCollisionMeshProxyForNode,
+  disposeImportedModelCollisionMeshProxy,
+  isThinCollisionGeometry,
+  type ImportedModelCollisionMeshProxy,
+} from '@harmony/schema/importedModelCollisionMesh';
+import {
   createNonPhysicsCharacterState,
   type NonPhysicsCharacterInput,
   type NonPhysicsCharacterState,
@@ -1026,6 +1038,10 @@ import {
   resolveAutoTourManualTakeoverKind,
   type AutoTourManualTakeoverKind,
 } from '../common/utils/autoTourManualTakeover';
+import {
+  resolveViewerCharacterMovementInput,
+  VIEWER_CHARACTER_SPEED_SCALE,
+} from '../common/utils/characterMovementTuning';
 import { resolveMonotonicNowMs } from '../common/utils/monotonicClock';
 import { createGltfParseWorkerFactory } from '../common/utils/gltfParseWorkerHost';
 import {
@@ -1106,7 +1122,6 @@ import { InputBlockRuntime } from '@harmony/schema/inputBlockBehaviorRuntime';
 import { CharacterControlLockRuntime } from '@harmony/schema/lockCharacterAndMoveRuntime';
 import {
   resolveCharacterCameraRelativeInput,
-  resolveKeyboardCharacterGait,
 } from '@harmony/schema/characterControlRuntime';
 import {
   collectCachedExternalAnimationClips,
@@ -1421,6 +1436,13 @@ import {
 import {
   cameraBlockerComponentDefinition,
 } from '@harmony/schema/components/definitions/cameraBlockerComponent';
+import {
+  cameraZoneComponentDefinition,
+} from '@harmony/schema/components/definitions/cameraZoneComponent';
+import {
+  applyCameraZoneFastFollow,
+  CameraZoneRuntime,
+} from '@harmony/schema/cameraZoneRuntime';
 import type {
   AutoTourRouteSnapResult,
   VehicleDriveCameraFollowState,
@@ -2951,6 +2973,7 @@ previewComponentManager.registerDefinition(nominateComponentDefinition);
 previewComponentManager.registerDefinition(preloadableComponentDefinition);
 previewComponentManager.registerDefinition(deviceAdaptationComponentDefinition);
 previewComponentManager.registerDefinition(cameraBlockerComponentDefinition);
+previewComponentManager.registerDefinition(cameraZoneComponentDefinition);
 previewComponentManager.registerDefinition(generalMeshComponentDefinition);
 previewComponentManager.registerDefinition(houseRigComponentDefinition);
 previewComponentManager.registerDefinition(proceduralLandscapeComponentDefinition);
@@ -3410,6 +3433,7 @@ type PhysicsBridgeCharacterInputSnapshot = {
   turnRateRadiansPerSecond: number | null;
   jump: boolean;
   gait: PhysicsCharacterGait;
+  speedScale: number;
   crouch: boolean;
   interact: boolean;
 };
@@ -3596,6 +3620,9 @@ const physicsBridgeCharacterMotorStateByCharacterId = new Map<number, PhysicsCha
 const nonPhysicsCharacterStates = new Map<string, NonPhysicsCharacterState>();
 const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>();
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld();
+const nonPhysicsCollisionProxies = new Map<string, RigidbodyCollisionMeshProxy>();
+const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>();
+const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>();
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>();
 const kinematicCharacterPhysicsCollisionSuppressedNodeIds = new Set<string>();
 let lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY;
@@ -5042,6 +5069,8 @@ const autoTourCameraFollowState = autoTourVehicleFollowCamera.follow;
 const autoTourCameraFollowController = new FollowCameraController();
 const characterCameraFollowState = createCameraFollowState();
 const characterCameraFollowController = new FollowCameraController();
+const characterCameraZoneRuntime = new CameraZoneRuntime();
+const characterCameraZoneOffsetScratch = new THREE.Vector3();
 const characterCameraBlockerQuery = new SummerAfternoonCameraBlockerQuery();
 const characterCameraBlockerSource = new SummerAfternoonCameraBlockerSource(
   characterCameraBlockerQuery,
@@ -5049,48 +5078,6 @@ const characterCameraBlockerSource = new SummerAfternoonCameraBlockerSource(
 const characterCameraObstacleConstraint = new SummerAfternoonCameraObstacleConstraint(
   characterCameraBlockerQuery,
 );
-const SCENERY_CAMERA_DEBUG_STORAGE_KEY = 'harmony.cameraDebug';
-const SCENERY_CAMERA_DEBUG_LOG_INTERVAL_MS = 250;
-const sceneryCameraDebugOptions = (() => {
-  if (typeof window === 'undefined') {
-    return {
-      enabled: false,
-    };
-  }
-  let storedFlag = '';
-  try {
-    storedFlag = window.localStorage?.getItem(SCENERY_CAMERA_DEBUG_STORAGE_KEY) ?? '';
-  } catch {
-    storedFlag = '';
-  }
-  const source = `${window.location?.search ?? ''}&${window.location?.hash ?? ''}`;
-  const hasFlag = (name: string): boolean => (
-    new RegExp(`(?:^|[?&#])${name}(?:=1)?(?:&|$)`, 'i').test(source)
-  );
-  const enabled = storedFlag === '1' || hasFlag('harmonyCameraDebug');
-  return {
-    enabled,
-  };
-})();
-const sceneryCameraDebugEnabled = sceneryCameraDebugOptions.enabled;
-const sceneryCameraDebugObjectPosition = new THREE.Vector3();
-const sceneryCameraDebugCameraForward = new THREE.Vector3();
-const sceneryCameraDebugAnchorProjection = new THREE.Vector3();
-const sceneryCameraDebugPrevious = {
-  initialized: false,
-  moving: false,
-  lastLogAtMs: 0,
-  timestampMs: 0,
-  objectPosition: new THREE.Vector3(),
-  anchorPosition: new THREE.Vector3(),
-  cameraPosition: new THREE.Vector3(),
-  cameraTarget: new THREE.Vector3(),
-  physicsTargetPosition: new THREE.Vector3(),
-  anchorProjectionX: 0,
-  anchorProjectionY: 0,
-};
-let sceneryCameraDebugRenderDeltaSeconds = 0;
-let sceneryCameraDebugRenderRawDeltaSeconds = 0;
 const autoTourCameraFollowAnchorScratch = new THREE.Vector3();
 const autoTourCameraFollowForwardScratch = new THREE.Vector3();
 const autoTourCameraSteeringLastAnchor = new THREE.Vector3();
@@ -10224,6 +10211,7 @@ function resolveNonPhysicsCharacterInput(nodeId: string): NonPhysicsCharacterInp
     turn: input.turn,
     jump: input.jump,
     gait: input.gait,
+    speedScale: input.locallyControlled ? VIEWER_CHARACTER_SPEED_SCALE : 1,
     crouch: input.crouch,
     interact: input.interact,
     camera: activeCamera,
@@ -14888,6 +14876,7 @@ function isCharacterBridgeInputSnapshotClose(
   if (
     Math.abs(current.moveX - next.moveX) > PHYSICS_BRIDGE_CHARACTER_INPUT_EPSILON
     || Math.abs(current.moveZ - next.moveZ) > PHYSICS_BRIDGE_CHARACTER_INPUT_EPSILON
+    || Math.abs(current.speedScale - next.speedScale) > PHYSICS_BRIDGE_CHARACTER_INPUT_EPSILON
   ) {
     return false;
   }
@@ -14942,6 +14931,7 @@ function syncSceneryPhysicsBridgeCharacterInput(): void {
     let moveZ = input.moveZ;
     let jump = input.jump;
     let gait = input.gait ?? 'analog';
+    const speedScale = input.locallyControlled ? VIEWER_CHARACTER_SPEED_SCALE : 1;
     let crouch = input.crouch;
     let interact = input.interact;
     const localKinematicOwnership = isLocalKinematicCharacterNode(controllerNodeId)
@@ -14997,6 +14987,7 @@ function syncSceneryPhysicsBridgeCharacterInput(): void {
       turnRateRadiansPerSecond: null,
       jump,
       gait,
+      speedScale,
       crouch,
       interact,
     };
@@ -15014,6 +15005,7 @@ function syncSceneryPhysicsBridgeCharacterInput(): void {
       turnRateRadiansPerSecond: snapshot.turnRateRadiansPerSecond,
       jump: snapshot.jump,
       gait: snapshot.gait,
+      speedScale: snapshot.speedScale,
       crouch: snapshot.crouch,
       interact: snapshot.interact,
       resetState: !previous,
@@ -15455,19 +15447,54 @@ function syncKinematicCharacterPhysicsCollisionSuppression(): void {
   });
 }
 
+function clearNonPhysicsCollisionProxies(): void {
+  nonPhysicsCollisionProxies.forEach((proxy) => proxy.geometry.dispose());
+  nonPhysicsCollisionProxies.clear();
+  nonPhysicsImportedModelCollisionProxies.forEach(disposeImportedModelCollisionMeshProxy);
+  nonPhysicsImportedModelCollisionProxies.clear();
+}
+
+function reportNonPhysicsCollisionProxyDiagnostic(
+  node: SceneNode,
+  status: 'missing-shape' | 'invalid-shape' | 'unsupported-shape',
+  shapeKind: string | null,
+): void {
+  const key = `${node.id}:${status}:${shapeKind ?? 'none'}`;
+  if (nonPhysicsCollisionProxyDiagnosticKeys.has(key)) {
+    return;
+  }
+  nonPhysicsCollisionProxyDiagnosticKeys.add(key);
+  console.warn(
+    `[SceneViewer] Static Rigidbody collision proxy unavailable ${JSON.stringify({
+      nodeId: node.id,
+      nodeName: node.name,
+      status,
+      shapeKind,
+    })}`,
+  );
+}
+
 function rebuildNonPhysicsCharacterCollisionWorld(): void {
   nonPhysicsCollisionWorld.clear();
+  clearNonPhysicsCollisionProxies();
   syncNonPhysicsGroundHeightSampler();
   const characterOwnedNodeIds = collectKinematicCharacterOwnedNodeIds(currentDocument?.nodes);
+  const indexedCollisionMeshes = new Set<THREE.Mesh>();
   nodeObjectMap.forEach((root, nodeId) => {
     if (characterOwnedNodeIds.has(nodeId)) {
       return;
     }
     const node = resolveNodeById(nodeId);
+    if (!node) {
+      return;
+    }
+    const sourceAssetId = typeof node.sourceAssetId === 'string'
+      ? node.sourceAssetId.trim()
+      : '';
     if (resolveCharacterControllerComponent(node)) {
       return;
     }
-    if (isGroundDynamicMesh(node?.dynamicMesh)) {
+    if (isGroundDynamicMesh(node.dynamicMesh)) {
       return;
     }
     if (getProceduralLandscapeStats(nodeId)) {
@@ -15477,8 +15504,48 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
     if (rigidbody && rigidbody.props.bodyType !== 'STATIC') {
       return;
     }
+
+    if (rigidbody) {
+      const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+        node,
+        runtimeObject: root,
+      });
+      if (proxyResult.status === 'created') {
+        const meshCountBefore = nonPhysicsCollisionWorld.meshCount();
+        nonPhysicsCollisionWorld.addMesh(proxyResult.proxy.mesh);
+        if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+          nonPhysicsCollisionProxies.set(nodeId, proxyResult.proxy);
+          return;
+        }
+        proxyResult.proxy.geometry.dispose();
+        reportNonPhysicsCollisionProxyDiagnostic(node, 'invalid-shape', proxyResult.proxy.shapeKind);
+      } else if (proxyResult.status !== 'not-static-rigidbody') {
+        reportNonPhysicsCollisionProxyDiagnostic(
+          node,
+          proxyResult.status,
+          proxyResult.shapeKind,
+        );
+      }
+    }
+
+    const modelCollisionProxyResult = createModelCollisionMeshProxyForNode({
+      node,
+      runtimeObject: root,
+    });
+    if (modelCollisionProxyResult.status === 'created') {
+      const proxy = modelCollisionProxyResult.proxy;
+      const meshCountBefore = nonPhysicsCollisionWorld.meshCount();
+      proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh));
+      if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+        nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy);
+        return;
+      }
+      disposeImportedModelCollisionMeshProxy(proxy);
+    }
+
+    let hasRealCollisionMesh = false;
     root.traverse((child) => {
-      if (!(child instanceof THREE.Mesh) || child.visible === false) {
+      if (!(child instanceof THREE.Mesh)) {
         return;
       }
       if (child.userData?.characterController || child.userData?.nonPhysicsCharacter) {
@@ -15487,8 +15554,83 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
       if (isProceduralLandscapeRoadBoundaryVisual(child)) {
         return;
       }
+      if (!isCollidableRenderMesh(child)) {
+        return;
+      }
+      if (sourceAssetId && isThinCollisionGeometry(child.geometry)) {
+        child.userData.thinCollisionSurface = true;
+      }
+      if (indexedCollisionMeshes.has(child)) {
+        hasRealCollisionMesh = true;
+        return;
+      }
+      const meshCountBefore = nonPhysicsCollisionWorld.meshCount();
       nonPhysicsCollisionWorld.addMesh(child);
+      if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+        indexedCollisionMeshes.add(child);
+        hasRealCollisionMesh = true;
+      }
     });
+    if (hasRealCollisionMesh) {
+      const modelGroup = sourceAssetId ? getCachedModelObject(sourceAssetId) : null;
+      if (
+        sourceAssetId
+        && !node.importMetadata?.objectPath?.length
+        && node.userData?.collisionExcluded !== true
+        && root.userData?.collisionExcluded !== true
+        && modelGroup?.staticInstancingEligible
+      ) {
+        const thinProxyResult = createImportedModelCollisionMeshProxyForNode({
+          node,
+          runtimeObject: root,
+          modelObject: modelGroup.object,
+          templateBoundingBox: modelGroup.boundingBox,
+          solidifyThinMeshes: true,
+          thinMeshesOnly: true,
+        });
+        if (thinProxyResult.status === 'created') {
+          const proxy = thinProxyResult.proxy;
+          const meshCountBefore = nonPhysicsCollisionWorld.meshCount();
+          proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh));
+          if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+            nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy);
+          } else {
+            disposeImportedModelCollisionMeshProxy(proxy);
+          }
+        }
+      }
+      return;
+    }
+
+    if (
+      !sourceAssetId
+      || node.importMetadata?.objectPath?.length
+      || node.userData?.collisionExcluded === true
+      || root.userData?.collisionExcluded === true
+    ) {
+      return;
+    }
+    const modelGroup = getCachedModelObject(sourceAssetId);
+    if (!modelGroup || !modelGroup.staticInstancingEligible) {
+      return;
+    }
+    const importedProxyResult = createImportedModelCollisionMeshProxyForNode({
+      node,
+      runtimeObject: root,
+      modelObject: modelGroup.object,
+      templateBoundingBox: modelGroup.boundingBox,
+      solidifyThinMeshes: true,
+    });
+    if (importedProxyResult.status === 'created') {
+      const proxy = importedProxyResult.proxy;
+      const meshCountBefore = nonPhysicsCollisionWorld.meshCount();
+      proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh));
+      if (nonPhysicsCollisionWorld.meshCount() <= meshCountBefore) {
+        disposeImportedModelCollisionMeshProxy(proxy);
+        return;
+      }
+      nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy);
+    }
   });
 }
 
@@ -15761,6 +15903,8 @@ function syncCharacterBindingsForDocument(document: SceneJsonExportDocument | nu
     nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose());
     nonPhysicsCharacterFootIK.clear();
     nonPhysicsCollisionWorld.clear();
+    clearNonPhysicsCollisionProxies();
+    nonPhysicsCollisionProxyDiagnosticKeys.clear();
     nonPhysicsLandscapeCollisionRevisions.clear();
     kinematicCharacterPhysicsCollisionSuppressedNodeIds.clear();
     lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY;
@@ -17757,6 +17901,7 @@ function resetProtagonistPoseState(): void {
   characterCameraFollowForwardScratch.set(0, 0, 0);
   characterCameraFollowGroundNormalScratch.set(0, 1, 0);
   resetCameraFollowState(characterCameraFollowState);
+  characterCameraZoneRuntime.reset();
   characterCameraBlockerSource.reset();
   characterCameraObstacleConstraint.reset();
 }
@@ -23336,24 +23481,23 @@ function updateCharacterAuthorityInputFromKeys(): void {
   const keyboardX = (characterKeyState.right ? 1 : 0) - (characterKeyState.left ? 1 : 0);
   const keyboardY = (characterKeyState.forward ? 1 : 0) - (characterKeyState.backward ? 1 : 0);
   const gamepadInput = resolveGamepadCharacterInput();
+  const movementInput = resolveViewerCharacterMovementInput({
+    joystickX: joystickInput.x,
+    joystickY: joystickInput.y,
+    gamepadX: gamepadInput.x,
+    gamepadY: gamepadInput.y,
+    keyboardX,
+    keyboardY,
+    runHeld: characterKeyState.run,
+  });
   const frame: CharacterCameraMoveFrame = { forwardX: 0, forwardZ: 1, rightX: 1, rightZ: 0 };
   resolveCharacterCameraMoveFrame(frame);
-  const inputX = joystickInput.x + keyboardX + gamepadInput.x;
-  const inputY = joystickInput.y + keyboardY + gamepadInput.y;
-  const resolvedInput = resolveCharacterCameraRelativeInput(inputX, inputY, frame);
+  const resolvedInput = resolveCharacterCameraRelativeInput(movementInput.x, movementInput.y, frame);
   const hasMovement = resolvedInput.magnitude > CHARACTER_EFFECTIVE_MOVEMENT_THRESHOLD;
   if (hasMovement) {
     characterDesiredInputYaw = Math.atan2(resolvedInput.worldX, resolvedInput.worldZ);
     characterAuthorityInput.moveX = resolvedInput.moveX;
-    const joystickMagnitude = Math.hypot(joystickInput.x, joystickInput.y);
-    const keyboardOnly = (keyboardX !== 0 || keyboardY !== 0)
-      && joystickMagnitude <= CHARACTER_EFFECTIVE_MOVEMENT_THRESHOLD;
-    characterAuthorityInput.gait = keyboardOnly
-      ? resolveKeyboardCharacterGait({
-        moving: true,
-        runHeld: characterKeyState.run,
-      })
-      : (characterKeyState.run ? 'run' : 'analog');
+    characterAuthorityInput.gait = movementInput.gait;
     characterAuthorityInput.moveZ = resolvedInput.moveZ;
   } else {
     characterDesiredInputYaw = null;
@@ -25268,197 +25412,6 @@ function resetActiveVehiclePose(): boolean {
   return vehicleDriveController.resetPose();
 }
 
-function recordCharacterFollowCameraDebug(options: {
-  deltaSeconds: number;
-  controlledNodeId: string;
-  bindingNodeId: string | null;
-  object: THREE.Object3D;
-  steeringActive: boolean;
-  velocity: THREE.Vector3 | null;
-}): void {
-  if (!sceneryCameraDebugEnabled) {
-    return;
-  }
-  const camera = renderContext?.camera ?? null;
-  if (!camera) {
-    return;
-  }
-  const nowMs = typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now();
-  const previous = sceneryCameraDebugPrevious;
-  const elapsedSeconds = previous.initialized
-    ? Math.max(1e-4, (nowMs - previous.timestampMs) / 1000)
-    : Math.max(1e-4, options.deltaSeconds);
-
-  options.object.updateWorldMatrix(true, false);
-  options.object.getWorldPosition(sceneryCameraDebugObjectPosition);
-  camera.updateMatrixWorld();
-  camera.getWorldDirection(sceneryCameraDebugCameraForward);
-  sceneryCameraDebugAnchorProjection
-    .copy(characterCameraFollowAnchorScratch)
-    .project(camera);
-  const physicsTarget = (options.bindingNodeId
-    ? characterPhysicsBridgeVisualStateByNodeId.get(options.bindingNodeId)
-    : null)
-    ?? characterPhysicsBridgeVisualStateByNodeId.get(options.controlledNodeId)
-    ?? null;
-  const physicsTargetPosition = physicsTarget?.targetPosition ?? null;
-
-  const round = (value: number): number => Math.round(value * 1000) / 1000;
-  const vector = (value: THREE.Vector3): [number, number, number] => [
-    round(value.x),
-    round(value.y),
-    round(value.z),
-  ];
-  const stepMps = (from: THREE.Vector3, to: THREE.Vector3): number => (
-    previous.initialized ? round(from.distanceTo(to) / elapsedSeconds) : 0
-  );
-  const headingYawDegrees = round(THREE.MathUtils.radToDeg(
-    Math.atan2(characterCameraFollowState.heading.x, characterCameraFollowState.heading.z),
-  ));
-  const cameraYawDegrees = round(THREE.MathUtils.radToDeg(
-    Math.atan2(
-      sceneryCameraDebugCameraForward.x,
-      sceneryCameraDebugCameraForward.z,
-    ),
-  ));
-  const yawDeltaDegrees = ((headingYawDegrees - cameraYawDegrees + 540) % 360) - 180;
-  const viewportWidth = Math.max(1, lanternViewportSize.width);
-  const viewportHeight = Math.max(1, lanternViewportSize.height);
-  const projectedStepPixels = previous.initialized
-    ? Math.hypot(
-        (sceneryCameraDebugAnchorProjection.x - previous.anchorProjectionX) * viewportWidth * 0.5,
-        (sceneryCameraDebugAnchorProjection.y - previous.anchorProjectionY) * viewportHeight * 0.5,
-      )
-    : 0;
-  const moving = options.steeringActive
-    || Math.abs(characterAuthorityInput.moveX) > 1e-3
-    || Math.abs(characterAuthorityInput.moveZ) > 1e-3
-    || Math.abs(characterAuthorityInput.turn) > 1e-4;
-  const movementChanged = previous.initialized && moving !== previous.moving;
-  const localKinematicState = nonPhysicsCharacterStates.get(options.controlledNodeId)
-    ?? (options.bindingNodeId ? nonPhysicsCharacterStates.get(options.bindingNodeId) : null)
-    ?? null;
-  const shouldLog = !previous.initialized
-    || movementChanged
-    || (moving && nowMs - previous.lastLogAtMs >= SCENERY_CAMERA_DEBUG_LOG_INTERVAL_MS);
-
-  if (shouldLog) {
-    console.log(`[HarmonyCameraProbe] ${JSON.stringify({
-      schema: 'harmony.viewer.cameraProbe.v1',
-      event: 'character-follow',
-      debugOptions: sceneryCameraDebugOptions,
-      reason: !previous.initialized
-        ? 'probe-start'
-        : movementChanged
-          ? (moving ? 'movement-start' : 'movement-stop')
-          : 'movement-sample',
-      time: new Date().toISOString(),
-      frameDeltaMs: round(previous.initialized
-        ? nowMs - previous.timestampMs
-        : options.deltaSeconds * 1000),
-      followDeltaMs: round(options.deltaSeconds * 1000),
-      renderLoopDeltaMs: round(sceneryCameraDebugRenderDeltaSeconds * 1000),
-      renderLoopRawDeltaMs: round(sceneryCameraDebugRenderRawDeltaSeconds * 1000),
-      instantFps: round(1 / elapsedSeconds),
-      moving,
-      steeringActive: options.steeringActive,
-      controlledNodeId: options.controlledNodeId,
-      bindingNodeId: options.bindingNodeId,
-      input: {
-        moveX: round(characterAuthorityInput.moveX),
-        moveZ: round(characterAuthorityInput.moveZ),
-        turn: round(characterAuthorityInput.turn),
-        resolvedYawDegrees: characterResolvedInputYaw === null
-          ? null
-          : round(THREE.MathUtils.radToDeg(characterResolvedInputYaw)),
-        desiredYawDegrees: characterDesiredInputYaw === null
-          ? null
-          : round(THREE.MathUtils.radToDeg(characterDesiredInputYaw)),
-        steeringProfile: localKinematicState?.steeringProfile ?? null,
-        actualYawDegrees: localKinematicState
-          ? round(THREE.MathUtils.radToDeg(localKinematicState.yaw))
-          : null,
-        yawErrorDegrees: localKinematicState
-          ? round(THREE.MathUtils.radToDeg(localKinematicState.lastYawErrorRad))
-          : null,
-        yawAlpha: localKinematicState
-          ? round(localKinematicState.lastYawAlpha)
-          : null,
-      },
-      character: {
-        visualPosition: vector(sceneryCameraDebugObjectPosition),
-        visualStepMps: stepMps(previous.objectPosition, sceneryCameraDebugObjectPosition),
-        anchorPosition: vector(characterCameraFollowAnchorScratch),
-        anchorStepMps: stepMps(previous.anchorPosition, characterCameraFollowAnchorScratch),
-        anchorObjectErrorMeters: round(
-          characterCameraFollowAnchorScratch.distanceTo(sceneryCameraDebugObjectPosition),
-        ),
-        physicsTargetPosition: physicsTargetPosition ? vector(physicsTargetPosition) : null,
-        physicsTargetStepMps: physicsTargetPosition
-          ? stepMps(previous.physicsTargetPosition, physicsTargetPosition)
-          : 0,
-        physicsVisualErrorMeters: physicsTargetPosition
-          ? round(physicsTargetPosition.distanceTo(sceneryCameraDebugObjectPosition))
-          : null,
-        screen: {
-          ndcX: round(sceneryCameraDebugAnchorProjection.x),
-          ndcY: round(sceneryCameraDebugAnchorProjection.y),
-          stepPixels: round(projectedStepPixels),
-          stepVelocityPixelsPerSecond: round(projectedStepPixels / elapsedSeconds),
-        },
-      },
-      motionTelemetry: {
-        velocity: options.velocity ? vector(options.velocity) : null,
-        speedMps: options.velocity ? round(options.velocity.length()) : null,
-      },
-      camera: {
-        position: vector(camera.position),
-        cameraStepMps: stepMps(previous.cameraPosition, camera.position),
-        target: vector(renderContext?.controls?.target ?? camera.position),
-        targetStepMps: stepMps(previous.cameraTarget, renderContext?.controls?.target ?? camera.position),
-        controllerPosition: vector(characterCameraFollowState.currentPosition),
-        desiredPosition: vector(characterCameraFollowState.desiredPosition),
-        desiredTarget: vector(characterCameraFollowState.desiredTarget),
-        positionErrorMeters: round(camera.position.distanceTo(characterCameraFollowState.desiredPosition)),
-        constraintPositionOffsetMeters: round(
-          camera.position.distanceTo(characterCameraFollowState.currentPosition),
-        ),
-        targetErrorMeters: round(
-          characterCameraFollowState.currentTarget.distanceTo(characterCameraFollowState.desiredTarget),
-        ),
-        fovDegrees: round(camera.fov),
-        headingYawDegrees,
-        yawDegrees: cameraYawDegrees,
-        headingYawDeltaDegrees: round(yawDeltaDegrees),
-      },
-      conditions: {
-        controlsEnabled: Boolean(renderContext?.controls?.enabled),
-        cameraCaged: isCameraCaged.value,
-        physicsEnvironmentEnabled: physicsEnvironmentEnabled.value,
-        physicsBridgeSceneLoaded,
-        poseLocked: characterPoseLockRuntime.isNodeLocked(options.controlledNodeId),
-      },
-    })}`);
-    previous.lastLogAtMs = nowMs;
-  }
-
-  previous.initialized = true;
-  previous.moving = moving;
-  previous.timestampMs = nowMs;
-  previous.objectPosition.copy(sceneryCameraDebugObjectPosition);
-  previous.anchorPosition.copy(characterCameraFollowAnchorScratch);
-  previous.cameraPosition.copy(camera.position);
-  previous.cameraTarget.copy(renderContext?.controls?.target ?? camera.position);
-  previous.anchorProjectionX = sceneryCameraDebugAnchorProjection.x;
-  previous.anchorProjectionY = sceneryCameraDebugAnchorProjection.y;
-  if (physicsTargetPosition) {
-    previous.physicsTargetPosition.copy(physicsTargetPosition);
-  }
-}
-
-
 type VehicleDriveCameraUpdateOptions = {
   immediate?: boolean;
 };
@@ -25598,13 +25551,34 @@ function updateCharacterFollowCamera(
   if (frontCameraBlend > 1e-4) {
     characterCameraFollowState.heading.copy(characterCameraFollowForwardScratch);
   }
-  const localOffsetOverride = resolveCharacterFollowCameraOffset(props);
   const characterAutoTourActive = activeCharacterAutoTourNodeIds.has(controlledNodeId);
+  const activeCameraZone = characterAutoTourActive
+    ? null
+    : characterCameraZoneRuntime.resolve(
+        currentDocument?.nodes ?? null,
+        characterCameraFollowAnchorScratch,
+      );
+  const localOffsetOverride = activeCameraZone
+    ? resolveBackFollowCameraLocalOffset(
+        characterCameraZoneOffsetScratch,
+        activeCameraZone.props.cameraDistance,
+        activeCameraZone.props.cameraHeight,
+      )
+    : resolveCharacterFollowCameraOffset(props);
+  const effectiveFollowPlacement = activeCameraZone
+    ? {
+        ...followPlacement,
+        distance: activeCameraZone.props.cameraDistance,
+        heightOffset: activeCameraZone.props.cameraHeight,
+        targetLift: activeCameraZone.props.targetLift,
+        targetForward: activeCameraZone.props.targetForward,
+      }
+    : followPlacement;
   characterCameraBlockerSource.sync(
     currentDocument,
     (nodeId) => nodeObjectMap.get(nodeId) ?? null,
   );
-  const characterFollowTuning = characterAutoTourActive
+  let characterFollowTuning = characterAutoTourActive
     ? createAutoTourFollowCameraTuning({
         headingLerpSpeed: characterSteeringActive
           ? Math.max(characterCameraChaseHeadingSpeed, 1e-4)
@@ -25624,6 +25598,12 @@ function updateCharacterFollowCamera(
           : SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
         positionLerpSpeed: 0,
       };
+  if (activeCameraZone) {
+    characterFollowTuning = applyCameraZoneFastFollow(
+      characterFollowTuning,
+      activeCameraZone.props.fastFollowEnabled,
+    );
+  }
 
   const motionTelemetry = controlledNodeMotionRuntime.get(bindingNodeId ?? controlledNodeId);
   const rawVelocity = motionTelemetry?.hasSample
@@ -25634,7 +25614,7 @@ function updateCharacterFollowCamera(
     controller: characterCameraFollowController,
     motion: characterCameraFollowMotionState,
     follow: characterCameraFollowState,
-    placement: followPlacement,
+    placement: effectiveFollowPlacement,
     anchorWorld: characterCameraFollowAnchorScratch,
     desiredForwardWorld: characterCameraFollowForwardScratch,
     deltaSeconds,
@@ -25661,16 +25641,9 @@ function updateCharacterFollowCamera(
       : characterCameraObstacleConstraint.createPoseConstraint(
           props.colliderRadius,
           Boolean(options.immediate),
+          activeCameraZone?.props.obstaclePullInRatio ?? 1,
         ),
   }));
-  recordCharacterFollowCameraDebug({
-    deltaSeconds,
-    controlledNodeId,
-    bindingNodeId,
-    object,
-    steeringActive: characterSteeringActive,
-    velocity: rawVelocity,
-  });
   return updated;
 }
 
@@ -28717,6 +28690,8 @@ function teardownRenderer() {
   nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose());
   nonPhysicsCharacterFootIK.clear();
   nonPhysicsCollisionWorld.clear();
+  clearNonPhysicsCollisionProxies();
+  nonPhysicsCollisionProxyDiagnosticKeys.clear();
   nonPhysicsLandscapeCollisionRevisions.clear();
   kinematicCharacterPhysicsCollisionSuppressedNodeIds.clear();
   lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY;
@@ -29670,10 +29645,6 @@ function startRenderLoop(
         // 只在渲染帧时传递累计deltaSeconds，避免FPS统计超过30
         const deltaSeconds = accumulatedDelta;
         accumulatedDelta = 0;
-        if (sceneryCameraDebugEnabled) {
-          sceneryCameraDebugRenderDeltaSeconds = deltaSeconds;
-          sceneryCameraDebugRenderRawDeltaSeconds = deltaSecondsRaw;
-        }
 
         if (debugEnabled.value) {
           updateDebugFps(deltaSeconds);

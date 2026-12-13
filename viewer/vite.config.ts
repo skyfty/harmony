@@ -26,6 +26,7 @@ const buildTarget = isMp ? 'es2018' : 'es2020';
 // into readable (but oversized) development output.
 const minifyMpDev =
   isMp && process.env.NODE_ENV !== 'production' && process.env.HARMONY_MP_DEV_MINIFY !== '0';
+const isMpProduction = isMp && process.env.NODE_ENV === 'production';
 const enableSceneryCannonDebugger = process.env.NODE_ENV !== 'production';
 const sceneOptimizerExcludes = [
   '@harmony/schema',
@@ -298,7 +299,30 @@ export default defineConfig({
   },
   build: {
     target: buildTarget,
-    ...(minifyMpDev ? { minify: 'esbuild' as const } : {}),
+    ...(isMpProduction
+      ? {
+          minify: 'terser' as const,
+          terserOptions: {
+            ecma: 2018,
+            compress: {
+              passes: 3,
+              ecma: 2018,
+              // Production mini-program packages omit diagnostics to stay inside
+              // WeChat's 2 MB subpackage upload limit. Development builds keep them.
+              drop_console: true,
+            },
+            mangle: true,
+            format: {
+              ascii_only: false,
+              comments: false,
+              ecma: 2018,
+              semicolons: false,
+            },
+          },
+        }
+      : minifyMpDev
+        ? { minify: 'esbuild' as const }
+        : {}),
     rollupOptions: {
       output: {
         manualChunks: (id: string) => resolveManualChunk(id),

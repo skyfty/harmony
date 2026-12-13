@@ -729,7 +729,6 @@ export interface HarmonyPreviewPhysicsRuntimeState {
 }
 
 export interface HarmonyPreviewDebugState {
-  performanceLogging: boolean
   traceCaptureRemainingMs: number
   rendererStats: boolean
   instancingStats: boolean
@@ -764,7 +763,6 @@ export interface HarmonyPreviewControlRequest {
   traceDurationMs?: number
   debug?: Partial<Pick<
     HarmonyPreviewDebugState,
-    | 'performanceLogging'
     | 'rendererStats'
     | 'instancingStats'
     | 'runtimeBudget'
@@ -782,8 +780,7 @@ export interface HarmonyPreviewControlResult {
 }
 
 export interface HarmonyPreviewPerformanceRequest {
-  action: 'snapshot' | 'reset' | 'set_logging'
-  enabled?: boolean
+  action: 'snapshot' | 'reset'
 }
 
 export interface HarmonyPreviewPerformanceResult {

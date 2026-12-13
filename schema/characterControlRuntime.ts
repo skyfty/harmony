@@ -81,27 +81,30 @@ export function resolveCharacterControlSpeed(
 	props: CharacterControllerComponentProps,
 	movementMagnitude: number,
 	state: CharacterControlRuntimeState = {},
+	speedScale = 1,
 ): number {
 	if (movementMagnitude <= 0.05) {
 		return 0
 	}
+	const normalizedSpeedScale = Number.isFinite(speedScale) ? Math.max(0, speedScale) : 1
 	if (state.crouching) {
-		return Math.max(0, props.walkSpeed * 0.4)
+		return Math.max(0, props.walkSpeed * 0.4) * normalizedSpeedScale
 	}
 	switch (state.gait) {
 		case 'walk':
-			return Math.max(0, props.walkSpeed)
+			return Math.max(0, props.walkSpeed) * normalizedSpeedScale
 		case 'run':
-			return Math.max(0, props.runSpeed)
+			return Math.max(0, props.runSpeed) * normalizedSpeedScale
 		default:
 			break
 	}
 	const normalizedMagnitude = Math.min(1, Math.max(0, movementMagnitude))
 	if (normalizedMagnitude <= 0.5) {
-		return Math.max(0, props.walkSpeed * normalizedMagnitude / 0.5)
+		return Math.max(0, props.walkSpeed * normalizedMagnitude / 0.5) * normalizedSpeedScale
 	}
 	const blend = (normalizedMagnitude - 0.5) / 0.5
 	return Math.max(0, props.walkSpeed + (props.runSpeed - props.walkSpeed) * blend)
+		* normalizedSpeedScale
 }
 
 export function resolveCharacterControlLocomotionSlot(

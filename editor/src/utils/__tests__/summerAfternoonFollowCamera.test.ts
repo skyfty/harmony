@@ -208,6 +208,25 @@ describe('Summer Afternoon camera obstacle constraint', () => {
     query.dispose()
   })
 
+  it('applies the Camera Zone pull-in ratio as an upper distance limit', () => {
+    const query = new SummerAfternoonCameraBlockerQuery()
+    const blocker = createBlocker(-3)
+    query.setBlockers([blocker])
+    const constraint = new SummerAfternoonCameraObstacleConstraint(query)
+    const camera = new THREE.PerspectiveCamera()
+    const target = new THREE.Vector3(0, 1, 0)
+    const desiredPosition = new THREE.Vector3(0, 2, -5.75)
+    const pose = createPose(camera, target, desiredPosition)
+
+    constraint.createPoseConstraint(0.35, true, 0.35)(pose)
+
+    expect(camera.position.distanceTo(target)).toBeCloseTo(
+      target.distanceTo(desiredPosition) * 0.35,
+      5,
+    )
+    query.dispose()
+  })
+
   it('pulls in immediately on the first blocked frame instead of easing through the wall', () => {
     const query = new SummerAfternoonCameraBlockerQuery()
     const constraint = new SummerAfternoonCameraObstacleConstraint(query)

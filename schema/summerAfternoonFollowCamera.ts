@@ -354,6 +354,7 @@ export class SummerAfternoonCameraObstacleConstraint {
   createPoseConstraint(
     colliderRadius: number,
     immediate = false,
+    pullInRatio = 1,
   ): CameraFollowPoseConstraint {
     return (params) => {
       const fullOffset = params.desiredPosition.clone().sub(params.desiredTarget)
@@ -365,17 +366,27 @@ export class SummerAfternoonCameraObstacleConstraint {
       const hit = this.query.raycast(params.desiredTarget, direction, fullDistance)
       let targetDistance = fullDistance
       if (hit) {
+        const normalizedPullInRatio = THREE.MathUtils.clamp(
+          Number.isFinite(pullInRatio) ? pullInRatio : 1,
+          0.1,
+          1,
+        )
         const obstacleSafeDistance = Math.max(
           0.05,
           hit.distance * this.distanceRatio,
         )
+        const requestedPullInDistance = fullDistance * normalizedPullInRatio
         const capsuleFloor =
           Math.max(0.05, colliderRadius) * this.minimumColliderScale
         // The obstacle is a hard upper bound. Prefer the capsule floor when it
         // still leaves the camera in front of the blocker, but never use it to
         // push the camera through a nearby wall.
-        targetDistance = Math.min(fullDistance, obstacleSafeDistance)
-        if (capsuleFloor <= obstacleSafeDistance) {
+        targetDistance = Math.min(
+          fullDistance,
+          obstacleSafeDistance,
+          requestedPullInDistance,
+        )
+        if (capsuleFloor <= targetDistance) {
           targetDistance = Math.max(targetDistance, capsuleFloor)
         }
       }
