@@ -607,6 +607,9 @@ export interface HarmonyPreviewKinematicCharacterState {
   lastCollisionCount: number
   lastGroundProbeDistance: number | null
   lastGroundProbePointY: number | null
+  lastGroundProbeNodeId: string | null
+  lastGroundProbeMeshName: string | null
+  lastGroundProbeNormalY: number | null
   lastVerticalCorrection: number
   yawRad: number
   lastYawErrorRad: number
@@ -620,6 +623,7 @@ export interface HarmonyPreviewControlledCharacterState {
   bindingNodeId: string | null
   authority: 'kinematic-player' | 'physics' | 'unavailable'
   controlLocked: boolean
+  orientationOverrideActive: boolean
   objectPosition: Vector3Like | null
   objectQuaternion: {
     x: number

@@ -149,6 +149,44 @@ describe('Rigidbody collision mesh fallback', () => {
     ])
   })
 
+  it('builds scaled, rotated, and offset box collision geometry', () => {
+    const shape: RigidbodyPhysicsShape = {
+      kind: 'box',
+      halfExtents: [1, 2, 3],
+      offset: [5, 6, 7],
+      rotation: [0, Math.PI / 2, 0],
+      applyScale: true,
+    }
+
+    const built = buildRigidbodyCollisionGeometry({
+      shape,
+      scale: new THREE.Vector3(2, 3, 4),
+    })
+
+    expect(built).not.toBeNull()
+    expect(built!.offset.toArray()).toEqual([10, 18, 28])
+    expect(built!.geometry.getAttribute('position').count).toBe(8)
+    expect(built!.geometry.getIndex()?.count).toBe(36)
+    const bounds = new THREE.Box3().setFromBufferAttribute(
+      built!.geometry.getAttribute('position') as THREE.BufferAttribute,
+    )
+    const size = bounds.getSize(new THREE.Vector3())
+    expect(size.x).toBeCloseTo(24, 5)
+    expect(size.y).toBeCloseTo(12, 5)
+    expect(size.z).toBeCloseTo(4, 5)
+    const positions = built!.geometry.getAttribute('position')
+    const indices = built!.geometry.getIndex()!
+    const vertex = (index: number) => new THREE.Vector3().fromBufferAttribute(positions, index)
+    for (let index = 0; index < indices.count; index += 3) {
+      const a = vertex(indices.getX(index))
+      const b = vertex(indices.getX(index + 1))
+      const c = vertex(indices.getX(index + 2))
+      const normal = b.clone().sub(a).cross(c.clone().sub(a))
+      const center = a.clone().add(b).add(c).multiplyScalar(1 / 3)
+      expect(normal.dot(center)).toBeGreaterThan(0)
+    }
+  })
+
   it('creates a collision-only proxy from an instanced node without render meshes', () => {
     const runtimeObject = new THREE.Object3D()
     runtimeObject.position.set(10, 2, -4)
@@ -215,7 +253,7 @@ describe('Rigidbody collision mesh fallback', () => {
     })
     expect(missing.status).toBe('missing-shape')
 
-    const unsupported = createRigidbodyCollisionMeshProxyForNode({
+    const box = createRigidbodyCollisionMeshProxyForNode({
       node: createRigidbodyNode({
         kind: 'box',
         halfExtents: [1, 1, 1],
@@ -223,7 +261,153 @@ describe('Rigidbody collision mesh fallback', () => {
       }),
       runtimeObject,
     })
+    expect(box.status).toBe('created')
+
+    const unsupported = createRigidbodyCollisionMeshProxyForNode({
+      node: createRigidbodyNode({
+        kind: 'sphere',
+        radius: 1,
+        applyScale: true,
+      }),
+      runtimeObject,
+    })
     expect(unsupported.status).toBe('unsupported-shape')
+  })
+
+  it('keeps a character grounded on a static box collision proxy', () => {
+    const shape: RigidbodyPhysicsShape = {
+      kind: 'box',
+      halfExtents: [2, 0.5, 2],
+      applyScale: true,
+    }
+    const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+      node: createRigidbodyNode(shape),
+      runtimeObject: new THREE.Object3D(),
+    })
+    expect(proxyResult.status).toBe('created')
+    if (proxyResult.status !== 'created') {
+      throw new Error('Expected a box collision proxy')
+    }
+
+    const collisionWorld = createCapsuleCollisionWorld()
+    collisionWorld.addMesh(proxyResult.proxy.mesh)
+    const object = new THREE.Object3D()
+    object.position.set(0, 1.85, 0)
+    object.updateMatrixWorld(true)
+    const state = createNonPhysicsCharacterState({
+      nodeId: 'character',
+      object,
+      props: clampCharacterControllerComponentProps({
+        forwardAxis: '+z',
+        walkSpeed: 3,
+        runSpeed: 6,
+        colliderRadius: 0.35,
+        colliderHeight: 1.7,
+        stepHeight: 0.3,
+      }),
+    })
+    const camera = new THREE.PerspectiveCamera()
+    camera.position.set(0, 5, -6)
+    camera.lookAt(0, 1, 0)
+    camera.updateMatrixWorld(true)
+
+    for (let frame = 0; frame < 60; frame += 1) {
+      updateNonPhysicsCharacter(
+        state,
+        {
+          moveX: 0,
+          moveZ: 0,
+          turn: 0,
+          jump: false,
+          gait: 'analog',
+          crouch: false,
+          interact: false,
+          speedScale: 1,
+          camera,
+        },
+        collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(state.grounded).toBe(true)
+    expect(state.object.position.y).toBeCloseTo(1.35, 2)
+    expect(state.lastGroundProbePointY).toBeCloseTo(0.5, 5)
+    expect(state.lastGroundProbeNodeId).toBe('stair-node')
+  })
+
+  it('keeps a character on the rotated car1 box at its authored photo point', () => {
+    const shape: RigidbodyPhysicsShape = {
+      kind: 'box',
+      halfExtents: [2.2627924828030355, 1.0768733406781337, 0.9555385481959093],
+      offset: [0.6324771597896355, -0.04434282421974956, -0.02662718358880826],
+      rotation: [1.5752033388613635, -0.07221390285276419, -0.010738543285635926],
+      applyScale: true,
+    }
+    const runtimeObject = new THREE.Object3D()
+    runtimeObject.position.set(437.4491324308924, 14.613864272044673, -31.834796943682623)
+    runtimeObject.quaternion.setFromEuler(new THREE.Euler(
+      -Math.PI,
+      1.3962634015954654,
+      -Math.PI,
+      'XYZ',
+    ))
+    runtimeObject.updateMatrixWorld(true)
+    const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+      node: createRigidbodyNode(shape),
+      runtimeObject,
+    })
+    expect(proxyResult.status).toBe('created')
+    if (proxyResult.status !== 'created') {
+      throw new Error('Expected car1 box collision proxy')
+    }
+
+    const collisionWorld = createCapsuleCollisionWorld()
+    collisionWorld.addMesh(proxyResult.proxy.mesh)
+    const object = new THREE.Object3D()
+    object.position.set(437.4190697852488, 16.510503831862, -31.902901022050976)
+    object.updateMatrixWorld(true)
+    const state = createNonPhysicsCharacterState({
+      nodeId: 'character',
+      object,
+      props: clampCharacterControllerComponentProps({
+        forwardAxis: '+z',
+        walkSpeed: 3,
+        runSpeed: 6,
+        colliderRadius: 0.35,
+        colliderHeight: 1.7,
+        stepHeight: 0.3,
+      }),
+    })
+    const camera = new THREE.PerspectiveCamera()
+    camera.position.set(429, 19, -32)
+    camera.lookAt(437.419, 16.51, -31.903)
+    camera.updateMatrixWorld(true)
+
+    for (let frame = 0; frame < 60; frame += 1) {
+      updateNonPhysicsCharacter(
+        state,
+        {
+          moveX: 0,
+          moveZ: 0,
+          turn: 0,
+          jump: false,
+          gait: 'analog',
+          crouch: false,
+          interact: false,
+          speedScale: 1,
+          camera,
+        },
+        collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(state.grounded).toBe(true)
+    expect(state.object.position.y).toBeLessThan(17)
+    expect(state.object.position.x).toBeCloseTo(437.419, 1)
+    expect(state.object.position.z).toBeCloseTo(-31.903, 1)
+    expect(state.lastGroundProbeNodeId).toBe('stair-node')
   })
 
   it('lets the character climb stairs built only from convex-mesh metadata', () => {

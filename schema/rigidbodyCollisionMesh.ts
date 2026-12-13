@@ -41,6 +41,15 @@ const COLLISION_PROXY_MATERIAL = new THREE.MeshBasicMaterial({
   side: THREE.DoubleSide,
 })
 
+export function isRigidbodyCollisionShapeSupported(
+  shape: RigidbodyPhysicsShape | null | undefined,
+): boolean {
+  return shape?.kind === 'box'
+    || shape?.kind === 'convex'
+    || shape?.kind === 'convex-mesh'
+    || shape?.kind === 'static-mesh'
+}
+
 export function isCollidableRenderMesh(mesh: THREE.Mesh): boolean {
   if ((mesh as THREE.Mesh & { isInstancedMesh?: boolean }).isInstancedMesh === true) {
     return false
@@ -191,7 +200,34 @@ export function buildRigidbodyCollisionGeometry(params: {
     return true
   }
 
-  if (shape.kind === 'static-mesh') {
+  if (shape.kind === 'box') {
+    const halfExtents = finiteVectorTuple(shape.halfExtents)
+    if (!halfExtents.every((value) => value > 0)) {
+      return null
+    }
+    const [halfWidth, halfHeight, halfDepth] = halfExtents
+    const vertices: RigidbodyVector3Tuple[] = [
+      [-halfWidth, -halfHeight, -halfDepth],
+      [halfWidth, -halfHeight, -halfDepth],
+      [halfWidth, halfHeight, -halfDepth],
+      [-halfWidth, halfHeight, -halfDepth],
+      [-halfWidth, -halfHeight, halfDepth],
+      [halfWidth, -halfHeight, halfDepth],
+      [halfWidth, halfHeight, halfDepth],
+      [-halfWidth, halfHeight, halfDepth],
+    ]
+    const faces = [
+      [0, 2, 1], [0, 3, 2],
+      [4, 5, 6], [4, 6, 7],
+      [0, 1, 5], [0, 5, 4],
+      [3, 7, 6], [3, 6, 2],
+      [0, 4, 7], [0, 7, 3],
+      [1, 2, 6], [1, 6, 5],
+    ]
+    if (!appendPart(vertices, faces, undefined, undefined)) {
+      return null
+    }
+  } else if (shape.kind === 'static-mesh') {
     shape.vertices.forEach((vertex) => {
       point
         .set(vertex[0] * scaleX, vertex[1] * scaleY, vertex[2] * scaleZ)
@@ -259,11 +295,8 @@ export function createRigidbodyCollisionMeshProxyForNode(params: {
     scale: new THREE.Vector3(1, 1, 1),
   })
   if (!built) {
-    const supported = shape.kind === 'convex'
-      || shape.kind === 'convex-mesh'
-      || shape.kind === 'static-mesh'
     return {
-      status: supported ? 'invalid-shape' : 'unsupported-shape',
+      status: isRigidbodyCollisionShapeSupported(shape) ? 'invalid-shape' : 'unsupported-shape',
       shapeKind: shape.kind,
     }
   }

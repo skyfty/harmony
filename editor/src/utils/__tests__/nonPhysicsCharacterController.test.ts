@@ -14,7 +14,10 @@ import {
 } from '@schema/capsuleCollision'
 import {
   createNonPhysicsCharacterState,
+  hasNonPhysicsCharacterWorldOrientationOverride,
+  resetNonPhysicsCharacterState,
   resolveSummerAfternoonSteeringAlpha,
+  setNonPhysicsCharacterWorldOrientationOverride,
   updateNonPhysicsCharacter,
 } from '@schema/nonPhysicsCharacterController'
 import {
@@ -219,6 +222,67 @@ function createCharacterFixture() {
 }
 
 describe('non-physics player controller', () => {
+  it('preserves the complete Move To orientation until movement resumes', () => {
+    const fixture = createCharacterFixture()
+    const targetQuaternion = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0.35, 1.4, -0.2, 'XYZ'),
+    ).normalize()
+    setNonPhysicsCharacterWorldOrientationOverride(fixture.state, targetQuaternion)
+
+    for (let frame = 0; frame < 6; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        {
+          moveX: 0,
+          moveZ: 0,
+          turn: 0,
+          jump: false,
+          gait: 'analog',
+          crouch: false,
+          interact: false,
+          camera: fixture.camera,
+        },
+        fixture.collisionWorld,
+        1 / 60,
+      )
+      const worldQuaternion = fixture.object.getWorldQuaternion(new THREE.Quaternion())
+      expect(worldQuaternion.angleTo(targetQuaternion)).toBeLessThan(1e-6)
+      expect(hasNonPhysicsCharacterWorldOrientationOverride(fixture.state)).toBe(true)
+    }
+
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 1,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+    expect(hasNonPhysicsCharacterWorldOrientationOverride(fixture.state)).toBe(false)
+    const resumedQuaternion = fixture.object.getWorldQuaternion(new THREE.Quaternion())
+    expect(new THREE.Vector3(0, 1, 0).applyQuaternion(resumedQuaternion).y).toBeGreaterThan(0.999)
+  })
+
+  it('clears a Move To orientation override when the character state resets', () => {
+    const fixture = createCharacterFixture()
+    setNonPhysicsCharacterWorldOrientationOverride(
+      fixture.state,
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0.4, 1.2, 0.2)),
+    )
+    expect(hasNonPhysicsCharacterWorldOrientationOverride(fixture.state)).toBe(true)
+
+    resetNonPhysicsCharacterState(fixture.state)
+
+    expect(hasNonPhysicsCharacterWorldOrientationOverride(fixture.state)).toBe(false)
+  })
+
   it('ignores invisible collision meshes and children beneath hidden groups', () => {
     const world = createCapsuleCollisionWorld()
     const hiddenMesh = new THREE.Mesh(

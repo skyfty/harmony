@@ -83,6 +83,7 @@ import {
 	resolveViewPointComponentProps,
 	resolveViewPointWorldCameraPose,
 	type GuideRouteComponentProps,
+	type RigidbodyPhysicsShape,
 	type ViewPointComponentProps,
 } from '@schema/components'
 import { createKtx2Loader, FAST_KTX2_TRANSCODER_PATH } from '@schema/ktx2Loader'
@@ -445,6 +446,7 @@ import {
 import {
 	createRigidbodyCollisionMeshProxyForNode,
 	isCollidableRenderMesh,
+	isRigidbodyCollisionShapeSupported,
 	type RigidbodyCollisionMeshProxy,
 } from '@schema/rigidbodyCollisionMesh'
 import {
@@ -457,7 +459,9 @@ import {
 import { shouldStepScenePreviewPhysics } from '@schema/physicsStepPolicy'
 import {
 	createNonPhysicsCharacterState,
+	hasNonPhysicsCharacterWorldOrientationOverride,
 	resetNonPhysicsCharacterState,
+	setNonPhysicsCharacterWorldOrientationOverride,
 	type NonPhysicsCharacterInput,
 	type NonPhysicsCharacterState,
 	updateNonPhysicsCharacter,
@@ -3558,6 +3562,7 @@ const physicsBridgeCharacterIdByNodeId = new Map<string, number>()
 const physicsBridgeCharacterBodyNodeIdByControllerNodeId = new Map<string, string>()
 const physicsBridgeCharacterControllerNodeIdByBodyNodeId = new Map<string, string>()
 const nonPhysicsCharacterStates = new Map<string, NonPhysicsCharacterState>()
+const physicsCharacterWorldOrientationOverrides = new Map<string, THREE.Quaternion>()
 const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>()
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld()
 const nonPhysicsCollisionTrace = new NonPhysicsCollisionTraceBuffer()
@@ -10666,6 +10671,38 @@ function getMoveToSubjectCurrentPose(subjectNodeId: string): { position: THREE.V
 	}
 }
 
+function setCharacterExactWorldOrientationOverride(
+	subjectNodeId: string,
+	worldQuaternion: THREE.Quaternion,
+): void {
+	const localCharacter = nonPhysicsCharacterStates.get(subjectNodeId)
+	if (localCharacter) {
+		physicsCharacterWorldOrientationOverrides.delete(subjectNodeId)
+		setNonPhysicsCharacterWorldOrientationOverride(localCharacter, worldQuaternion)
+		return
+	}
+	physicsCharacterWorldOrientationOverrides.set(
+		subjectNodeId,
+		worldQuaternion.clone().normalize(),
+	)
+}
+
+function clearCharacterExactWorldOrientationOverride(subjectNodeId: string): void {
+	physicsCharacterWorldOrientationOverrides.delete(subjectNodeId)
+	const localCharacter = nonPhysicsCharacterStates.get(subjectNodeId)
+	if (localCharacter) {
+		setNonPhysicsCharacterWorldOrientationOverride(localCharacter, null)
+	}
+}
+
+function hasCharacterExactWorldOrientationOverride(subjectNodeId: string): boolean {
+	const localCharacter = nonPhysicsCharacterStates.get(subjectNodeId)
+	return Boolean(
+		physicsCharacterWorldOrientationOverrides.has(subjectNodeId)
+		|| (localCharacter && hasNonPhysicsCharacterWorldOrientationOverride(localCharacter)),
+	)
+}
+
 function applyMoveToSubjectTargetPose(
 	subjectNodeId: string,
 	targetPose: ReturnType<typeof buildMoveToTargetPose>,
@@ -10673,11 +10710,18 @@ function applyMoveToSubjectTargetPose(
 	const binding = resolveMoveToSubjectBinding(subjectNodeId)
 	const bindingKind = binding?.bindingKind ?? 'none'
 	const subjectForwardAxis = resolveMoveToSubjectForwardAxis(subjectNodeId, bindingKind)
-	const characterTargetQuaternion = resolveMoveToAlignedQuaternionForLocalForwardAxis(
-		targetPose.quaternion,
-		subjectForwardAxis,
-	)
-	applyMoveToSubjectWorldPose(subjectNodeId, targetPose.position, characterTargetQuaternion)
+	const isCharacterSubject = bindingKind === 'character'
+		|| Boolean(resolveCharacterControllerComponent(resolveNodeById(subjectNodeId)))
+	const targetQuaternion = isCharacterSubject
+		? targetPose.quaternion.clone().normalize()
+		: resolveMoveToAlignedQuaternionForLocalForwardAxis(
+				targetPose.quaternion,
+				subjectForwardAxis,
+			)
+	applyMoveToSubjectWorldPose(subjectNodeId, targetPose.position, targetQuaternion)
+	if (isCharacterSubject) {
+		setCharacterExactWorldOrientationOverride(subjectNodeId, targetQuaternion)
+	}
 }
 
 function resetMoveToCharacterMotionTelemetry(
@@ -10708,6 +10752,7 @@ function applyMoveToSubjectWorldPose(
 	worldPosition: THREE.Vector3,
 	worldQuaternion: THREE.Quaternion,
 ): void {
+	clearCharacterExactWorldOrientationOverride(subjectNodeId)
 	const binding = resolveMoveToSubjectBinding(subjectNodeId)
 	const bindingKind = binding?.bindingKind ?? 'none'
 	if (binding?.body) {
@@ -14415,6 +14460,36 @@ function updateCameraControlsForFrame(
 	}
 }
 
+function clearPhysicsCharacterOrientationOverridesForManualInput(): void {
+	if (
+		physicsCharacterWorldOrientationOverrides.size === 0
+		|| (
+			Math.hypot(characterAuthorityInput.moveX, characterAuthorityInput.moveZ) <= 0.05
+			&& Math.abs(characterAuthorityInput.turn) <= 1e-3
+			&& !characterAuthorityInput.jump
+		)
+	) {
+		return
+	}
+	physicsCharacterWorldOrientationOverrides.clear()
+}
+
+function enforcePhysicsCharacterOrientationOverrides(): void {
+	if (!physicsCharacterWorldOrientationOverrides.size) return
+	physicsCharacterWorldOrientationOverrides.forEach((worldQuaternion, nodeId) => {
+		const object = resolveMoveToSubjectObject(nodeId)
+		if (!object) {
+			physicsCharacterWorldOrientationOverrides.delete(nodeId)
+			return
+		}
+		object.updateWorldMatrix(true, false)
+		const worldPosition = object.getWorldPosition(new THREE.Vector3())
+		applyMoveToObjectWorldPose(object, worldPosition, worldQuaternion)
+		syncMoveToCharacterControllerYaw(nodeId, worldQuaternion)
+		syncInstancedTransform(object)
+	})
+}
+
 /**
  * Per-frame simulation updates when playback is active.
  *
@@ -14447,6 +14522,7 @@ function updatePlaybackSystemsForFrame(delta: number): boolean {
 	previewPerformanceMonitor.setPhase('component', performance.now() - componentStartedAt)
 	flushParticleRuntimeCommands()
 	updateCharacterAuthorityInputFromKeys()
+	clearPhysicsCharacterOrientationOverridesForManualInput()
 	updateMoveToSessionForFrame(delta)
 	const characterStartedAt = performance.now()
 	updateNonPhysicsCharacters(delta)
@@ -14478,6 +14554,7 @@ function updatePlaybackSystemsForFrame(delta: number): boolean {
 	syncScenePreviewPhysicsBridgeCharacterInput()
 	syncScenePreviewPhysicsBridgeBodyTransforms()
 	stepScenePreviewPhysicsBridge(delta)
+	enforcePhysicsCharacterOrientationOverrides()
 	updateVehicleSpeedFromVehicle()
 	updateControlledCharacterMotionTelemetry(getVehicleSpeedDisplayNowMs())
 	updateVehicleWheelVisuals(delta)
@@ -16113,6 +16190,7 @@ function updateScenePreviewPhysicsBridgeIndex(document: SceneJsonExportDocument,
 	physicsBridgeCharacterBodyNodeIdByControllerNodeId.clear()
 	physicsBridgeCharacterControllerNodeIdByBodyNodeId.clear()
 	nonPhysicsCharacterStates.clear()
+	physicsCharacterWorldOrientationOverrides.clear()
 	nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
 	nonPhysicsCharacterFootIK.clear()
 	nonPhysicsCollisionWorld.clear()
@@ -17518,6 +17596,7 @@ function removeCharacterBinding(nodeId: string): void {
 		rigidbodyInstances.delete(nodeId)
 	}
 	nonPhysicsCharacterStates.delete(nodeId)
+	physicsCharacterWorldOrientationOverrides.delete(nodeId)
 	nonPhysicsCharacterFootIK.get(nodeId)?.dispose()
 	nonPhysicsCharacterFootIK.delete(nodeId)
 	setKinematicCharacterPhysicsCollisionSuppressed(nodeId, false)
@@ -17598,6 +17677,27 @@ function reportNonPhysicsCollisionProxyDiagnostic(
 	)
 }
 
+function hasSupportedStaticRigidbodyCollisionAncestor(nodeId: string): boolean {
+	let parentId = resolveParentNodeId(nodeId)
+	while (parentId) {
+		const parent = resolveNodeById(parentId)
+		const rigidbody = resolveRigidbodyComponent(parent)
+		if (rigidbody && rigidbody.enabled !== false) {
+			const bodyType = (rigidbody.props as { bodyType?: string } | null | undefined)?.bodyType
+			if (bodyType !== 'DYNAMIC' && bodyType !== 'KINEMATIC') {
+				const metadata = rigidbody.metadata?.['__harmonyRigidbody'] as
+					| { shape?: RigidbodyPhysicsShape | null }
+					| undefined
+				if (isRigidbodyCollisionShapeSupported(metadata?.shape)) {
+					return true
+				}
+			}
+		}
+		parentId = resolveParentNodeId(parentId)
+	}
+	return false
+}
+
 function rebuildNonPhysicsCharacterCollisionWorld(): void {
 	nonPhysicsCollisionWorld.clear()
 	clearNonPhysicsCollisionProxies()
@@ -17616,6 +17716,7 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 		if (getProceduralLandscapeStats(nodeId)) return
 		const rigidbody = resolveRigidbodyComponent(node)
 		if (rigidbody && rigidbody.props.bodyType !== 'STATIC') return
+		if (!rigidbody && hasSupportedStaticRigidbodyCollisionAncestor(nodeId)) return
 		if (rigidbody) {
 			const proxyResult = createRigidbodyCollisionMeshProxyForNode({
 				node,
@@ -17925,6 +18026,7 @@ function syncCharacterBindingsForDocument(document: SceneJsonExportDocument | nu
 			}
 		})
 		nonPhysicsCharacterStates.clear()
+		physicsCharacterWorldOrientationOverrides.clear()
 		nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
 		nonPhysicsCharacterFootIK.clear()
 		nonPhysicsCollisionWorld.clear()
@@ -18082,6 +18184,7 @@ function updateNonPhysicsCharacterFootIK(deltaSeconds: number): void {
 	lastNonPhysicsFootIKUpdateAt = now
 	nonPhysicsCharacterStates.forEach((state, nodeId) => {
 		if (characterPoseLockRuntime.isNodeLocked(nodeId)) return
+		if (state.worldOrientationOverride) return
 		if (state.velocity.x * state.velocity.x + state.velocity.z * state.velocity.z > 0.01) return
 		nonPhysicsCharacterFootIK.get(nodeId)?.update(
 			Math.max(deltaSeconds, elapsedSeconds),
@@ -19755,6 +19858,7 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 			bindingNodeId,
 			authority,
 			controlLocked: characterControlLocked.value,
+			orientationOverrideActive: hasCharacterExactWorldOrientationOverride(controlledNodeId),
 			objectPosition: objectPosition
 				? { x: objectPosition.x, y: objectPosition.y, z: objectPosition.z }
 				: null,
@@ -19797,6 +19901,9 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 						lastCollisionCount: kinematicState.lastCollisionCount,
 						lastGroundProbeDistance: kinematicState.lastGroundProbeDistance,
 						lastGroundProbePointY: kinematicState.lastGroundProbePointY,
+						lastGroundProbeNodeId: kinematicState.lastGroundProbeNodeId,
+						lastGroundProbeMeshName: kinematicState.lastGroundProbeMeshName,
+						lastGroundProbeNormalY: kinematicState.lastGroundProbeNormalY,
 						lastVerticalCorrection: kinematicState.lastVerticalCorrection,
 						yawRad: kinematicState.yaw,
 						lastYawErrorRad: kinematicState.lastYawErrorRad,

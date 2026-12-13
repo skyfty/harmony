@@ -29,6 +29,7 @@ export type NonPhysicsCharacterState = {
   grounded: boolean
   jumpConsumed: boolean
   yaw: number
+  worldOrientationOverride: THREE.Quaternion | null
   initialized: boolean
   lastYawErrorRad: number
   lastYawAlpha: number
@@ -77,6 +78,7 @@ export type NonPhysicsCharacterResult = {
 const UP = new THREE.Vector3(0, 1, 0)
 const DEFAULT_GRAVITY = -9.8
 const TEMP_QUATERNION = new THREE.Quaternion()
+const TEMP_PARENT_QUATERNION = new THREE.Quaternion()
 const TEMP_STEP_WORLD_POSITION = new THREE.Vector3()
 const TEMP_STEP_LOCAL_POSITION = new THREE.Vector3()
 const TEMP_SUPPORT_ORIGIN = new THREE.Vector3()
@@ -119,6 +121,16 @@ function setObjectWorldPosition(object: THREE.Object3D, worldPosition: THREE.Vec
   TEMP_STEP_LOCAL_POSITION.copy(worldPosition)
   object.parent.worldToLocal(TEMP_STEP_LOCAL_POSITION)
   object.position.copy(TEMP_STEP_LOCAL_POSITION)
+}
+
+function setObjectWorldQuaternion(object: THREE.Object3D, worldQuaternion: THREE.Quaternion): void {
+  if (!object.parent) {
+    object.quaternion.copy(worldQuaternion)
+    return
+  }
+  object.parent.updateWorldMatrix(true, false)
+  object.parent.getWorldQuaternion(TEMP_PARENT_QUATERNION).invert()
+  object.quaternion.copy(TEMP_PARENT_QUATERNION).multiply(worldQuaternion).normalize()
 }
 
 function resolveCollisionOwnerNodeId(object: THREE.Object3D | null | undefined): string | null {
@@ -220,6 +232,7 @@ export function createNonPhysicsCharacterState(params: {
     grounded: false,
     jumpConsumed: false,
     yaw: resolveInitialYaw(object, props),
+    worldOrientationOverride: null,
     initialized: false,
     lastYawErrorRad: 0,
     lastYawAlpha: 0,
@@ -247,6 +260,7 @@ export function resetNonPhysicsCharacterState(
   state.velocity.set(0, 0, 0)
   state.grounded = false
   state.jumpConsumed = false
+  state.worldOrientationOverride = null
   state.groundNormal.set(0, 1, 0)
   state.hasGroundNormal = false
   state.lastCollisionCount = 0
@@ -265,6 +279,26 @@ export function resetNonPhysicsCharacterState(
   state.object.updateMatrixWorld(true)
 }
 
+export function setNonPhysicsCharacterWorldOrientationOverride(
+  state: NonPhysicsCharacterState,
+  worldQuaternion: THREE.Quaternion | null,
+): void {
+  state.worldOrientationOverride = worldQuaternion
+    ? worldQuaternion.clone().normalize()
+    : null
+  if (!state.worldOrientationOverride) {
+    return
+  }
+  setObjectWorldQuaternion(state.object, state.worldOrientationOverride)
+  state.object.updateMatrixWorld(true)
+}
+
+export function hasNonPhysicsCharacterWorldOrientationOverride(
+  state: NonPhysicsCharacterState,
+): boolean {
+  return state.worldOrientationOverride !== null
+}
+
 export function updateNonPhysicsCharacter(
   state: NonPhysicsCharacterState,
   input: NonPhysicsCharacterInput,
@@ -276,6 +310,13 @@ export function updateNonPhysicsCharacter(
   const props = state.props
   const startWorldPosition = state.object.getWorldPosition(new THREE.Vector3())
   const inputMagnitude = Math.min(1, Math.hypot(input.moveX, input.moveZ))
+  if (
+    inputMagnitude > 0.05
+    || Math.abs(input.turn) > 1e-3
+    || input.jump
+  ) {
+    state.worldOrientationOverride = null
+  }
   let collisionCount = 0
   let verticalCorrection = 0
   const collisionHits: NonPhysicsCollisionContact[] = []
@@ -613,12 +654,20 @@ export function updateNonPhysicsCharacter(
 
   const localForward = new THREE.Vector3()
   writeCharacterLocalForward(localForward, props.forwardAxis)
-  const targetDirection = new THREE.Vector3(Math.sin(state.yaw), 0, Math.cos(state.yaw))
-  const baseYaw = Math.atan2(localForward.x, localForward.z)
-  state.object.getWorldQuaternion(TEMP_QUATERNION)
-  const worldYaw = Math.atan2(targetDirection.x, targetDirection.z)
-  const rotation = new THREE.Euler(0, worldYaw - baseYaw, 0)
-  state.object.quaternion.setFromEuler(rotation)
+  if (state.worldOrientationOverride) {
+    const overrideForward = localForward.applyQuaternion(state.worldOrientationOverride)
+    if (Math.hypot(overrideForward.x, overrideForward.z) > 1e-6) {
+      state.yaw = Math.atan2(overrideForward.x, overrideForward.z)
+    }
+    setObjectWorldQuaternion(state.object, state.worldOrientationOverride)
+  } else {
+    const targetDirection = new THREE.Vector3(Math.sin(state.yaw), 0, Math.cos(state.yaw))
+    const baseYaw = Math.atan2(localForward.x, localForward.z)
+    state.object.getWorldQuaternion(TEMP_QUATERNION)
+    const worldYaw = Math.atan2(targetDirection.x, targetDirection.z)
+    const rotation = new THREE.Euler(0, worldYaw - baseYaw, 0)
+    state.object.quaternion.setFromEuler(rotation)
+  }
   state.object.updateMatrixWorld(true)
   state.initialized = true
   state.lastCollisionCount = collisionCount

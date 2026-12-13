@@ -42,6 +42,25 @@ describe('Move To camera synchronization', () => {
 })
 
 describe('buildMoveToCharacterTargetPose', () => {
+  it('preserves the exact target-node world quaternion', () => {
+    const targetQuaternion = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(-Math.PI, -1.5648074477206109, -Math.PI, 'XYZ'),
+    ).normalize()
+
+    const target = buildMoveToTargetPose(
+      new THREE.Vector3(437.4190697852488, 15.660503831862, -31.902901022050976),
+      targetQuaternion,
+    )
+
+    expect(target.quaternion.angleTo(targetQuaternion)).toBeLessThan(1e-8)
+    expect(target.forward.distanceTo(
+      new THREE.Vector3(1, 0, 0).applyQuaternion(targetQuaternion),
+    )).toBeLessThan(1e-8)
+    expect(target.up.distanceTo(
+      new THREE.Vector3(0, 1, 0).applyQuaternion(targetQuaternion),
+    )).toBeLessThan(1e-8)
+  })
+
   it('moves a feet anchor to the character body center', () => {
     const target = buildMoveToTargetPose(
       new THREE.Vector3(1, 2, 3),

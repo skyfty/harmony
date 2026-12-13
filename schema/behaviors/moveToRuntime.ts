@@ -75,15 +75,12 @@ export type MoveToGroundRaycastHit = {
 
 const targetForwardScratch = new THREE.Vector3()
 const targetUpScratch = new THREE.Vector3()
-const targetRightScratch = new THREE.Vector3()
-const targetMatrixScratch = new THREE.Matrix4()
 const objectWorldPositionScratch = new THREE.Vector3()
 const objectWorldQuaternionScratch = new THREE.Quaternion()
 const alignmentFromAxisScratch = new THREE.Vector3()
 const alignmentToAxisScratch = new THREE.Vector3(1, 0, 0)
 const alignmentQuaternionScratch = new THREE.Quaternion()
 const worldUpScratch = new THREE.Vector3(0, 1, 0)
-const worldForwardScratch = new THREE.Vector3(0, 0, 1)
 const yawForwardScratch = new THREE.Vector3()
 
 function collectNodeIds(nodes: SceneNode[] | undefined | null): string[] {
@@ -141,38 +138,24 @@ export function buildMoveToTargetPose(
   targetPosition: THREE.Vector3,
   targetQuaternion: THREE.Quaternion,
 ): MoveToTargetPose {
-  const forward = targetForwardScratch.set(1, 0, 0).applyQuaternion(targetQuaternion)
+  const quaternion = new THREE.Quaternion().copy(targetQuaternion)
+  if (quaternion.lengthSq() <= 1e-12 || !Number.isFinite(quaternion.lengthSq())) {
+    quaternion.identity()
+  } else {
+    quaternion.normalize()
+  }
+  const forward = targetForwardScratch.set(1, 0, 0).applyQuaternion(quaternion)
   if (forward.lengthSq() <= 1e-8) {
     forward.set(1, 0, 0)
   } else {
     forward.normalize()
   }
-  const up = targetUpScratch.set(0, 1, 0).applyQuaternion(targetQuaternion)
+  const up = targetUpScratch.set(0, 1, 0).applyQuaternion(quaternion)
   if (up.lengthSq() <= 1e-8) {
     up.set(0, 1, 0)
   } else {
     up.normalize()
   }
-  targetRightScratch.crossVectors(up, forward)
-  if (targetRightScratch.lengthSq() <= 1e-8) {
-    targetRightScratch.crossVectors(worldUpScratch, forward)
-  }
-  if (targetRightScratch.lengthSq() <= 1e-8) {
-    targetRightScratch.crossVectors(worldForwardScratch, forward)
-  }
-  if (targetRightScratch.lengthSq() <= 1e-8) {
-    targetRightScratch.set(1, 0, 0)
-  } else {
-    targetRightScratch.normalize()
-  }
-  up.crossVectors(forward, targetRightScratch)
-  if (up.lengthSq() <= 1e-8) {
-    up.copy(worldUpScratch)
-  } else {
-    up.normalize()
-  }
-  targetMatrixScratch.makeBasis(targetRightScratch, up, forward)
-  const quaternion = new THREE.Quaternion().setFromRotationMatrix(targetMatrixScratch)
   return {
     position: targetPosition.clone(),
     forward: forward.clone(),
