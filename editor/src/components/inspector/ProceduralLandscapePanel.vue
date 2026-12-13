@@ -456,10 +456,10 @@ watch(
 
 const demSource = computed(() => propsValue.value?.dem ?? null)
 const demSampleStepOptions = [
-  { title: '自动（按质量档）', value: 'auto' },
+  { title: '自动（与运行端一致）', value: 'auto' },
   { title: '30m', value: 1 },
   { title: '60m', value: 2 },
-  { title: '120m', value: 4 },
+  { title: '120m（运行端）', value: 4 },
 ]
 const demStatusLabel = computed(() => {
   const status = runtimeStats.value?.demStatus
@@ -993,6 +993,9 @@ function handleColorInput(key: 'grassTint' | 'forestTint' | 'roadTint' | 'gravel
             :disabled="!componentEnabled"
             @update:model-value="handleDemSampleStepChange"
           />
+          <div class="pl-hint">
+            自动使用 120m 网格，与 Preview/Viewer 一致；30m/60m 仅用于高精度检查，可能与正式运行端不同。
+          </div>
 
         </div>
 

@@ -342,14 +342,20 @@ export function createColliderCollisionMeshProxyForNode(params: {
   const colliderMeshComponent = node.components?.[COLLIDER_MESH_COMPONENT_TYPE] as
     | SceneNodeComponentState<ColliderComponentProps>
     | undefined
-  const component = rigidbodyComponent ?? colliderMeshComponent
-  if (!component || component.enabled === false) {
+  const enabledRigidbodyComponent = rigidbodyComponent?.enabled !== false
+    ? rigidbodyComponent
+    : null
+  const enabledColliderMeshComponent = colliderMeshComponent?.enabled !== false
+    ? colliderMeshComponent
+    : null
+  const component = enabledRigidbodyComponent ?? enabledColliderMeshComponent
+  if (!component) {
     return { status: 'not-collider', shapeKind: null }
   }
-  const componentType = rigidbodyComponent ? RIGIDBODY_COMPONENT_TYPE : COLLIDER_MESH_COMPONENT_TYPE
-  if (rigidbodyComponent) {
+  const componentType = enabledRigidbodyComponent ? RIGIDBODY_COMPONENT_TYPE : COLLIDER_MESH_COMPONENT_TYPE
+  if (enabledRigidbodyComponent) {
     const props = clampRigidbodyComponentProps(
-      rigidbodyComponent.props as Partial<RigidbodyComponentProps> | null | undefined,
+      enabledRigidbodyComponent.props as Partial<RigidbodyComponentProps> | null | undefined,
     )
     if (props.bodyType !== 'STATIC') {
       return { status: 'not-static-collider', shapeKind: null }

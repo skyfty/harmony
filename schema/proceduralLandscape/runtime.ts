@@ -187,6 +187,7 @@ import {
   resolveSurfaceHeightScale,
   resolveSurfaceViewDistanceScale,
   resolveProceduralLandscapeQuality,
+  resolveProceduralLandscapeDemSampleStep,
   resolveProceduralLandscapeBaseMapBlend,
   resolveProceduralLandscapeBaseMapMode,
   roadFlattenParams,
@@ -1626,19 +1627,7 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
   }
 
   function resolveDemSampleStep(): number {
-    if (props.dem.sampleStep === 1 || props.dem.sampleStep === 2 || props.dem.sampleStep === 4) {
-      return props.dem.sampleStep
-    }
-    // Large DEM grids are for authoring in the editor; preview and the
-    // mini-program viewer use coarser runtime grids by default.
-    if (currentEnvironment === 'preview') {
-      return 2
-    }
-    if (currentEnvironment === 'viewer') {
-      return 4
-    }
-    const quality = resolveQuality()
-    return quality === 'low' ? 4 : quality === 'medium' ? 2 : 1
+    return resolveProceduralLandscapeDemSampleStep(props.dem.sampleStep)
   }
 
   /** Keep vegetation off the DEM cut/fill roadbed, not just off the asphalt. */

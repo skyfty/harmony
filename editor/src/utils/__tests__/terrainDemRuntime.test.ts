@@ -27,6 +27,7 @@ import * as THREE from 'three'
 import {
   clampProceduralLandscapeProps,
   createDefaultProceduralLandscapeProps,
+  resolveProceduralLandscapeDemSampleStep,
 } from '@schema/proceduralLandscape/config'
 import { summarizeTerrainPack } from '@schema/terrainPack'
 
@@ -181,6 +182,21 @@ describe('terrain DEM runtime grid', () => {
       expect(position.getX(0)).toBeCloseTo(large.minX)
       expect(position.getX(position.count - 1)).toBeCloseTo(large.maxX)
       expect(position.getZ(position.count - 1)).toBeCloseTo(large.maxZ)
+    }
+  })
+
+  it('uses the Viewer runtime DEM policy in every client environment', () => {
+    const runtimeStep = resolveProceduralLandscapeDemSampleStep('auto')
+    expect(runtimeStep).toBe(4)
+
+    const grid = createDemTerrainHeightGrid(makeRidgeGrid(), 0, 0, 0, runtimeStep)
+    expect(grid.cols).toBe(11)
+    expect(grid.rows).toBe(6)
+  })
+
+  it('preserves explicit DEM sample step overrides', () => {
+    for (const sampleStep of [1, 2, 4] as const) {
+      expect(resolveProceduralLandscapeDemSampleStep(sampleStep)).toBe(sampleStep)
     }
   })
 

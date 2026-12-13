@@ -1554,6 +1554,7 @@ import {
 import { createCanvas, type HarmonyCanvas, type HarmonyCanvas2DContext } from '@harmony/schema/canvas';
 import { createTerrainScatterLodRuntime } from '@harmony/schema/scatter';
 import type { InstancedLodBoundsSnapshot } from '@harmony/schema/core';
+import { resolveCharacterCollisionSource } from '@harmony/schema/characterCollisionSourcePolicy';
 import {
 	acquireInstancedLodCullingWorker,
 	buildInstancedLodCullingRequest,
@@ -15543,6 +15544,10 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
     if (getProceduralLandscapeStats(nodeId)) {
       return;
     }
+    const collisionSource = resolveCharacterCollisionSource(node);
+    if (collisionSource === 'none' || collisionSource === 'groundSampler') {
+      return;
+    }
     const rigidbody = resolveRigidbodyComponent(node);
     const colliderMesh = resolveColliderMeshComponent(node);
     if (rigidbody && rigidbody.props.bodyType !== 'STATIC') {
@@ -15552,7 +15557,7 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
       return;
     }
 
-    if (rigidbody || colliderMesh) {
+    if (collisionSource === 'staticRigidbody' || collisionSource === 'colliderMesh') {
       const proxyResult = createColliderCollisionMeshProxyForNode({
         node,
         runtimeObject: root,
@@ -15575,19 +15580,21 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
       }
     }
 
-    const modelCollisionProxyResult = createModelCollisionMeshProxyForNode({
-      node,
-      runtimeObject: root,
-    });
-    if (modelCollisionProxyResult.status === 'created') {
-      const proxy = modelCollisionProxyResult.proxy;
-      const meshCountBefore = nonPhysicsCollisionWorld.meshCount();
-      proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh));
-      if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
-        nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy);
-        return;
+    if (collisionSource === 'modelCollision') {
+      const modelCollisionProxyResult = createModelCollisionMeshProxyForNode({
+        node,
+        runtimeObject: root,
+      });
+      if (modelCollisionProxyResult.status === 'created') {
+        const proxy = modelCollisionProxyResult.proxy;
+        const meshCountBefore = nonPhysicsCollisionWorld.meshCount();
+        proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh));
+        if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+          nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy);
+          return;
+        }
+        disposeImportedModelCollisionMeshProxy(proxy);
       }
-      disposeImportedModelCollisionMeshProxy(proxy);
     }
 
     let hasRealCollisionMesh = false;

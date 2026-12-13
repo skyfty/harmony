@@ -408,6 +408,17 @@ export function resolveProceduralLandscapeQuality(
   return PROCEDURAL_LANDSCAPE_AUTO_QUALITY[environment] ?? 'medium'
 }
 
+export function resolveProceduralLandscapeDemSampleStep(
+  sampleStep: ProceduralLandscapeDemSampleStep,
+): 1 | 2 | 4 {
+  if (sampleStep === 1 || sampleStep === 2 || sampleStep === 4) {
+    return sampleStep
+  }
+  // Keep the editor, preview, and runtime viewer on the same decimated DEM
+  // surface so authored static-node positions have the same visual result.
+  return 4
+}
+
 function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
   const numeric = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(numeric)) {
