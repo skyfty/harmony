@@ -450,6 +450,13 @@ import {
 	isCollidableRenderMesh,
 	type RigidbodyCollisionMeshProxy,
 } from '@schema/rigidbodyCollisionMesh'
+import {
+	createImportedModelCollisionMeshProxyForNode,
+	createModelCollisionMeshProxyForNode,
+	disposeImportedModelCollisionMeshProxy,
+	isThinCollisionGeometry,
+	type ImportedModelCollisionMeshProxy,
+} from '@schema/importedModelCollisionMesh'
 import { shouldStepScenePreviewPhysics } from '@schema/physicsStepPolicy'
 import {
 	createNonPhysicsCharacterState,
@@ -3557,6 +3564,7 @@ const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWo
 const nonPhysicsCollisionTrace = new NonPhysicsCollisionTraceBuffer()
 const previewPerformanceMonitor = new PreviewPerformanceMonitor()
 const nonPhysicsCollisionProxies = new Map<string, RigidbodyCollisionMeshProxy>()
+const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>()
 const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>()
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>()
 const kinematicCharacterPhysicsCollisionSuppressedNodeIds = new Set<string>()
@@ -17611,6 +17619,8 @@ function syncKinematicCharacterPhysicsCollisionSuppression(): void {
 function clearNonPhysicsCollisionProxies(): void {
 	nonPhysicsCollisionProxies.forEach((proxy) => proxy.geometry.dispose())
 	nonPhysicsCollisionProxies.clear()
+	nonPhysicsImportedModelCollisionProxies.forEach(disposeImportedModelCollisionMeshProxy)
+	nonPhysicsImportedModelCollisionProxies.clear()
 }
 
 function reportNonPhysicsCollisionProxyDiagnostic(
@@ -17642,17 +17652,62 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 	nodeObjectMap.forEach((root, nodeId) => {
 		if (characterOwnedNodeIds.has(nodeId)) return
 		const node = resolveNodeById(nodeId)
+		if (!node) return
+		const sourceAssetId = typeof node.sourceAssetId === 'string'
+			? node.sourceAssetId.trim()
+			: ''
 		if (resolveCharacterControllerComponent(node)) return
-		if (isGroundDynamicMesh(node?.dynamicMesh)) return
+		if (isGroundDynamicMesh(node.dynamicMesh)) return
 		if (getProceduralLandscapeStats(nodeId)) return
 		const rigidbody = resolveRigidbodyComponent(node)
 		if (rigidbody && rigidbody.props.bodyType !== 'STATIC') return
+		if (rigidbody) {
+			const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+				node,
+				runtimeObject: root,
+			})
+			if (proxyResult.status === 'created') {
+				const meshCountBefore = nonPhysicsCollisionWorld.meshCount()
+				nonPhysicsCollisionWorld.addMesh(proxyResult.proxy.mesh)
+				if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+					nonPhysicsCollisionProxies.set(nodeId, proxyResult.proxy)
+					return
+				}
+				proxyResult.proxy.geometry.dispose()
+				reportNonPhysicsCollisionProxyDiagnostic(node, 'invalid-shape', proxyResult.proxy.shapeKind)
+			} else if (proxyResult.status !== 'not-static-rigidbody') {
+				reportNonPhysicsCollisionProxyDiagnostic(
+					node,
+					proxyResult.status,
+					proxyResult.shapeKind,
+				)
+			}
+		}
+
+		const modelCollisionProxyResult = createModelCollisionMeshProxyForNode({
+			node,
+			runtimeObject: root,
+		})
+		if (modelCollisionProxyResult.status === 'created') {
+			const proxy = modelCollisionProxyResult.proxy
+			const meshCountBefore = nonPhysicsCollisionWorld.meshCount()
+			proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh))
+			if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+				nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy)
+				return
+			}
+			disposeImportedModelCollisionMeshProxy(proxy)
+		}
+
 		let hasRealCollisionMesh = false
 		root.traverse((child) => {
 			if (!(child instanceof THREE.Mesh)) return
 			if (child.userData?.characterController || child.userData?.nonPhysicsCharacter) return
 			if (isProceduralLandscapeRoadBoundaryVisual(child)) return
 			if (!isCollidableRenderMesh(child)) return
+			if (sourceAssetId && isThinCollisionGeometry(child.geometry)) {
+				child.userData.thinCollisionSurface = true
+			}
 			if (indexedCollisionMeshes.has(child)) {
 				hasRealCollisionMesh = true
 				return
@@ -17665,30 +17720,64 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 			}
 		})
 		if (hasRealCollisionMesh) {
+			const modelGroup = sourceAssetId ? getCachedModelObject(sourceAssetId) : null
+			if (
+				sourceAssetId
+				&& !node.importMetadata?.objectPath?.length
+				&& node.userData?.collisionExcluded !== true
+				&& root.userData?.collisionExcluded !== true
+				&& modelGroup?.staticInstancingEligible
+			) {
+				const thinProxyResult = createImportedModelCollisionMeshProxyForNode({
+					node,
+					runtimeObject: root,
+					modelObject: modelGroup.object,
+					templateBoundingBox: modelGroup.boundingBox,
+					solidifyThinMeshes: true,
+					thinMeshesOnly: true,
+				})
+				if (thinProxyResult.status === 'created') {
+					const proxy = thinProxyResult.proxy
+					const meshCountBefore = nonPhysicsCollisionWorld.meshCount()
+					proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh))
+					if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+						nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy)
+					} else {
+						disposeImportedModelCollisionMeshProxy(proxy)
+					}
+				}
+			}
 			return
 		}
-		if (!rigidbody || !node) return
-		const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+
+		if (
+			!sourceAssetId
+			|| node.importMetadata?.objectPath?.length
+			|| node.userData?.collisionExcluded === true
+			|| root.userData?.collisionExcluded === true
+		) {
+			return
+		}
+		const modelGroup = getCachedModelObject(sourceAssetId)
+		if (!modelGroup || !modelGroup.staticInstancingEligible) {
+			return
+		}
+		const importedProxyResult = createImportedModelCollisionMeshProxyForNode({
 			node,
 			runtimeObject: root,
+			modelObject: modelGroup.object,
+			templateBoundingBox: modelGroup.boundingBox,
+			solidifyThinMeshes: true,
 		})
-		if (proxyResult.status === 'created') {
+		if (importedProxyResult.status === 'created') {
+			const proxy = importedProxyResult.proxy
 			const meshCountBefore = nonPhysicsCollisionWorld.meshCount()
-			nonPhysicsCollisionWorld.addMesh(proxyResult.proxy.mesh)
+			proxy.meshes.forEach((mesh) => nonPhysicsCollisionWorld.addMesh(mesh))
 			if (nonPhysicsCollisionWorld.meshCount() <= meshCountBefore) {
-				proxyResult.proxy.geometry.dispose()
-				reportNonPhysicsCollisionProxyDiagnostic(node, 'invalid-shape', proxyResult.proxy.shapeKind)
+				disposeImportedModelCollisionMeshProxy(proxy)
 				return
 			}
-			nonPhysicsCollisionProxies.set(nodeId, proxyResult.proxy)
-			return
-		}
-		if (proxyResult.status !== 'not-static-rigidbody') {
-			reportNonPhysicsCollisionProxyDiagnostic(
-				node,
-				proxyResult.status,
-				proxyResult.shapeKind,
-			)
+			nonPhysicsImportedModelCollisionProxies.set(nodeId, proxy)
 		}
 	})
 }

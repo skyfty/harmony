@@ -1144,6 +1144,51 @@ describe('non-physics player controller', () => {
     expect(Math.hypot(fixture.state.velocity.x, fixture.state.velocity.z)).toBeLessThan(0.5)
   })
 
+  it('keeps blocking a thin rail after the contact normal turns outward', () => {
+    const fixture = createCharacterFixture()
+    fixture.camera.position.set(0, 5, -5)
+    fixture.camera.lookAt(0, 0.85, 3)
+    fixture.camera.updateMatrixWorld(true)
+
+    const rail = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 3, 0.08),
+      new THREE.MeshBasicMaterial(),
+    )
+    rail.name = 'Thin rail'
+    rail.userData.thinCollisionSurface = true
+    rail.updateMatrixWorld(true)
+    let collisionCall = 0
+    fixture.collisionWorld.resolveCapsule = () => {
+      collisionCall += 1
+      return [{
+        normal: new THREE.Vector3(0, 0, 1),
+        depth: collisionCall === 1 ? 0.15 : 0.005,
+        mesh: rail,
+      }]
+    }
+
+    for (let frame = 0; frame < 2; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        {
+          moveX: 0,
+          moveZ: 1,
+          turn: 0,
+          jump: false,
+          gait: 'walk',
+          crouch: false,
+          interact: false,
+          camera: fixture.camera,
+        },
+        fixture.collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(fixture.object.position.z).toBeCloseTo(0, 5)
+    expect(Math.abs(fixture.state.velocity.z)).toBeLessThan(0.5)
+  })
+
   it.each([
     { wallWidth: 0.2, label: 'from the positive side', startX: 414.4, cameraX: 420.4, lookAtX: 408.4, expectedSign: 'negative' },
     { wallWidth: 0.2, label: 'from the negative side', startX: 411.9, cameraX: 405.9, lookAtX: 417.9, expectedSign: 'positive' },

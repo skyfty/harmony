@@ -46,6 +46,8 @@ export type NonPhysicsCharacterState = {
   lastGroundProbeNodeId: string | null
   lastCollisionHits: NonPhysicsCollisionContact[]
   lastVerticalCorrection: number
+  thinContactGuardMesh: THREE.Mesh | null
+  thinContactGuardNormal: THREE.Vector3
 }
 
 export type NonPhysicsCollisionContact = {
@@ -275,6 +277,8 @@ export function createNonPhysicsCharacterState(params: {
     lastGroundProbeNodeId: null,
     lastCollisionHits: [],
     lastVerticalCorrection: 0,
+    thinContactGuardMesh: null,
+    thinContactGuardNormal: new THREE.Vector3(),
   }
 }
 
@@ -298,6 +302,8 @@ export function resetNonPhysicsCharacterState(
   state.lastGroundProbeNodeId = null
   state.lastCollisionHits.length = 0
   state.lastVerticalCorrection = 0
+  state.thinContactGuardMesh = null
+  state.thinContactGuardNormal.set(0, 0, 0)
   state.lastYawErrorRad = 0
   state.lastYawAlpha = 0
   state.steeringProfile = null
@@ -346,6 +352,21 @@ export function updateNonPhysicsCharacter(
   const acceleration = Math.max(0, (hasInput ? 30 : 30) * Math.max(speed, 1) * deltaSeconds)
   state.velocity.x = approach(state.velocity.x, targetX, acceleration)
   state.velocity.z = approach(state.velocity.z, targetZ, acceleration)
+  if (
+    state.thinContactGuardMesh
+    && state.thinContactGuardNormal.lengthSq() > 1e-8
+  ) {
+    const guardedForward = state.moveDirection.dot(state.thinContactGuardNormal)
+    if (state.moveDirection.lengthSq() <= 1e-8 || guardedForward <= 1e-4) {
+      state.thinContactGuardMesh = null
+      state.thinContactGuardNormal.set(0, 0, 0)
+    } else {
+      const outwardVelocity = state.velocity.dot(state.thinContactGuardNormal)
+      if (outwardVelocity > 0) {
+        state.velocity.addScaledVector(state.thinContactGuardNormal, -outwardVelocity)
+      }
+    }
+  }
 
   const minGroundNormalY = Math.cos(THREE.MathUtils.degToRad(props.slopeLimitDegrees))
   const groundProbe = collisionWorld.probeGround(
@@ -442,6 +463,7 @@ export function updateNonPhysicsCharacter(
     TEMP_STEP_WORLD_POSITION.set(targetWorldX, targetWorldY, targetWorldZ)
     setObjectWorldPosition(state.object, TEMP_STEP_WORLD_POSITION)
     state.object.updateMatrixWorld(true)
+    let blockedByDeepContact = false
     for (let collisionPass = 0; collisionPass < 2; collisionPass += 1) {
       const hits = collisionWorld.resolveCapsule(state.object, state.capsule)
       collisionCount += hits.length
@@ -488,6 +510,37 @@ export function updateNonPhysicsCharacter(
         )
         if (isSelectedSupportContact) {
           continue
+        }
+        const movingWithContactNormal = state.velocity.dot(hit.normal) > 1e-4
+        const isGuardedThinContact = hit.mesh === state.thinContactGuardMesh
+          && state.moveDirection.dot(state.thinContactGuardNormal) > 1e-4
+        const isMarkedThinSurface = hit.mesh.userData?.thinCollisionSurface === true
+        const isDeepOutgoingContact = movingWithContactNormal
+          && hit.normal.y < minGroundNormalY
+          && hit.depth >= state.capsule.radius * 0.5
+        const isThinOutgoingContact = isMarkedThinSurface
+          && movingWithContactNormal
+          && hit.normal.y < minGroundNormalY
+          && hit.depth >= state.capsule.radius * 0.25
+        if (
+          hit.normal.y < minGroundNormalY
+          && (isGuardedThinContact || isDeepOutgoingContact || isThinOutgoingContact)
+        ) {
+          // A contact whose normal already points along our movement means the
+          // capsule reached the outgoing side of a thin, non-walkable surface.
+          // Restore the frame start instead of letting that outgoing-side
+          // normal push the character through the surface.
+          const currentWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
+          currentWorldPosition.x = debugStartWorldPosition.x
+          currentWorldPosition.z = debugStartWorldPosition.z
+          setObjectWorldPosition(state.object, currentWorldPosition)
+          state.object.updateMatrixWorld(true)
+          state.velocity.x = 0
+          state.velocity.z = 0
+          state.thinContactGuardMesh = hit.mesh
+          state.thinContactGuardNormal.copy(hit.normal)
+          blockedByDeepContact = true
+          break
         }
 
         if (
@@ -554,7 +607,7 @@ export function updateNonPhysicsCharacter(
           state.velocity.addScaledVector(hit.normal, -state.velocity.dot(hit.normal))
         }
       }
-      if (!adoptedLookAheadSupport) {
+      if (blockedByDeepContact || !adoptedLookAheadSupport) {
         break
       }
     }
