@@ -1,5 +1,5 @@
 import type { SceneNode, GroundDynamicMesh } from './core'
-import type { RigidbodyPhysicsShape } from './components'
+import type { ColliderPhysicsShape } from './components'
 import { resolveGroundEditTileResolution, resolveGroundEditTileSizeMeters, resolveGroundWorldBounds, resolveGroundWorkingGridSize } from './core'
 import { resolveGroundEffectiveHeightAtVertex, sampleGroundEffectiveHeightRegion, type GroundEffectiveHeightRegion } from './groundMesh'
 
@@ -666,7 +666,7 @@ export function buildGroundHeightfieldChunkDataFromSample(
 
 export function buildGroundCollisionDebugShapesFromNode(
   node: SceneNode,
-): Array<Extract<RigidbodyPhysicsShape, { kind: 'heightfield' }>> {
+): Array<Extract<ColliderPhysicsShape, { kind: 'heightfield' }>> {
   if (!isGroundDynamicMesh(node.dynamicMesh)) {
     return []
   }
@@ -841,7 +841,7 @@ export function buildGroundHeightfieldData(
   }
 }
 
-export function buildHeightfieldShapeFromGroundNode(node: SceneNode): RigidbodyPhysicsShape | null {
+export function buildHeightfieldShapeFromGroundNode(node: SceneNode): ColliderPhysicsShape | null {
   if (!isGroundDynamicMesh(node.dynamicMesh)) {
     return null
   }

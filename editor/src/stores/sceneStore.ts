@@ -375,6 +375,7 @@ import type {
   GuideboardComponentProps,
   NominateComponentProps,
   OnlineComponentProps,
+  ColliderComponentProps,
   RigidbodyComponentProps,
   AutoTourComponentProps,
   VehicleComponentProps,
@@ -404,6 +405,7 @@ import {
   BILLBOARD_COMPONENT_TYPE,
   ONLINE_COMPONENT_TYPE,
   BEHAVIOR_COMPONENT_TYPE,
+  COLLIDER_MESH_COMPONENT_TYPE,
   RIGIDBODY_COMPONENT_TYPE,
   VEHICLE_COMPONENT_TYPE,
   AUTO_TOUR_COMPONENT_TYPE,
@@ -436,6 +438,8 @@ import {
   cloneParticleSystemComponentProps,
   clampWarpGateComponentProps,
   cloneWarpGateComponentProps,
+  clampColliderComponentProps,
+  cloneColliderComponentProps,
   clampRigidbodyComponentProps,
   cloneRigidbodyComponentProps,
   clampVehicleComponentProps,
@@ -553,6 +557,7 @@ type NodeComponentPropsByType = {
   [PLANNING_IMAGES_COMPONENT_TYPE]: PlanningImagesComponentProps
   [ONLINE_COMPONENT_TYPE]: OnlineComponentProps
   [BEHAVIOR_COMPONENT_TYPE]: BehaviorComponentProps
+  [COLLIDER_MESH_COMPONENT_TYPE]: ColliderComponentProps
   [RIGIDBODY_COMPONENT_TYPE]: RigidbodyComponentProps
   [VEHICLE_COMPONENT_TYPE]: VehicleComponentProps
   [AUTO_TOUR_COMPONENT_TYPE]: AutoTourComponentProps
@@ -21536,6 +21541,7 @@ export const useSceneStore = defineStore('scene', {
         | FloorComponentProps
         | TerrainFlatteningComponentProps
         | LandformComponentProps
+        | ColliderComponentProps
         | RigidbodyComponentProps
         | VehicleComponentProps
         | ParticleSystemComponentProps
@@ -22142,6 +22148,23 @@ export const useSceneStore = defineStore('scene', {
         }
 
         nextProps = cloneLandformComponentProps(merged)
+      } else if (type === COLLIDER_MESH_COMPONENT_TYPE) {
+        const currentProps = clampColliderComponentProps(component.props as ColliderComponentProps)
+        const typedPatch = patch as Partial<ColliderComponentProps>
+        const merged = clampColliderComponentProps({
+          ...currentProps,
+          ...typedPatch,
+        })
+        const hasChanges =
+          currentProps.colliderType !== merged.colliderType ||
+          currentProps.targetNodeId !== merged.targetNodeId ||
+          currentProps.convexDecompositionLevel !== merged.convexDecompositionLevel ||
+          JSON.stringify(currentProps.convexDecompositionConfig) !== JSON.stringify(merged.convexDecompositionConfig)
+
+        if (!hasChanges) {
+          return false
+        }
+        nextProps = cloneColliderComponentProps(merged)
       } else if (type === RIGIDBODY_COMPONENT_TYPE) {
         const currentProps = clampRigidbodyComponentProps(component.props as RigidbodyComponentProps)
         const typedPatch = patch as Partial<RigidbodyComponentProps>

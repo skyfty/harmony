@@ -9,7 +9,7 @@ import type {
   SceneNodeComponentState,
 } from './core'
 import type {
-  RigidbodyPhysicsShape,
+  ColliderPhysicsShape,
   RigidbodyComponentProps,
 } from './components'
 import type { PhysicsBodyLike, PhysicsOrientationAdjustment } from './physicsBodySync'
@@ -29,7 +29,7 @@ type GroundCollisionRuntimeDeps = {
   createBody?: (
     node: SceneNode,
     component: SceneNodeComponentState<RigidbodyComponentProps>,
-    shapeDefinition: RigidbodyPhysicsShape | null,
+    shapeDefinition: ColliderPhysicsShape | null,
     object: THREE.Object3D,
   ) => { body: PhysicsBodyLike; orientationAdjustment: PhysicsOrientationAdjustment | null } | null
   loggerTag?: string

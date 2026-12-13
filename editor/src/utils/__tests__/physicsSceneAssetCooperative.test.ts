@@ -5,6 +5,7 @@ import {
   buildPhysicsSceneAsset,
 } from '@schema/physicsSceneAsset'
 import { ComponentManager } from '@schema/components/componentManager'
+import { COLLIDER_MESH_COMPONENT_TYPE } from '@schema/components'
 
 function createNode(index: number) {
   return {
@@ -45,6 +46,25 @@ describe('buildPhysicsSceneAsset cooperative scheduling', () => {
 
     expect(asset.bodies).toHaveLength(0)
     expect(yieldCount).toBeGreaterThanOrEqual(2)
+  })
+
+  it('does not create a physics body for a Collider Mesh component', async () => {
+    const document = createDocument(1)
+    document.nodes[0].components = {
+      [COLLIDER_MESH_COMPONENT_TYPE]: {
+        id: 'collider-mesh',
+        type: COLLIDER_MESH_COMPONENT_TYPE,
+        enabled: true,
+        props: {
+          colliderType: 'convex',
+          targetNodeId: 'node-0',
+          convexDecompositionLevel: 'default',
+        },
+      },
+    }
+
+    const asset = await buildPhysicsSceneAsset(document)
+    expect(asset.bodies).toHaveLength(0)
   })
 
   it('aborts cooperative asset construction after a scene switch', async () => {

@@ -1,7 +1,7 @@
 ﻿import * as THREE from 'three'
 import type { SceneNode, SceneNodeComponentState, RoadDynamicMesh } from './core'
 
-import type { RigidbodyComponentProps, RigidbodyPhysicsShape } from './components'
+import type { ColliderPhysicsShape, RigidbodyComponentProps } from './components'
 import { BOUNDARY_WALL_COMPONENT_TYPE, clampBoundaryWallComponentProps, type BoundaryWallComponentProps } from './components'
 import { ROAD_COMPONENT_TYPE, clampRoadProps, type RoadComponentProps } from './components/definitions/roadComponent'
 import { buildRoadStripGeometry, createSegmentHeightSampler } from './roadMesh'
@@ -28,7 +28,7 @@ export type RoadCollisionDescriptor = {
 	position: [number, number, number]
 	yaw: number
 	pitch: number
-	shapeDefinition: RigidbodyPhysicsShape
+	shapeDefinition: ColliderPhysicsShape
 }
 
 export type RoadCollisionBuildSnapshot = {
@@ -56,7 +56,7 @@ export type RoadCollisionBuildParams = {
 	createBody?: (
 		node: SceneNode,
 		component: SceneNodeComponentState<RigidbodyComponentProps>,
-		shapeDefinition: RigidbodyPhysicsShape | null,
+		shapeDefinition: ColliderPhysicsShape | null,
 		object: THREE.Object3D,
 	) => { body: PhysicsBodyLike; orientationAdjustment: PhysicsOrientationAdjustment | null } | null
 	maxSegments?: number
@@ -1022,7 +1022,7 @@ function shouldUseRoadStaticMeshForSpan(params: {
 		&& params.spanLength >= minCurvedSpanLength
 }
 
-function buildStaticMeshShapeFromGeometry(geometry: THREE.BufferGeometry | null | undefined): Extract<RigidbodyPhysicsShape, { kind: 'static-mesh' }> | null {
+function buildStaticMeshShapeFromGeometry(geometry: THREE.BufferGeometry | null | undefined): Extract<ColliderPhysicsShape, { kind: 'static-mesh' }> | null {
 	if (!geometry) {
 		return null
 	}
@@ -1410,7 +1410,7 @@ function buildRoadRectangularTileShapeFromSeries({
 	roadWidth,
 	length,
 	heights,
-}: RoadRectangularTileShapeParams): Extract<RigidbodyPhysicsShape, { kind: 'box' }> | null {
+}: RoadRectangularTileShapeParams): Extract<ColliderPhysicsShape, { kind: 'box' }> | null {
 	if (!(roadWidth > ROAD_EPSILON) || !(length > ROAD_EPSILON) || heights.length < 2) {
 		return null
 	}
@@ -1427,7 +1427,7 @@ function buildRoadRectangularTileShapeFromSeries({
 		halfExtents: [Math.max(1e-4, roadWidth * 0.5), Math.max(1e-4, thickness * 0.5), Math.max(1e-4, length * 0.5)],
 		offset: [0, 0, 0],
 	applyScale: false,
-	} satisfies Extract<RigidbodyPhysicsShape, { kind: 'box' }>
+	} satisfies Extract<ColliderPhysicsShape, { kind: 'box' }>
 }
 
 function buildRoadCollisionSignature(params: {

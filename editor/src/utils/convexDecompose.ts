@@ -1,10 +1,10 @@
 import * as THREE from 'three'
 import type { Mesh as VhacdMesh, Options as VhacdOptions } from 'vhacd-js'
 import type {
-  RigidbodyConvexDecompositionConfig,
-  RigidbodyConvexMeshPart,
-  RigidbodyPhysicsShape,
-  RigidbodyVector3Tuple,
+  ColliderConvexDecompositionConfig,
+  ColliderConvexMeshPart,
+  ColliderPhysicsShape,
+  ColliderVector3Tuple,
 } from '@schema/components'
 
 export type ConvexHullMesh = {
@@ -168,7 +168,7 @@ export async function decomposeConvexHulls(
   return decomposeConvexHullsOnMainThread(mesh, options)
 }
 
-function toVhacdOptions(config: RigidbodyConvexDecompositionConfig): VhacdOptions {
+function toVhacdOptions(config: ColliderConvexDecompositionConfig): VhacdOptions {
   return {
     maxHulls: config.maxHulls,
     voxelResolution: config.voxelResolution,
@@ -459,10 +459,10 @@ function hullCentroid(positions: ArrayLike<number>): { x: number; y: number; z: 
 
 export function convexHullsToRigidbodyParts(
   hulls: readonly ConvexHullMesh[],
-  config: RigidbodyConvexDecompositionConfig,
-): RigidbodyConvexMeshPart[] {
+  config: ColliderConvexDecompositionConfig,
+): ColliderConvexMeshPart[] {
   const maxHulls = Math.max(1, Math.trunc(config.maxHulls))
-  const parts: RigidbodyConvexMeshPart[] = []
+  const parts: ColliderConvexMeshPart[] = []
   for (const hull of hulls.slice(0, maxHulls)) {
     if (hull.positions.length < 12 || hull.indices.length < 3) {
       continue
@@ -479,7 +479,7 @@ export function convexHullsToRigidbodyParts(
       continue
     }
     const center = hullCentroid(deduplicated.vertices)
-    const vertices: RigidbodyVector3Tuple[] = []
+    const vertices: ColliderVector3Tuple[] = []
     for (let index = 0; index < deduplicated.uniqueCount; index += 1) {
       vertices.push([
         quantizeConvexMeshValue((deduplicated.vertices[index * 3] ?? 0) - center.x, DEFAULT_CONVEX_MESH_DECIMAL_PRECISION),
@@ -513,10 +513,10 @@ export function convexHullsToRigidbodyParts(
 
 export async function buildConvexMeshShapeFromObject(
   object: THREE.Object3D,
-  config: RigidbodyConvexDecompositionConfig,
+  config: ColliderConvexDecompositionConfig,
   sourceWorldTransform: ConvexDecomposeWorldTransform | null,
   hostWorldTransform: ConvexDecomposeWorldTransform | null,
-): Promise<{ shape: Extract<RigidbodyPhysicsShape, { kind: 'convex-mesh' }>; config: RigidbodyConvexDecompositionConfig } | null> {
+): Promise<{ shape: Extract<ColliderPhysicsShape, { kind: 'convex-mesh' }>; config: ColliderConvexDecompositionConfig } | null> {
   const merged = extractMergedTriangleMesh(object)
   if (!merged) {
     return null

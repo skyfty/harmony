@@ -101,7 +101,10 @@ import {
 import { ANIMATION_COMPONENT_TYPE } from './components/definitions/animationComponent'
 import { SKIN_COMPONENT_TYPE } from './components/definitions/skinComponent'
 import { CHARACTER_CONTROLLER_COMPONENT_TYPE } from './components/definitions/characterControllerComponent'
-import { RIGIDBODY_COMPONENT_TYPE } from './components/definitions/rigidbodyComponent'
+import {
+  COLLIDER_MESH_COMPONENT_TYPE,
+  RIGIDBODY_COMPONENT_TYPE,
+} from './components/definitions/colliderComponent'
 import { VEHICLE_COMPONENT_TYPE } from './components/definitions/vehicleComponent'
 import {
   buildCompiledRoadProfileSourceSignature,
@@ -174,6 +177,7 @@ export function requiresImmediateRuntimeModel(node: Pick<SceneNode, 'components'
     ANIMATION_COMPONENT_TYPE,
     SKIN_COMPONENT_TYPE,
     CHARACTER_CONTROLLER_COMPONENT_TYPE,
+    COLLIDER_MESH_COMPONENT_TYPE,
     RIGIDBODY_COMPONENT_TYPE,
     VEHICLE_COMPONENT_TYPE,
   ].some((componentType) => {

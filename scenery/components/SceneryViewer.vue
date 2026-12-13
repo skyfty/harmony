@@ -778,10 +778,10 @@ import {
   type CapsuleCollisionWorld,
 } from '@harmony/schema/capsuleCollision';
 import {
-  createRigidbodyCollisionMeshProxyForNode,
+  createColliderCollisionMeshProxyForNode,
   isCollidableRenderMesh,
-  isRigidbodyCollisionShapeSupported,
-  type RigidbodyCollisionMeshProxy,
+  isColliderCollisionShapeSupported,
+  type ColliderCollisionMeshProxy,
 } from '@harmony/schema/rigidbodyCollisionMesh';
 import {
   createImportedModelCollisionMeshProxyForNode,
@@ -1076,8 +1076,12 @@ import {
 import { ComponentManager } from '@harmony/schema/components/componentManager';
 import {
   DEVICE_ADAPTATION_COMPONENT_TYPE,
+  COLLIDER_MESH_COMPONENT_TYPE,
+  COLLIDER_METADATA_KEY,
+  RIGIDBODY_COMPONENT_TYPE,
   normalizeDeviceAdaptationNodeProps,
-  type RigidbodyPhysicsShape,
+  type ColliderComponentProps,
+  type ColliderPhysicsShape,
 } from '@harmony/schema/components';
 import {
   SceneAnimationRuntimeManager,
@@ -1241,9 +1245,9 @@ import {
 import {
   rigidbodyComponentDefinition,
   clampRigidbodyComponentProps,
-  RIGIDBODY_COMPONENT_TYPE,
   type RigidbodyComponentProps,
 } from '@harmony/schema/components/definitions/rigidbodyComponent';
+import { colliderMeshComponentDefinition } from '@harmony/schema/components/definitions/colliderMeshComponent';
 import {
   resolveModelCollisionComponentPropsFromNode,
 } from '@harmony/schema/components/definitions/modelCollisionComponent';
@@ -2964,6 +2968,7 @@ previewComponentManager.registerDefinition(couponComponentDefinition);
 previewComponentManager.registerDefinition(behaviorComponentDefinition);
 previewComponentManager.registerDefinition(characterControllerComponentDefinition);
 previewComponentManager.registerDefinition(rigidbodyComponentDefinition);
+previewComponentManager.registerDefinition(colliderMeshComponentDefinition);
 previewComponentManager.registerDefinition(vehicleComponentDefinition);
 previewComponentManager.registerDefinition(steerComponentDefinition);
 previewComponentManager.registerDefinition(waterComponentDefinition);
@@ -3627,7 +3632,7 @@ const nonPhysicsCharacterStates = new Map<string, NonPhysicsCharacterState>();
 const physicsCharacterWorldOrientationOverrides = new Map<string, THREE.Quaternion>();
 const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>();
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld();
-const nonPhysicsCollisionProxies = new Map<string, RigidbodyCollisionMeshProxy>();
+const nonPhysicsCollisionProxies = new Map<string, ColliderCollisionMeshProxy>();
 const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>();
 const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>();
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>();
@@ -11751,6 +11756,12 @@ function resolveRigidbodyComponent(
   return resolveEnabledComponentState<RigidbodyComponentProps>(node, RIGIDBODY_COMPONENT_TYPE);
 }
 
+function resolveColliderMeshComponent(
+  node: SceneNode | null | undefined,
+): SceneNodeComponentState<ColliderComponentProps> | null {
+  return resolveEnabledComponentState<ColliderComponentProps>(node, COLLIDER_MESH_COMPONENT_TYPE);
+}
+
 function resolveBoundaryWallComponent(
   node: SceneNode | null | undefined,
 ): SceneNodeComponentState<Record<string, unknown>> | null {
@@ -15476,7 +15487,7 @@ function reportNonPhysicsCollisionProxyDiagnostic(
   }
   nonPhysicsCollisionProxyDiagnosticKeys.add(key);
   console.warn(
-    `[SceneViewer] Static Rigidbody collision proxy unavailable ${JSON.stringify({
+    `[SceneViewer] Character collision proxy unavailable ${JSON.stringify({
       nodeId: node.id,
       nodeName: node.name,
       status,
@@ -15485,20 +15496,20 @@ function reportNonPhysicsCollisionProxyDiagnostic(
   );
 }
 
-function hasSupportedStaticRigidbodyCollisionAncestor(nodeId: string): boolean {
+function hasSupportedColliderCollisionAncestor(nodeId: string): boolean {
   let parentId = resolveParentNodeId(nodeId);
   while (parentId) {
     const parent = resolveNodeById(parentId);
     const rigidbody = resolveRigidbodyComponent(parent);
-    if (rigidbody && rigidbody.enabled !== false) {
-      const bodyType = (rigidbody.props as { bodyType?: string } | null | undefined)?.bodyType;
-      if (bodyType !== 'DYNAMIC' && bodyType !== 'KINEMATIC') {
-        const metadata = rigidbody.metadata?.['__harmonyRigidbody'] as
-          | { shape?: RigidbodyPhysicsShape | null }
-          | undefined;
-        if (isRigidbodyCollisionShapeSupported(metadata?.shape)) {
-          return true;
-        }
+    const colliderMesh = resolveColliderMeshComponent(parent);
+    const component = rigidbody ?? colliderMesh;
+    const bodyType = (rigidbody?.props as { bodyType?: string } | null | undefined)?.bodyType;
+    if (component && bodyType !== 'DYNAMIC' && bodyType !== 'KINEMATIC') {
+      const metadata = component.metadata?.[COLLIDER_METADATA_KEY] as
+        | { shape?: ColliderPhysicsShape | null }
+        | undefined;
+      if (isColliderCollisionShapeSupported(metadata?.shape)) {
+        return true;
       }
     }
     parentId = resolveParentNodeId(parentId);
@@ -15533,15 +15544,16 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
       return;
     }
     const rigidbody = resolveRigidbodyComponent(node);
+    const colliderMesh = resolveColliderMeshComponent(node);
     if (rigidbody && rigidbody.props.bodyType !== 'STATIC') {
       return;
     }
-    if (!rigidbody && hasSupportedStaticRigidbodyCollisionAncestor(nodeId)) {
+    if (!rigidbody && !colliderMesh && hasSupportedColliderCollisionAncestor(nodeId)) {
       return;
     }
 
-    if (rigidbody) {
-      const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+    if (rigidbody || colliderMesh) {
+      const proxyResult = createColliderCollisionMeshProxyForNode({
         node,
         runtimeObject: root,
       });
@@ -15554,7 +15566,7 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
         }
         proxyResult.proxy.geometry.dispose();
         reportNonPhysicsCollisionProxyDiagnostic(node, 'invalid-shape', proxyResult.proxy.shapeKind);
-      } else if (proxyResult.status !== 'not-static-rigidbody') {
+      } else if (proxyResult.status !== 'not-collider' && proxyResult.status !== 'not-static-collider') {
         reportNonPhysicsCollisionProxyDiagnostic(
           node,
           proxyResult.status,

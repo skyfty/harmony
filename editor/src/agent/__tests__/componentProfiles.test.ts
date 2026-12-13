@@ -19,6 +19,17 @@ describe('component Agent profiles', () => {
   })
 
   it('routes complex component families through their domain tools', () => {
+    expect(componentManager.getAgentProfile('colliderMesh')).toMatchObject({
+      editMode: 'domain',
+      domain: 'actor',
+      tool: 'harmony_actor_edit',
+      protectedFields: expect.arrayContaining([
+        'targetNodeId',
+        'colliderType',
+        'convexDecompositionLevel',
+        'convexDecompositionConfig',
+      ]),
+    })
     expect(componentManager.getAgentProfile('behavior')).toMatchObject({
       editMode: 'domain',
       domain: 'behavior',

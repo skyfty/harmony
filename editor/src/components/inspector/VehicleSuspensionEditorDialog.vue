@@ -37,10 +37,10 @@ import {
   type VehicleComponentProps,
   type VehicleWheelProps,
   RIGIDBODY_COMPONENT_TYPE,
-  RIGIDBODY_METADATA_KEY,
+  COLLIDER_METADATA_KEY,
   type RigidbodyComponentProps,
-  type RigidbodyComponentMetadata,
-  type RigidbodyPhysicsShape,
+  type ColliderComponentMetadata,
+  type ColliderPhysicsShape,
 } from '@schema/components'
 import { resolveNodeScaleFactors } from '@/utils/rigidbodyCollider'
 import type {
@@ -1029,7 +1029,7 @@ function resolveChassisColliderShape(): PreviewChassisColliderInfo {
   if (!node || !node.components) return defaultCollider
 
   const rigidbodyComponent = node.components[RIGIDBODY_COMPONENT_TYPE] as SceneNodeComponentState<RigidbodyComponentProps> | undefined
-  const metadataShape = (rigidbodyComponent?.metadata?.[RIGIDBODY_METADATA_KEY] as RigidbodyComponentMetadata | undefined)?.shape
+  const metadataShape = (rigidbodyComponent?.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined)?.shape
   if (!metadataShape) {
     return defaultCollider
   }
@@ -1046,7 +1046,7 @@ function resolveChassisColliderShape(): PreviewChassisColliderInfo {
 
   const offset = makeOffset((metadataShape as any).offset)
 
-  const resolveBox = (shape: Extract<RigidbodyPhysicsShape, { kind: 'box' }>): PreviewChassisColliderInfo => {
+  const resolveBox = (shape: Extract<ColliderPhysicsShape, { kind: 'box' }>): PreviewChassisColliderInfo => {
     const hx = shape.applyScale ? shape.halfExtents[0] * scale.x : shape.halfExtents[0]
     const hy = shape.applyScale ? shape.halfExtents[1] * scale.y : shape.halfExtents[1]
     const hz = shape.applyScale ? shape.halfExtents[2] * scale.z : shape.halfExtents[2]
@@ -1062,7 +1062,7 @@ function resolveChassisColliderShape(): PreviewChassisColliderInfo {
     }
   }
 
-  const resolveSphere = (shape: Extract<RigidbodyPhysicsShape, { kind: 'sphere' }>): PreviewChassisColliderInfo => {
+  const resolveSphere = (shape: Extract<ColliderPhysicsShape, { kind: 'sphere' }>): PreviewChassisColliderInfo => {
     const dominantScale = Math.max(scale.x, scale.y, scale.z)
     const radius = shape.applyScale ? shape.radius * dominantScale : shape.radius
     const safeRadius = Math.max(1e-4, radius)
@@ -1077,7 +1077,7 @@ function resolveChassisColliderShape(): PreviewChassisColliderInfo {
     }
   }
 
-  const resolveCylinder = (shape: Extract<RigidbodyPhysicsShape, { kind: 'cylinder' }>): PreviewChassisColliderInfo => {
+  const resolveCylinder = (shape: Extract<ColliderPhysicsShape, { kind: 'cylinder' }>): PreviewChassisColliderInfo => {
     const horizontalScale = Math.max(scale.x, scale.z)
     const radiusTop = shape.applyScale ? shape.radiusTop * horizontalScale : shape.radiusTop
     const radiusBottom = shape.applyScale ? shape.radiusBottom * horizontalScale : shape.radiusBottom
@@ -1099,7 +1099,7 @@ function resolveChassisColliderShape(): PreviewChassisColliderInfo {
     }
   }
 
-  const resolveConvex = (shape: Extract<RigidbodyPhysicsShape, { kind: 'convex' }>): PreviewChassisColliderInfo => {
+  const resolveConvex = (shape: Extract<ColliderPhysicsShape, { kind: 'convex' }>): PreviewChassisColliderInfo => {
     const vertices = (shape.vertices ?? []).map((vertex) => {
       const [x, y, z] = vertex
       const vx = shape.applyScale ? x * scale.x : x

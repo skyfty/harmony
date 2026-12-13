@@ -217,7 +217,7 @@ import ViewportToolbar from './ViewportToolbar.vue'
 import TransformToolbar from './TransformToolbar.vue'
 import RigidbodyColliderSceneEditorPanel from './RigidbodyColliderSceneEditorPanel.vue'
 import PlaceholderOverlayList from './PlaceholderOverlayList.vue'
-import { useRigidbodyColliderSceneEditor } from './useRigidbodyColliderSceneEditor'
+import { useColliderSceneEditor } from './useColliderSceneEditor'
 import ViewportNorthCompass from './ViewportNorthCompass.vue'
 import FloatingPopover from '@/components/common/FloatingPopover.vue'
 import AssetPickerDialog from '@/components/common/AssetPickerDialog.vue'
@@ -1265,7 +1265,7 @@ const houseRigRuntimeMaterialSubscriptions = new Map<string, () => void>()
 let resizeObserver: ResizeObserver | null = null
 let rigidbodyColliderPreviousSelectionContext: string | null = null
 
-const rigidbodyColliderEditor = useRigidbodyColliderSceneEditor({
+const rigidbodyColliderEditor = useColliderSceneEditor({
   getOverlayParent: () => rootGroup,
   getTargetObject: (nodeId) => objectMap.get(nodeId) ?? getRuntimeObject(nodeId),
   onTransformModeChange: () => syncRigidbodyColliderTransformControls(),
@@ -29923,7 +29923,12 @@ watch(rigidbodyColliderEditAvailable, (available) => {
 })
 
 watch(
-  () => sceneStore.selectedNode?.components?.rigidbody?.props?.targetNodeId ?? null,
+  () => {
+    const components = sceneStore.selectedNode?.components
+    return components?.rigidbody?.props?.targetNodeId
+      ?? components?.colliderMesh?.props?.targetNodeId
+      ?? null
+  },
   () => {
     if (rigidbodyColliderEditActive.value) {
       deactivateRigidbodyColliderEdit({ save: false })

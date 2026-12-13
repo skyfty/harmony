@@ -10,8 +10,8 @@ import type {
 } from './core'
 import { compileWallSegmentsFromDefinition } from './wallLayout'
 import type {
-  RigidbodyPhysicsShape,
-  RigidbodyVector3Tuple,
+  ColliderPhysicsShape,
+  ColliderVector3Tuple,
 } from './components'
 import {
 	WALL_COMPONENT_TYPE,
@@ -54,7 +54,7 @@ export type WallTrimeshCache = Map<string, WallTrimeshCacheEntry>
 export type GroundHeightfieldCacheEntry = {
   signature: string
   segments: Array<{
-    shape: Extract<RigidbodyPhysicsShape, { kind: 'heightfield' }>
+    shape: Extract<ColliderPhysicsShape, { kind: 'heightfield' }>
     offset: [number, number, number]
   }>
 }
@@ -64,7 +64,7 @@ export type GroundHeightfieldCache = Map<string, GroundHeightfieldCacheEntry>
 export type FloorShapeCacheEntry = {
   signature: string
   segments: Array<{
-    shape: Extract<RigidbodyPhysicsShape, { kind: 'convex' }>
+    shape: Extract<ColliderPhysicsShape, { kind: 'convex' }>
   }>
 }
 
@@ -122,7 +122,7 @@ export function resolveGroundHeightfieldShape(
       depth: (segment.matrix[0]?.length ? segment.matrix[0].length - 1 : 0) * segment.elementSize,
       offset: segment.offset,
       applyScale: false,
-    } satisfies Extract<RigidbodyPhysicsShape, { kind: 'heightfield' }>,
+    } satisfies Extract<ColliderPhysicsShape, { kind: 'heightfield' }>,
     offset: segment.offset,
   }))
   const entry: GroundHeightfieldCacheEntry = {
@@ -317,7 +317,7 @@ function buildTrianglePrismShape(
   b: THREE.Vector2,
   c: THREE.Vector2,
   thickness: number,
-): Extract<RigidbodyPhysicsShape, { kind: 'convex' }> | null {
+): Extract<ColliderPhysicsShape, { kind: 'convex' }> | null {
   const abx = b.x - a.x
   const aby = b.y - a.y
   const acx = c.x - a.x
@@ -353,9 +353,9 @@ function buildTrianglePrismShape(
 function buildPlanarPolygonPrismSegments(
   outline: THREE.Vector2[],
   thickness: number,
-): Array<{ shape: Extract<RigidbodyPhysicsShape, { kind: 'convex' }> }> {
+): Array<{ shape: Extract<ColliderPhysicsShape, { kind: 'convex' }> }> {
   const triangles = THREE.ShapeUtils.triangulateShape(outline, [])
-  const segments: Array<{ shape: Extract<RigidbodyPhysicsShape, { kind: 'convex' }> }> = []
+  const segments: Array<{ shape: Extract<ColliderPhysicsShape, { kind: 'convex' }> }> = []
   triangles.forEach((triangle) => {
     if (!Array.isArray(triangle) || triangle.length !== 3) {
       return
@@ -453,7 +453,7 @@ function buildModelCollisionTrianglePrismShape(
   c: THREE.Vector3,
   normal: THREE.Vector3,
   thickness: number,
-): Extract<RigidbodyPhysicsShape, { kind: 'convex' }> | null {
+): Extract<ColliderPhysicsShape, { kind: 'convex' }> | null {
   modelCollisionEdgeHelperA.subVectors(b, a)
   modelCollisionEdgeHelperB.subVectors(c, a)
   modelCollisionNormalHelper.crossVectors(modelCollisionEdgeHelperA, modelCollisionEdgeHelperB)
@@ -462,7 +462,7 @@ function buildModelCollisionTrianglePrismShape(
   }
   const halfThickness = Math.max(MODEL_COLLISION_MIN_THICKNESS, thickness) * 0.5
   const offset = normal.clone().multiplyScalar(halfThickness)
-  const vertices: RigidbodyVector3Tuple[] = [
+  const vertices: ColliderVector3Tuple[] = [
     [a.x - offset.x, a.y - offset.y, a.z - offset.z],
     [b.x - offset.x, b.y - offset.y, b.z - offset.z],
     [c.x - offset.x, c.y - offset.y, c.z - offset.z],
@@ -487,8 +487,8 @@ function buildModelCollisionTrianglePrismShape(
 
 export function resolveModelCollisionFaceSegments(
   definition: ModelCollisionDynamicMesh,
-): Array<{ shape: Extract<RigidbodyPhysicsShape, { kind: 'convex' }> }> {
-  const segments: Array<{ shape: Extract<RigidbodyPhysicsShape, { kind: 'convex' }> }> = []
+): Array<{ shape: Extract<ColliderPhysicsShape, { kind: 'convex' }> }> {
+  const segments: Array<{ shape: Extract<ColliderPhysicsShape, { kind: 'convex' }> }> = []
   for (const face of Array.isArray(definition.faces) ? definition.faces : []) {
     const vertices = sanitizeModelCollisionVertices(face?.vertices ?? [])
     if (vertices.length < 3) {

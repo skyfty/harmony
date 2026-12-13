@@ -82,8 +82,11 @@ import {
 	guideRouteModeSupportsActor,
 	resolveViewPointComponentProps,
 	resolveViewPointWorldCameraPose,
+	COLLIDER_MESH_COMPONENT_TYPE,
+	COLLIDER_METADATA_KEY,
+	type ColliderComponentProps,
+	type ColliderPhysicsShape,
 	type GuideRouteComponentProps,
-	type RigidbodyPhysicsShape,
 	type ViewPointComponentProps,
 } from '@schema/components'
 import { createKtx2Loader, FAST_KTX2_TRANSCODER_PATH } from '@schema/ktx2Loader'
@@ -370,6 +373,7 @@ import {
 	particleSystemComponentDefinition,
 	warpGateComponentDefinition,
 	rigidbodyComponentDefinition,
+	colliderMeshComponentDefinition,
 	vehicleComponentDefinition,
 	steerComponentDefinition,
 	waterComponentDefinition,
@@ -444,10 +448,10 @@ import {
 	type CapsuleCollisionWorld,
 } from '@schema/capsuleCollision'
 import {
-	createRigidbodyCollisionMeshProxyForNode,
+	createColliderCollisionMeshProxyForNode,
 	isCollidableRenderMesh,
-	isRigidbodyCollisionShapeSupported,
-	type RigidbodyCollisionMeshProxy,
+	isColliderCollisionShapeSupported,
+	type ColliderCollisionMeshProxy,
 } from '@schema/rigidbodyCollisionMesh'
 import {
 	createImportedModelCollisionMeshProxyForNode,
@@ -2240,6 +2244,7 @@ previewComponentManager.registerDefinition(particleSystemComponentDefinition)
 previewComponentManager.registerDefinition(warpGateComponentDefinition)
 previewComponentManager.registerDefinition(couponComponentDefinition)
 previewComponentManager.registerDefinition(rigidbodyComponentDefinition)
+previewComponentManager.registerDefinition(colliderMeshComponentDefinition)
 previewComponentManager.registerDefinition(vehicleComponentDefinition)
 previewComponentManager.registerDefinition(steerComponentDefinition)
 previewComponentManager.registerDefinition(waterComponentDefinition)
@@ -3567,7 +3572,7 @@ const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>()
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld()
 const nonPhysicsCollisionTrace = new NonPhysicsCollisionTraceBuffer()
 const previewPerformanceMonitor = new PreviewPerformanceMonitor()
-const nonPhysicsCollisionProxies = new Map<string, RigidbodyCollisionMeshProxy>()
+const nonPhysicsCollisionProxies = new Map<string, ColliderCollisionMeshProxy>()
 const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>()
 const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>()
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>()
@@ -4659,6 +4664,12 @@ function resolveRigidbodyComponent(
 	node: SceneNode | null | undefined,
 ): SceneNodeComponentState<RigidbodyComponentProps> | null {
 	return resolveEnabledComponentState<RigidbodyComponentProps>(node, RIGIDBODY_COMPONENT_TYPE)
+}
+
+function resolveColliderMeshComponent(
+	node: SceneNode | null | undefined,
+): SceneNodeComponentState<ColliderComponentProps> | null {
+	return resolveEnabledComponentState<ColliderComponentProps>(node, COLLIDER_MESH_COMPONENT_TYPE)
 }
 
 function resolveBoundaryWallComponent(
@@ -17668,7 +17679,7 @@ function reportNonPhysicsCollisionProxyDiagnostic(
 	}
 	nonPhysicsCollisionProxyDiagnosticKeys.add(key)
 	console.warn(
-		`[ScenePreview] Static Rigidbody collision proxy unavailable ${JSON.stringify({
+		`[ScenePreview] Character collision proxy unavailable ${JSON.stringify({
 			nodeId: node.id,
 			nodeName: node.name,
 			status,
@@ -17677,20 +17688,20 @@ function reportNonPhysicsCollisionProxyDiagnostic(
 	)
 }
 
-function hasSupportedStaticRigidbodyCollisionAncestor(nodeId: string): boolean {
+function hasSupportedColliderCollisionAncestor(nodeId: string): boolean {
 	let parentId = resolveParentNodeId(nodeId)
 	while (parentId) {
 		const parent = resolveNodeById(parentId)
 		const rigidbody = resolveRigidbodyComponent(parent)
-		if (rigidbody && rigidbody.enabled !== false) {
-			const bodyType = (rigidbody.props as { bodyType?: string } | null | undefined)?.bodyType
-			if (bodyType !== 'DYNAMIC' && bodyType !== 'KINEMATIC') {
-				const metadata = rigidbody.metadata?.['__harmonyRigidbody'] as
-					| { shape?: RigidbodyPhysicsShape | null }
-					| undefined
-				if (isRigidbodyCollisionShapeSupported(metadata?.shape)) {
-					return true
-				}
+		const colliderMesh = resolveColliderMeshComponent(parent)
+		const component = rigidbody ?? colliderMesh
+		const bodyType = (rigidbody?.props as { bodyType?: string } | null | undefined)?.bodyType
+		if (component && bodyType !== 'DYNAMIC' && bodyType !== 'KINEMATIC') {
+			const metadata = component.metadata?.[COLLIDER_METADATA_KEY] as
+				| { shape?: ColliderPhysicsShape | null }
+				| undefined
+			if (isColliderCollisionShapeSupported(metadata?.shape)) {
+				return true
 			}
 		}
 		parentId = resolveParentNodeId(parentId)
@@ -17715,10 +17726,11 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 		if (isGroundDynamicMesh(node.dynamicMesh)) return
 		if (getProceduralLandscapeStats(nodeId)) return
 		const rigidbody = resolveRigidbodyComponent(node)
+		const colliderMesh = resolveColliderMeshComponent(node)
 		if (rigidbody && rigidbody.props.bodyType !== 'STATIC') return
-		if (!rigidbody && hasSupportedStaticRigidbodyCollisionAncestor(nodeId)) return
-		if (rigidbody) {
-			const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+		if (!rigidbody && !colliderMesh && hasSupportedColliderCollisionAncestor(nodeId)) return
+		if (rigidbody || colliderMesh) {
+			const proxyResult = createColliderCollisionMeshProxyForNode({
 				node,
 				runtimeObject: root,
 			})
@@ -17731,7 +17743,7 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 				}
 				proxyResult.proxy.geometry.dispose()
 				reportNonPhysicsCollisionProxyDiagnostic(node, 'invalid-shape', proxyResult.proxy.shapeKind)
-			} else if (proxyResult.status !== 'not-static-rigidbody') {
+			} else if (proxyResult.status !== 'not-collider' && proxyResult.status !== 'not-static-collider') {
 				reportNonPhysicsCollisionProxyDiagnostic(
 					node,
 					proxyResult.status,

@@ -4,7 +4,7 @@ import {
   RIGIDBODY_COMPONENT_TYPE,
   clampRigidbodyComponentProps,
   type RigidbodyComponentProps,
-  type RigidbodyPhysicsShape,
+  type ColliderPhysicsShape,
 } from './components'
 import type {
   GroundRuntimeDynamicMesh,
@@ -28,7 +28,7 @@ import {
 } from './physicsRuntimeBridge'
 import { GROUND_COLLISION_RADIUS_METERS } from './groundCollisionRuntimeConstants'
 
-type BoxShapeDefinition = Extract<RigidbodyPhysicsShape, { kind: 'box' }>
+type BoxShapeDefinition = Extract<ColliderPhysicsShape, { kind: 'box' }>
 
 type InfiniteGroundChunkColliderSource = 'box'
 const FLAT_COLLIDER_THICKNESS_METERS = 4
@@ -39,7 +39,7 @@ export type InfiniteGroundChunkColliderRuntimeDeps = {
   createBody: (
     node: SceneNode,
     component: SceneNodeComponentState<RigidbodyComponentProps>,
-    shapeDefinition: RigidbodyPhysicsShape | null,
+    shapeDefinition: ColliderPhysicsShape | null,
     object: THREE.Object3D,
     name?: string,
   ) => { body: PhysicsBodyLike; orientationAdjustment: PhysicsOrientationAdjustment | null } | null

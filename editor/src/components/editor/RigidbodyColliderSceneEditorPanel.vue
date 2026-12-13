@@ -1,23 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  DEFAULT_RIGIDBODY_CONVEX_DECOMPOSITION_CONFIG,
-  clampRigidbodyConvexDecompositionConfig,
-  type RigidbodyConvexDecompositionCustomConfig,
-  type RigidbodyConvexDecompositionLevel,
+  DEFAULT_COLLIDER_CONVEX_DECOMPOSITION_CONFIG,
+  clampColliderConvexDecompositionConfig,
+  type ColliderConvexDecompositionCustomConfig,
+  type ColliderConvexDecompositionLevel,
 } from '@schema/components'
 import {
   COLLIDER_SHAPE_OPTIONS,
   type ColliderShapeKind,
 } from '@/utils/rigidbodyColliderEdit'
-import type { ColliderTransformMode } from './useRigidbodyColliderSceneEditor'
+import type { ColliderTransformMode } from './useColliderSceneEditor'
 
 const props = defineProps<{
   visible: boolean
   nodeLabel: string
   colliderKind: ColliderShapeKind
-  convexDetailLevel: RigidbodyConvexDecompositionLevel
-  convexDecompositionConfig: RigidbodyConvexDecompositionCustomConfig
+  convexDetailLevel: ColliderConvexDecompositionLevel
+  convexDecompositionConfig: ColliderConvexDecompositionCustomConfig
   transformMode: ColliderTransformMode
   ready: boolean
   error: string | null
@@ -28,15 +28,15 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:collider-kind', kind: ColliderShapeKind | null): void
-  (event: 'update:convex-detail', level: RigidbodyConvexDecompositionLevel | null): void
-  (event: 'update:convex-decomposition-config', config: RigidbodyConvexDecompositionCustomConfig): void
+  (event: 'update:convex-detail', level: ColliderConvexDecompositionLevel | null): void
+  (event: 'update:convex-decomposition-config', config: ColliderConvexDecompositionCustomConfig): void
   (event: 'update:transform-mode', mode: ColliderTransformMode): void
   (event: 'auto-fit'): void
   (event: 'save'): void
   (event: 'cancel'): void
 }>()
 
-const CONVEX_DETAIL_OPTIONS: Array<{ label: string; value: RigidbodyConvexDecompositionLevel }> = [
+const CONVEX_DETAIL_OPTIONS: Array<{ label: string; value: ColliderConvexDecompositionLevel }> = [
   { label: 'Default', value: 'default' },
   { label: 'Fine', value: 'fine' },
   { label: 'Coarse', value: 'coarse' },
@@ -54,9 +54,9 @@ const canTransform = computed(() => props.colliderKind !== 'convex')
 const canRotate = computed(() => canTransform.value && props.colliderKind !== 'sphere')
 
 function updateConvexDecompositionConfig(
-  patch: Partial<RigidbodyConvexDecompositionCustomConfig>,
+  patch: Partial<ColliderConvexDecompositionCustomConfig>,
 ): void {
-  emit('update:convex-decomposition-config', clampRigidbodyConvexDecompositionConfig({
+  emit('update:convex-decomposition-config', clampColliderConvexDecompositionConfig({
     ...props.convexDecompositionConfig,
     ...patch,
   }))
@@ -88,7 +88,7 @@ function handleConvexFillModeChange(value: 'flood' | 'surface' | 'raycast' | nul
 function resetConvexDecompositionConfig(): void {
   emit(
     'update:convex-decomposition-config',
-    clampRigidbodyConvexDecompositionConfig(DEFAULT_RIGIDBODY_CONVEX_DECOMPOSITION_CONFIG),
+    clampColliderConvexDecompositionConfig(DEFAULT_COLLIDER_CONVEX_DECOMPOSITION_CONFIG),
   )
 }
 
@@ -150,7 +150,7 @@ function selectTransformMode(mode: ColliderTransformMode): void {
           item-value="value"
           :model-value="convexDetailLevel"
           :disabled="!ready"
-          @update:modelValue="(value: RigidbodyConvexDecompositionLevel | null) => emit('update:convex-detail', value)"
+          @update:modelValue="(value: ColliderConvexDecompositionLevel | null) => emit('update:convex-detail', value)"
         />
         <v-expansion-panels
           v-if="colliderKind === 'convex' && convexDetailLevel === 'custom'"

@@ -2,14 +2,15 @@ import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import type { SceneNode } from '@schema/core'
 import {
+  COLLIDER_MESH_COMPONENT_TYPE,
   RIGIDBODY_COMPONENT_TYPE,
-  RIGIDBODY_METADATA_KEY,
-  type RigidbodyPhysicsShape,
-  type RigidbodyVector3Tuple,
+  COLLIDER_METADATA_KEY,
+  type ColliderPhysicsShape,
+  type ColliderVector3Tuple,
 } from '@schema/components'
 import {
-  buildRigidbodyCollisionGeometry,
-  createRigidbodyCollisionMeshProxyForNode,
+  buildColliderCollisionGeometry,
+  createColliderCollisionMeshProxyForNode,
   isCollidableRenderMesh,
 } from '@schema/rigidbodyCollisionMesh'
 import { createCapsuleCollisionWorld } from '@schema/capsuleCollision'
@@ -23,7 +24,7 @@ function createBoxPart(
   size: [number, number, number],
   offset: [number, number, number],
 ): {
-  vertices: RigidbodyVector3Tuple[]
+  vertices: ColliderVector3Tuple[]
   faces: number[][]
   offset: [number, number, number]
   rotation: [number, number, number]
@@ -57,7 +58,7 @@ function createBoxPart(
 }
 
 function createRigidbodyNode(
-  shape: RigidbodyPhysicsShape | null,
+  shape: ColliderPhysicsShape | null,
   options: {
     bodyType?: 'STATIC' | 'DYNAMIC' | 'KINEMATIC'
     enabled?: boolean
@@ -85,7 +86,39 @@ function createRigidbodyNode(
           targetNodeId: 'stair-node',
         },
         metadata: {
-          [RIGIDBODY_METADATA_KEY]: {
+          [COLLIDER_METADATA_KEY]: {
+            shape,
+          },
+        },
+      },
+    },
+  } as SceneNode
+}
+
+function createColliderMeshNode(
+  shape: ColliderPhysicsShape | null,
+  options: { enabled?: boolean } = {},
+): SceneNode {
+  return {
+    id: 'collider-mesh-node',
+    name: 'Collider Mesh Node',
+    nodeType: 'Group',
+    position: { x: 0, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0 },
+    scale: { x: 1, y: 1, z: 1 },
+    children: [],
+    components: {
+      [COLLIDER_MESH_COMPONENT_TYPE]: {
+        id: 'collider-mesh-component',
+        type: COLLIDER_MESH_COMPONENT_TYPE,
+        enabled: options.enabled ?? true,
+        props: {
+          colliderType: 'convex',
+          targetNodeId: 'collider-mesh-node',
+          convexDecompositionLevel: 'default',
+        },
+        metadata: {
+          [COLLIDER_METADATA_KEY]: {
             shape,
           },
         },
@@ -96,7 +129,7 @@ function createRigidbodyNode(
 
 describe('Rigidbody collision mesh fallback', () => {
   it('builds a multi-part convex mesh with scale, offset, and part transforms', () => {
-    const shape: RigidbodyPhysicsShape = {
+    const shape: ColliderPhysicsShape = {
       kind: 'convex-mesh',
       parts: [
         createBoxPart([2, 2, 2], [1, 2, 3]),
@@ -106,7 +139,7 @@ describe('Rigidbody collision mesh fallback', () => {
       applyScale: true,
     }
 
-    const built = buildRigidbodyCollisionGeometry({
+    const built = buildColliderCollisionGeometry({
       shape,
       scale: new THREE.Vector3(2, 3, 4),
     })
@@ -123,7 +156,7 @@ describe('Rigidbody collision mesh fallback', () => {
   })
 
   it('keeps static-mesh offsets outside the geometry for a single transform application', () => {
-    const shape: RigidbodyPhysicsShape = {
+    const shape: ColliderPhysicsShape = {
       kind: 'static-mesh',
       vertices: [
         [0, 0, 0],
@@ -135,7 +168,7 @@ describe('Rigidbody collision mesh fallback', () => {
       applyScale: true,
     }
 
-    const built = buildRigidbodyCollisionGeometry({
+    const built = buildColliderCollisionGeometry({
       shape,
       scale: new THREE.Vector3(2, 2, 2),
     })
@@ -150,7 +183,7 @@ describe('Rigidbody collision mesh fallback', () => {
   })
 
   it('builds scaled, rotated, and offset box collision geometry', () => {
-    const shape: RigidbodyPhysicsShape = {
+    const shape: ColliderPhysicsShape = {
       kind: 'box',
       halfExtents: [1, 2, 3],
       offset: [5, 6, 7],
@@ -158,7 +191,7 @@ describe('Rigidbody collision mesh fallback', () => {
       applyScale: true,
     }
 
-    const built = buildRigidbodyCollisionGeometry({
+    const built = buildColliderCollisionGeometry({
       shape,
       scale: new THREE.Vector3(2, 3, 4),
     })
@@ -204,7 +237,7 @@ describe('Rigidbody collision mesh fallback', () => {
       applyScale: true,
     })
 
-    const result = createRigidbodyCollisionMeshProxyForNode({ node, runtimeObject })
+    const result = createColliderCollisionMeshProxyForNode({ node, runtimeObject })
 
     expect(result.status).toBe('created')
     if (result.status !== 'created') {
@@ -212,10 +245,109 @@ describe('Rigidbody collision mesh fallback', () => {
     }
     expect(result.proxy.root.name).toBe('小台阶2')
     expect(result.proxy.root.userData.nodeId).toBe('stair-node')
-    expect(result.proxy.mesh.name).toBe('RigidbodyCollisionMesh')
+    expect(result.proxy.mesh.name).toBe('ColliderCollisionMesh')
     expect(result.proxy.mesh.parent).toBe(result.proxy.root)
     expect(result.proxy.root.parent).toBeNull()
     expect(result.proxy.root.getWorldPosition(new THREE.Vector3()).toArray()).toEqual([11, 2.5, -6])
+  })
+
+  it('creates a Collider Mesh proxy without a Rigidbody component', () => {
+    const result = createColliderCollisionMeshProxyForNode({
+      node: createColliderMeshNode({
+        kind: 'box',
+        halfExtents: [1, 0.5, 2],
+        applyScale: true,
+      }),
+      runtimeObject: new THREE.Object3D(),
+    })
+
+    expect(result.status).toBe('created')
+    if (result.status !== 'created') {
+      throw new Error('Expected a Collider Mesh proxy')
+    }
+    expect(result.proxy.componentType).toBe(COLLIDER_MESH_COMPONENT_TYPE)
+    expect(result.proxy.mesh.name).toBe('ColliderCollisionMesh')
+  })
+
+  it('keeps a character grounded on a Collider Mesh proxy', () => {
+    const proxyResult = createColliderCollisionMeshProxyForNode({
+      node: createColliderMeshNode({
+        kind: 'box',
+        halfExtents: [2, 0.5, 2],
+        applyScale: true,
+      }),
+      runtimeObject: new THREE.Object3D(),
+    })
+    expect(proxyResult.status).toBe('created')
+    if (proxyResult.status !== 'created') {
+      throw new Error('Expected a Collider Mesh proxy')
+    }
+
+    const collisionWorld = createCapsuleCollisionWorld()
+    collisionWorld.addMesh(proxyResult.proxy.mesh)
+    const object = new THREE.Object3D()
+    object.position.set(0, 1.85, 0)
+    object.updateMatrixWorld(true)
+    const state = createNonPhysicsCharacterState({
+      nodeId: 'character',
+      object,
+      props: clampCharacterControllerComponentProps({
+        forwardAxis: '+z',
+        walkSpeed: 3,
+        runSpeed: 6,
+        colliderRadius: 0.35,
+        colliderHeight: 1.7,
+        stepHeight: 0.3,
+      }),
+    })
+    const camera = new THREE.PerspectiveCamera()
+    camera.position.set(0, 5, -6)
+    camera.lookAt(0, 1, 0)
+    camera.updateMatrixWorld(true)
+
+    for (let frame = 0; frame < 60; frame += 1) {
+      updateNonPhysicsCharacter(
+        state,
+        {
+          moveX: 0,
+          moveZ: 0,
+          turn: 0,
+          jump: false,
+          gait: 'analog',
+          crouch: false,
+          interact: false,
+          camera,
+        },
+        collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(state.grounded).toBe(true)
+    expect(state.object.position.y).toBeCloseTo(1.35, 2)
+    expect(state.lastGroundProbeNodeId).toBe('collider-mesh-node')
+  })
+
+  it('builds sphere, capsule, and cylinder collision geometry', () => {
+    expect(buildColliderCollisionGeometry({
+      shape: { kind: 'sphere', radius: 0.75, applyScale: true },
+      scale: new THREE.Vector3(1, 1, 1),
+    })).not.toBeNull()
+    expect(buildColliderCollisionGeometry({
+      shape: { kind: 'capsule', radius: 0.4, height: 1.8, applyScale: true },
+      scale: new THREE.Vector3(1, 1, 1),
+    })).not.toBeNull()
+    expect(buildColliderCollisionGeometry({
+      shape: {
+        kind: 'cylinder',
+        radiusTop: 0.4,
+        radiusBottom: 0.4,
+        height: 1.2,
+        segments: 20,
+        applyScale: true,
+      },
+      scale: new THREE.Vector3(1, 1, 1),
+    })).not.toBeNull()
   })
 
   it('does not create a proxy when a real collision mesh is already available', () => {
@@ -235,25 +367,25 @@ describe('Rigidbody collision mesh fallback', () => {
 
   it('reports disabled, missing, and unsupported Rigidbody shapes safely', () => {
     const runtimeObject = new THREE.Object3D()
-    const disabled = createRigidbodyCollisionMeshProxyForNode({
+    const disabled = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode(null, { enabled: false }),
       runtimeObject,
     })
-    expect(disabled.status).toBe('not-static-rigidbody')
+    expect(disabled.status).toBe('not-collider')
 
-    const dynamic = createRigidbodyCollisionMeshProxyForNode({
+    const dynamic = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode(null, { bodyType: 'DYNAMIC' }),
       runtimeObject,
     })
-    expect(dynamic.status).toBe('not-static-rigidbody')
+    expect(dynamic.status).toBe('not-static-collider')
 
-    const missing = createRigidbodyCollisionMeshProxyForNode({
+    const missing = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode(null),
       runtimeObject,
     })
     expect(missing.status).toBe('missing-shape')
 
-    const box = createRigidbodyCollisionMeshProxyForNode({
+    const box = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode({
         kind: 'box',
         halfExtents: [1, 1, 1],
@@ -263,7 +395,7 @@ describe('Rigidbody collision mesh fallback', () => {
     })
     expect(box.status).toBe('created')
 
-    const unsupported = createRigidbodyCollisionMeshProxyForNode({
+    const unsupported = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode({
         kind: 'sphere',
         radius: 1,
@@ -271,16 +403,16 @@ describe('Rigidbody collision mesh fallback', () => {
       }),
       runtimeObject,
     })
-    expect(unsupported.status).toBe('unsupported-shape')
+    expect(unsupported.status).toBe('created')
   })
 
   it('keeps a character grounded on a static box collision proxy', () => {
-    const shape: RigidbodyPhysicsShape = {
+    const shape: ColliderPhysicsShape = {
       kind: 'box',
       halfExtents: [2, 0.5, 2],
       applyScale: true,
     }
-    const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+    const proxyResult = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode(shape),
       runtimeObject: new THREE.Object3D(),
     })
@@ -337,7 +469,7 @@ describe('Rigidbody collision mesh fallback', () => {
   })
 
   it('keeps a character on the rotated car1 box at its authored photo point', () => {
-    const shape: RigidbodyPhysicsShape = {
+    const shape: ColliderPhysicsShape = {
       kind: 'box',
       halfExtents: [2.2627924828030355, 1.0768733406781337, 0.9555385481959093],
       offset: [0.6324771597896355, -0.04434282421974956, -0.02662718358880826],
@@ -353,7 +485,7 @@ describe('Rigidbody collision mesh fallback', () => {
       'XYZ',
     ))
     runtimeObject.updateMatrixWorld(true)
-    const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+    const proxyResult = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode(shape),
       runtimeObject,
     })
@@ -411,7 +543,7 @@ describe('Rigidbody collision mesh fallback', () => {
   })
 
   it('lets the character climb stairs built only from convex-mesh metadata', () => {
-    const shape: RigidbodyPhysicsShape = {
+    const shape: ColliderPhysicsShape = {
       kind: 'convex-mesh',
       parts: [
         createBoxPart([4, 0.2, 3], [0, -0.1, -1.5]),
@@ -424,7 +556,7 @@ describe('Rigidbody collision mesh fallback', () => {
     }
     const runtimeObject = new THREE.Object3D()
     runtimeObject.updateMatrixWorld(true)
-    const proxyResult = createRigidbodyCollisionMeshProxyForNode({
+    const proxyResult = createColliderCollisionMeshProxyForNode({
       node: createRigidbodyNode(shape),
       runtimeObject,
     })

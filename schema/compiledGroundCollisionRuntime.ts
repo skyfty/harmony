@@ -10,7 +10,7 @@ import {
   RIGIDBODY_COMPONENT_TYPE,
   clampRigidbodyComponentProps,
   type RigidbodyComponentProps,
-  type RigidbodyPhysicsShape,
+  type ColliderPhysicsShape,
 } from './components'
 import type {
   SceneNode,
@@ -28,7 +28,7 @@ import {
 } from './physicsRuntimeBridge'
 import { GROUND_COLLISION_RADIUS_METERS } from './groundCollisionRuntimeConstants'
 
-type HeightfieldShapeDefinition = Extract<RigidbodyPhysicsShape, { kind: 'heightfield' }>
+type HeightfieldShapeDefinition = Extract<ColliderPhysicsShape, { kind: 'heightfield' }>
 
 export type CompiledGroundCollisionRuntimeState = {
   enabled: boolean
@@ -44,7 +44,7 @@ type CompiledGroundCollisionRuntimeDeps = {
   createBody: (
     node: SceneNode,
     component: SceneNodeComponentState<RigidbodyComponentProps>,
-    shapeDefinition: RigidbodyPhysicsShape | null,
+    shapeDefinition: ColliderPhysicsShape | null,
     object: THREE.Object3D,
     name?: string,
   ) => { body: PhysicsBodyLike; orientationAdjustment: PhysicsOrientationAdjustment | null } | null

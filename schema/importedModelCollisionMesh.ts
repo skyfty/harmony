@@ -10,7 +10,7 @@ import {
   type ModelCollisionComponentProps,
 } from './components'
 import { resolveModelCollisionFaceSegments } from './physicsShapeResolvers'
-import { buildRigidbodyCollisionGeometry } from './rigidbodyCollisionMesh'
+import { buildColliderCollisionGeometry } from './rigidbodyCollisionMesh'
 
 /**
  * Collision-only geometry must not leak into gameplay or editor rendering.
@@ -217,7 +217,7 @@ export function createModelCollisionMeshProxyForNode(params: {
     defaultThickness: props.defaultThickness,
   })
   for (const segment of segments) {
-    const built = buildRigidbodyCollisionGeometry({
+  const built = buildColliderCollisionGeometry({
       shape: segment.shape,
       scale: new THREE.Vector3(1, 1, 1),
     })

@@ -21,7 +21,7 @@ import {
   type SceneJsonExportDocument,
   type SceneNode,
   type SceneNodeComponentState,
-  type RigidbodyPhysicsShape,
+  type ColliderPhysicsShape,
   type RigidbodyComponentProps,
 } from '@schema/core'
 import {
@@ -104,8 +104,8 @@ function normalizeRigidbodyComponent(
   return null
 }
 
-function buildShapeInstanceFromRigidbodyShape(
-  shape: RigidbodyPhysicsShape,
+function buildShapeInstanceFromColliderShape(
+  shape: ColliderPhysicsShape,
   worldScale: THREE.Vector3,
   nextShapeId: () => number,
   shapes: any[],
@@ -284,7 +284,7 @@ function buildRoadCompiledAssetFromSnapshot(
   })()
 
   const shapeInstances = snapshot.descriptors.flatMap((descriptor) => {
-    const built = buildShapeInstanceFromRigidbodyShape(descriptor.shapeDefinition, worldScale, nextShapeId, asset.shapes)
+    const built = buildShapeInstanceFromColliderShape(descriptor.shapeDefinition, worldScale, nextShapeId, asset.shapes)
     if (!built.length) {
       return []
     }

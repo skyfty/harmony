@@ -1,7 +1,7 @@
 import type {
   RigidbodyComponentProps,
-  RigidbodyPhysicsShape,
-  RigidbodyVector3Tuple,
+  ColliderPhysicsShape,
+  ColliderVector3Tuple,
 } from './components'
 import type {
   PhysicsBodyLike,
@@ -25,8 +25,8 @@ export type PhysicsRigidbodyMaterialEntry = {
 }
 
 export type PhysicsBodyShapeDefinitionBinding = {
-  definition: RigidbodyPhysicsShape
-  position?: RigidbodyVector3Tuple
+  definition: ColliderPhysicsShape
+  position?: ColliderVector3Tuple
   quaternion?: [number, number, number, number]
 }
 

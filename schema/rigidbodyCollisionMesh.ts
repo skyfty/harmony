@@ -1,39 +1,43 @@
 import * as THREE from 'three'
-import type { SceneNode } from './core'
+import type { SceneNode, SceneNodeComponentState } from './core'
 import {
+  COLLIDER_MESH_COMPONENT_TYPE,
+  COLLIDER_METADATA_KEY,
   RIGIDBODY_COMPONENT_TYPE,
-  RIGIDBODY_METADATA_KEY,
   clampRigidbodyComponentProps,
-  type RigidbodyComponentMetadata,
+  type ColliderComponentProps,
+  type ColliderComponentMetadata,
+  type ColliderPhysicsShape,
+  type ColliderVector3Tuple,
   type RigidbodyComponentProps,
-  type RigidbodyPhysicsShape,
-  type RigidbodyVector3Tuple,
 } from './components'
 
-export type RigidbodyCollisionGeometryBuildResult = {
+export type ColliderCollisionGeometryBuildResult = {
   geometry: THREE.BufferGeometry
   offset: THREE.Vector3
 }
 
-export type RigidbodyCollisionMeshProxy = {
+export type ColliderCollisionMeshProxy = {
   root: THREE.Group
   mesh: THREE.Mesh
   geometry: THREE.BufferGeometry
-  shapeKind: RigidbodyPhysicsShape['kind']
+  shapeKind: ColliderPhysicsShape['kind']
+  componentType: typeof COLLIDER_MESH_COMPONENT_TYPE | typeof RIGIDBODY_COMPONENT_TYPE
 }
 
-export type RigidbodyCollisionMeshProxyResult =
+export type ColliderCollisionMeshProxyResult =
   | {
       status: 'created'
-      proxy: RigidbodyCollisionMeshProxy
+      proxy: ColliderCollisionMeshProxy
     }
   | {
       status:
-        | 'not-static-rigidbody'
+        | 'not-collider'
+        | 'not-static-collider'
         | 'missing-shape'
         | 'invalid-shape'
         | 'unsupported-shape'
-      shapeKind: RigidbodyPhysicsShape['kind'] | null
+      shapeKind: ColliderPhysicsShape['kind'] | null
     }
 
 const COLLISION_PROXY_MATERIAL = new THREE.MeshBasicMaterial({
@@ -41,13 +45,16 @@ const COLLISION_PROXY_MATERIAL = new THREE.MeshBasicMaterial({
   side: THREE.DoubleSide,
 })
 
-export function isRigidbodyCollisionShapeSupported(
-  shape: RigidbodyPhysicsShape | null | undefined,
+export function isColliderCollisionShapeSupported(
+  shape: ColliderPhysicsShape | null | undefined,
 ): boolean {
   return shape?.kind === 'box'
     || shape?.kind === 'convex'
     || shape?.kind === 'convex-mesh'
     || shape?.kind === 'static-mesh'
+    || shape?.kind === 'sphere'
+    || shape?.kind === 'capsule'
+    || shape?.kind === 'cylinder'
 }
 
 export function isCollidableRenderMesh(mesh: THREE.Mesh): boolean {
@@ -70,7 +77,7 @@ export function isCollidableRenderMesh(mesh: THREE.Mesh): boolean {
   return true
 }
 
-function finiteVectorTuple(value: RigidbodyVector3Tuple | undefined): RigidbodyVector3Tuple {
+function finiteVectorTuple(value: ColliderVector3Tuple | undefined): ColliderVector3Tuple {
   if (!Array.isArray(value) || value.length < 3) {
     return [0, 0, 0]
   }
@@ -85,14 +92,14 @@ function finiteVectorTuple(value: RigidbodyVector3Tuple | undefined): RigidbodyV
 }
 
 /**
- * Builds triangle geometry in the Rigidbody host frame. The returned offset is
+ * Builds triangle geometry in the collider host frame. The returned offset is
  * intentionally kept outside the geometry so callers can place either a
  * viewport overlay or a collision-only proxy without baking it twice.
  */
-export function buildRigidbodyCollisionGeometry(params: {
-  shape: RigidbodyPhysicsShape
+export function buildColliderCollisionGeometry(params: {
+  shape: ColliderPhysicsShape
   scale: THREE.Vector3
-}): RigidbodyCollisionGeometryBuildResult | null {
+}): ColliderCollisionGeometryBuildResult | null {
   const { shape, scale } = params
   const applyScale = shape.applyScale === true
   const scaleX = applyScale ? scale.x : 1
@@ -120,15 +127,15 @@ export function buildRigidbodyCollisionGeometry(params: {
   const partQuaternion = new THREE.Quaternion()
 
   const appendPart = (
-    vertices: RigidbodyVector3Tuple[],
+    vertices: ColliderVector3Tuple[],
     faces: number[][],
-    rawPartOffset: RigidbodyVector3Tuple | undefined,
-    rawPartRotation: RigidbodyVector3Tuple | undefined,
+    rawPartOffset: ColliderVector3Tuple | undefined,
+    rawPartRotation: ColliderVector3Tuple | undefined,
   ): boolean => {
     if (!Array.isArray(vertices) || vertices.length < 4) {
       return false
     }
-    const validVertices: RigidbodyVector3Tuple[] = []
+    const validVertices: ColliderVector3Tuple[] = []
     for (const vertex of vertices) {
       if (!Array.isArray(vertex) || vertex.length < 3) {
         return false
@@ -200,13 +207,43 @@ export function buildRigidbodyCollisionGeometry(params: {
     return true
   }
 
+  const appendGeometry = (geometry: THREE.BufferGeometry): boolean => {
+    const position = geometry.getAttribute('position')
+    if (!position || position.count < 4) {
+      geometry.dispose()
+      return false
+    }
+    const vertices: ColliderVector3Tuple[] = []
+    for (let index = 0; index < position.count; index += 1) {
+      vertices.push([position.getX(index), position.getY(index), position.getZ(index)])
+    }
+    const faces: number[][] = []
+    const indexAttribute = geometry.getIndex()
+    if (indexAttribute) {
+      for (let index = 0; index + 2 < indexAttribute.count; index += 3) {
+        faces.push([
+          indexAttribute.getX(index),
+          indexAttribute.getX(index + 1),
+          indexAttribute.getX(index + 2),
+        ])
+      }
+    } else {
+      for (let index = 0; index + 2 < vertices.length; index += 3) {
+        faces.push([index, index + 1, index + 2])
+      }
+    }
+    const appended = appendPart(vertices, faces, undefined, undefined)
+    geometry.dispose()
+    return appended
+  }
+
   if (shape.kind === 'box') {
     const halfExtents = finiteVectorTuple(shape.halfExtents)
     if (!halfExtents.every((value) => value > 0)) {
       return null
     }
     const [halfWidth, halfHeight, halfDepth] = halfExtents
-    const vertices: RigidbodyVector3Tuple[] = [
+    const vertices: ColliderVector3Tuple[] = [
       [-halfWidth, -halfHeight, -halfDepth],
       [halfWidth, -halfHeight, -halfDepth],
       [halfWidth, halfHeight, -halfDepth],
@@ -246,6 +283,32 @@ export function buildRigidbodyCollisionGeometry(params: {
     for (const part of shape.parts) {
       appendPart(part.vertices, part.faces, part.offset, part.rotation)
     }
+  } else if (shape.kind === 'sphere') {
+    if (!(shape.radius > 0) || !appendGeometry(new THREE.SphereGeometry(shape.radius, 32, 16))) {
+      return null
+    }
+  } else if (shape.kind === 'capsule') {
+    const radius = Math.max(0, shape.radius)
+    if (!(radius > 0) || !appendGeometry(new THREE.CapsuleGeometry(
+      radius,
+      Math.max(0, shape.height - radius * 2),
+      8,
+      16,
+    ))) {
+      return null
+    }
+  } else if (shape.kind === 'cylinder') {
+    if (
+      !(shape.height > 0)
+      || !appendGeometry(new THREE.CylinderGeometry(
+        Math.max(0, shape.radiusTop),
+        Math.max(0, shape.radiusBottom),
+        shape.height,
+        Math.max(3, shape.segments ?? 16),
+      ))
+    ) {
+      return null
+    }
   } else {
     return null
   }
@@ -264,39 +327,48 @@ export function buildRigidbodyCollisionGeometry(params: {
 }
 
 /**
- * Creates a hidden, collision-only proxy when an imported Rigidbody node no
+ * Creates a hidden, collision-only proxy when an imported collider node no
  * longer exposes its real render meshes (for example after runtime model
  * instancing). The proxy is deliberately not attached to the render graph.
  */
-export function createRigidbodyCollisionMeshProxyForNode(params: {
+export function createColliderCollisionMeshProxyForNode(params: {
   node: SceneNode
   runtimeObject: THREE.Object3D
-}): RigidbodyCollisionMeshProxyResult {
+}): ColliderCollisionMeshProxyResult {
   const { node, runtimeObject } = params
-  const component = node.components?.[RIGIDBODY_COMPONENT_TYPE]
+  const rigidbodyComponent = node.components?.[RIGIDBODY_COMPONENT_TYPE] as
+    | SceneNodeComponentState<RigidbodyComponentProps>
+    | undefined
+  const colliderMeshComponent = node.components?.[COLLIDER_MESH_COMPONENT_TYPE] as
+    | SceneNodeComponentState<ColliderComponentProps>
+    | undefined
+  const component = rigidbodyComponent ?? colliderMeshComponent
   if (!component || component.enabled === false) {
-    return { status: 'not-static-rigidbody', shapeKind: null }
+    return { status: 'not-collider', shapeKind: null }
   }
-  const props = clampRigidbodyComponentProps(
-    component.props as Partial<RigidbodyComponentProps> | null | undefined,
-  )
-  if (props.bodyType !== 'STATIC') {
-    return { status: 'not-static-rigidbody', shapeKind: null }
+  const componentType = rigidbodyComponent ? RIGIDBODY_COMPONENT_TYPE : COLLIDER_MESH_COMPONENT_TYPE
+  if (rigidbodyComponent) {
+    const props = clampRigidbodyComponentProps(
+      rigidbodyComponent.props as Partial<RigidbodyComponentProps> | null | undefined,
+    )
+    if (props.bodyType !== 'STATIC') {
+      return { status: 'not-static-collider', shapeKind: null }
+    }
   }
-  const metadata = component.metadata?.[RIGIDBODY_METADATA_KEY] as
-    | RigidbodyComponentMetadata
+  const metadata = component.metadata?.[COLLIDER_METADATA_KEY] as
+    | ColliderComponentMetadata
     | undefined
   const shape = metadata?.shape ?? null
   if (!shape) {
     return { status: 'missing-shape', shapeKind: null }
   }
-  const built = buildRigidbodyCollisionGeometry({
+  const built = buildColliderCollisionGeometry({
     shape,
     scale: new THREE.Vector3(1, 1, 1),
   })
   if (!built) {
     return {
-      status: isRigidbodyCollisionShapeSupported(shape) ? 'invalid-shape' : 'unsupported-shape',
+      status: isColliderCollisionShapeSupported(shape) ? 'invalid-shape' : 'unsupported-shape',
       shapeKind: shape.kind,
     }
   }
@@ -305,7 +377,8 @@ export function createRigidbodyCollisionMeshProxyForNode(params: {
   const root = new THREE.Group()
   root.name = node.name || node.id
   root.userData.nodeId = node.id
-  root.userData.rigidbodyCollisionProxy = true
+  root.userData.colliderCollisionProxy = true
+  root.userData.colliderComponentType = componentType
   root.matrixAutoUpdate = false
   root.matrix.copy(runtimeObject.matrixWorld)
     .multiply(new THREE.Matrix4().makeTranslation(
@@ -316,9 +389,9 @@ export function createRigidbodyCollisionMeshProxyForNode(params: {
   root.matrixWorld.copy(root.matrix)
 
   const mesh = new THREE.Mesh(built.geometry, COLLISION_PROXY_MATERIAL)
-  mesh.name = 'RigidbodyCollisionMesh'
+  mesh.name = 'ColliderCollisionMesh'
   mesh.frustumCulled = false
-  mesh.userData.rigidbodyCollisionProxy = true
+  mesh.userData.colliderCollisionProxy = true
   root.add(mesh)
   root.updateMatrixWorld(true)
 
@@ -329,6 +402,7 @@ export function createRigidbodyCollisionMeshProxyForNode(params: {
       mesh,
       geometry: built.geometry,
       shapeKind: shape.kind,
+      componentType,
     },
   }
 }

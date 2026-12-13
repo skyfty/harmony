@@ -17,7 +17,7 @@ import {
   BOUNDARY_WALL_COMPONENT_TYPE,
   CHARACTER_CONTROLLER_COMPONENT_TYPE,
   RIGIDBODY_COMPONENT_TYPE,
-  RIGIDBODY_METADATA_KEY,
+  COLLIDER_METADATA_KEY,
   ROAD_COMPONENT_TYPE,
   VEHICLE_COMPONENT_TYPE,
   clampBoundaryWallComponentProps,
@@ -32,11 +32,11 @@ import {
   VEHICLE_MANUAL_DRIVE_SPEED_MULTIPLIER,
   type BoundaryWallComponentProps,
   type CharacterControllerComponentProps,
-  type RigidbodyComponentMetadata,
+  type ColliderComponentMetadata,
   type RigidbodyComponentProps,
   type RoadComponentProps,
-  type RigidbodyPhysicsShape,
-  type RigidbodyVector3Tuple,
+  type ColliderPhysicsShape,
+  type ColliderVector3Tuple,
   type VehicleComponentProps,
 } from './components'
 import {
@@ -195,11 +195,11 @@ function resolveCharacterControllerComponent(
 
 function extractRigidbodyShape(
   component: SceneNodeComponentState<RigidbodyComponentProps> | null,
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   if (!component) {
     return null
   }
-  const payload = component.metadata?.[RIGIDBODY_METADATA_KEY] as RigidbodyComponentMetadata | undefined
+  const payload = component.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined
   return payload?.shape ?? null
 }
 
@@ -231,12 +231,12 @@ function resolvePhysicsSceneRigidbodyComponent(
   }
 }
 
-function scaleShapeOffset(shape: RigidbodyPhysicsShape, worldScale: THREE.Vector3): PhysicsVector3 {
+function scaleShapeOffset(shape: ColliderPhysicsShape, worldScale: THREE.Vector3): PhysicsVector3 {
   const [ox = 0, oy = 0, oz = 0] = shape.offset ?? [0, 0, 0]
   return [ox * worldScale.x, oy * worldScale.y, oz * worldScale.z]
 }
 
-function toPhysicsRotation(rotation: RigidbodyPhysicsShape['rotation']): PhysicsTransform['rotation'] {
+function toPhysicsRotation(rotation: ColliderPhysicsShape['rotation']): PhysicsTransform['rotation'] {
   if (!rotation) {
     return identityPhysicsRotation
   }
@@ -253,8 +253,8 @@ function toPhysicsRotation(rotation: RigidbodyPhysicsShape['rotation']): Physics
 function composeConvexMeshPartTransform(
   shapeOffset: PhysicsVector3,
   shapeRotation: PhysicsTransform['rotation'],
-  partOffset: RigidbodyVector3Tuple | null | undefined,
-  partRotation: RigidbodyVector3Tuple | null | undefined,
+  partOffset: ColliderVector3Tuple | null | undefined,
+  partRotation: ColliderVector3Tuple | null | undefined,
   scale: PhysicsVector3,
 ): PhysicsTransform {
   const partOffsetTuple = partOffset ?? [0, 0, 0]
@@ -302,7 +302,7 @@ function composeConvexMeshPartTransform(
   }
 }
 
-function getShapeScale(shape: RigidbodyPhysicsShape, worldScale: THREE.Vector3): PhysicsVector3 {
+function getShapeScale(shape: ColliderPhysicsShape, worldScale: THREE.Vector3): PhysicsVector3 {
   if (shape.applyScale !== true) {
     return [1, 1, 1]
   }
@@ -310,11 +310,11 @@ function getShapeScale(shape: RigidbodyPhysicsShape, worldScale: THREE.Vector3):
 }
 
 function normalizeLegacyConvexWorldOffset(
-  shape: RigidbodyPhysicsShape,
+  shape: ColliderPhysicsShape,
   worldScale: THREE.Vector3,
   bodyWorldPosition: THREE.Vector3,
   bodyWorldQuaternion: THREE.Quaternion,
-): RigidbodyPhysicsShape {
+): ColliderPhysicsShape {
   if (shape.kind !== 'convex' || shape.applyScale !== true || !shape.offset) {
     return shape
   }
@@ -348,7 +348,7 @@ function pushShapeDescriptor(
 }
 
 function buildShapeInstancesFromDefinition(
-  shape: RigidbodyPhysicsShape,
+  shape: ColliderPhysicsShape,
   worldScale: THREE.Vector3,
   nextShapeId: () => number,
   shapes: PhysicsShapeDesc[],

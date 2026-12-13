@@ -1,6 +1,7 @@
 import { Component, type ComponentRuntimeContext } from '../Component'
 import { componentManager, type ComponentDefinition } from '../componentManager'
 import type { SceneNode, SceneNodeComponentState, Vector3Like } from '../../index'
+import { COLLIDER_MESH_COMPONENT_TYPE } from './colliderComponent'
 export const VEHICLE_COMPONENT_TYPE = 'vehicle'
 export type VehicleScaleMode = 'relative'
 
@@ -777,7 +778,9 @@ const vehicleComponentDefinition: ComponentDefinition<VehicleComponentProps> = {
   ],
   canAttach(node: SceneNode) {
     const nodeType = node.nodeType?.toLowerCase?.() ?? ''
-    return nodeType !== 'light' && nodeType !== 'environment'
+    return nodeType !== 'light'
+      && nodeType !== 'environment'
+      && !node.components?.[COLLIDER_MESH_COMPONENT_TYPE]
   },
   createDefaultProps(_node: SceneNode) {
     return clampVehicleComponentProps({ wheelScaleMode: DEFAULT_VEHICLE_WHEEL_SCALE_MODE })

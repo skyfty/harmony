@@ -6,10 +6,8 @@ import { getRuntimeObject, useSceneStore } from '@/stores/sceneStore'
 import {
   RIGIDBODY_COMPONENT_TYPE,
   type RigidbodyComponentProps,
-  type RigidbodyColliderType,
   type RigidbodyBodyType,
   clampRigidbodyComponentProps,
-  DEFAULT_RIGIDBODY_COLLIDER_TYPE,
   DEFAULT_RIGIDBODY_MASS,
   MIN_RIGIDBODY_MASS,
   MAX_RIGIDBODY_MASS,
@@ -18,7 +16,7 @@ import {
   DEFAULT_RIGIDBODY_RESTITUTION,
   DEFAULT_RIGIDBODY_FRICTION,
 } from '@schema/components'
-import NodePicker from '@/components/common/NodePicker.vue'
+import ColliderTargetSection from './ColliderTargetSection.vue'
 
 const emit = defineEmits<{
   (event: 'open-scene-collider-editor'): void
@@ -28,13 +26,6 @@ const BODY_TYPE_OPTIONS: Array<{ label: string; value: RigidbodyBodyType }> = [
   { label: 'Dynamic', value: 'DYNAMIC' },
   { label: 'Kinematic', value: 'KINEMATIC' },
   { label: 'Static', value: 'STATIC' },
-]
-
-const COLLIDER_TYPE_OPTIONS: Array<{ label: string; value: RigidbodyColliderType }> = [
-  { label: 'Convex (Mesh)', value: 'convex' },
-  { label: 'Box', value: 'box' },
-  { label: 'Sphere', value: 'sphere' },
-  { label: 'Capsule', value: 'capsule' },
 ]
 
 const sceneStore = useSceneStore()
@@ -53,7 +44,6 @@ const normalizedProps = computed(() => {
 
 const localMass = ref(DEFAULT_RIGIDBODY_MASS)
 const localBodyType = ref<RigidbodyBodyType>('DYNAMIC')
-const localColliderType = ref<RigidbodyColliderType>(DEFAULT_RIGIDBODY_COLLIDER_TYPE)
 const localLinearDamping = ref(DEFAULT_LINEAR_DAMPING)
 const localAngularDamping = ref(DEFAULT_ANGULAR_DAMPING)
 const localRestitution = ref(DEFAULT_RIGIDBODY_RESTITUTION)
@@ -62,11 +52,6 @@ const MASS_LOCK_EPSILON = 1e-4
 const LOCKED_BODY_TYPES = new Set<RigidbodyBodyType>(['STATIC', 'KINEMATIC'])
 const LOCKED_BODY_TYPE_MASS = 0
 const isMassLocked = computed(() => LOCKED_BODY_TYPES.has(localBodyType.value))
-
-const colliderTypeLabel = computed(() => {
-  const opt = COLLIDER_TYPE_OPTIONS.find((o) => o.value === localColliderType.value)
-  return opt ? opt.label : String(localColliderType.value ?? '')
-})
 
 const canOpenSceneColliderEditor = computed(() => {
   void sceneStore.sceneGraphStructureVersion
@@ -95,7 +80,6 @@ watch(
     } else {
       localMass.value = props.mass
     }
-    localColliderType.value = props.colliderType
     localLinearDamping.value = props.linearDamping
     localAngularDamping.value = props.angularDamping
     localRestitution.value = props.restitution
@@ -295,17 +279,17 @@ function handleTargetNodeChange(nodeId: string | null) {
     <v-expansion-panel-text>
       <div class="rigidbody-panel__body">
 
-        <div class="rigidbody-panel__picker">
-          <NodePicker
-            :model-value="rigidbodyComponent?.props.targetNodeId ?? null"
-            owner="rigidbody-target"
-            pick-hint="Select a node whose mesh should define this rigidbody"
-            selection-hint="Click any scene node to reuse its geometry when baking the collider."
-            placeholder="Collision Node"
-            :disabled="!rigidbodyComponent?.enabled"
-            @update:model-value="handleTargetNodeChange"
-          />
-        </div>
+        <ColliderTargetSection
+          :component="rigidbodyComponent"
+          :enabled="Boolean(rigidbodyComponent?.enabled)"
+          owner="rigidbody-target"
+          pick-hint="Select a node whose mesh should define this rigidbody"
+          selection-hint="Click any scene node to reuse its geometry when baking the collider."
+          placeholder="Collision Node"
+          :can-open-editor="canOpenSceneColliderEditor"
+          @update-target="handleTargetNodeChange"
+          @open-editor="handleOpenSceneColliderEditor"
+        />
         <v-select
           label="Body Type"
           density="compact"
@@ -317,30 +301,6 @@ function handleTargetNodeChange(nodeId: string | null) {
           :disabled="!rigidbodyComponent?.enabled"
           @update:modelValue="handleBodyTypeChange"
         />
-        <div class="rigidbody-panel__collider-row">
-          <div
-            class="rigidbody-panel__collider-select rigidbody-panel__collider-text"
-            :class="{ disabled: !rigidbodyComponent?.enabled }"
-          >
-            <div class="rigidbody-panel__picker-label">Collider Type</div>
-            <div class="rigidbody-panel__collider-value">{{ colliderTypeLabel }}</div>
-          </div>
-          <v-tooltip text="Edit collider in scene" location="top">
-            <template #activator="{ props }">
-              <v-btn
-                v-bind="props"
-                icon
-                size="small"
-                variant="tonal"
-                class="rigidbody-panel__collider-btn"
-                :disabled="!canOpenSceneColliderEditor"
-                @click="handleOpenSceneColliderEditor"
-              >
-                <v-icon size="18">mdi-cube-scan</v-icon>
-              </v-btn>
-            </template>
-          </v-tooltip>
-        </div>
         <v-text-field
           label="Mass"
           type="number"

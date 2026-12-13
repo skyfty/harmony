@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { SceneNode } from '@schema/core'
-import type { RigidbodyPhysicsShape } from '@schema/components'
+import type { ColliderPhysicsShape } from '@schema/components'
 import { computeOrientedBoxFromObject } from './orientedBox'
 
 export type ColliderScaleFactors = { x: number; y: number; z: number }
@@ -270,7 +270,7 @@ export function fitColliderShapeInFrame(
  */
 export function buildStoredShapeFromFrameFit(
   options: ColliderStoredShapeOptions,
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   const { kind, fit } = options
   const storageScale = normalizeColliderScaleFactors(options.storageScale)
   const offset: [number, number, number] = [
@@ -346,7 +346,7 @@ function buildStoredShapeFromObject(
   kind: ColliderPrimitiveShapeKind,
   object: THREE.Object3D,
   options: ColliderShapeFromObjectOptions = {},
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   const fit = fitColliderShapeInFrame({
     kind,
     object,
@@ -365,27 +365,27 @@ function buildStoredShapeFromObject(
 export function buildBoxShapeFromObject(
   object: THREE.Object3D,
   options: ColliderShapeFromObjectOptions = {},
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   return buildStoredShapeFromObject('box', object, options)
 }
 
 export function buildSphereShapeFromObject(
   object: THREE.Object3D,
   options: ColliderShapeFromObjectOptions = {},
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   return buildStoredShapeFromObject('sphere', object, options)
 }
 
 export function buildCylinderShapeFromObject(
   object: THREE.Object3D,
   options: ColliderShapeFromObjectOptions = {},
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   return buildStoredShapeFromObject('cylinder', object, options)
 }
 
 export function buildCapsuleShapeFromObject(
   object: THREE.Object3D,
   options: ColliderShapeFromObjectOptions = {},
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   return buildStoredShapeFromObject('capsule', object, options)
 }

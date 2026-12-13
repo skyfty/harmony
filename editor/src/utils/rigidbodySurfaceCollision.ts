@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { SceneNode } from '@schema/core'
 import type {
   RigidbodyComponentProps,
-  RigidbodyPhysicsShape,
+  ColliderPhysicsShape,
 } from '@schema/components'
 
 export const FLAT_FLOOR_COLLIDER_THICKNESS_EPSILON = 1e-6
@@ -33,7 +33,7 @@ export function shouldUseExactFlatFloorCollider(
 }
 
 export function isDegenerateConvexRigidbodyShape(
-  shape: RigidbodyPhysicsShape | null | undefined,
+  shape: ColliderPhysicsShape | null | undefined,
 ): boolean {
   if (!shape || (shape.kind !== 'convex' && shape.kind !== 'convex-mesh')) {
     return false
@@ -65,7 +65,7 @@ export function isDegenerateConvexRigidbodyShape(
 export function shouldReuseGeneratedRigidbodyShape(
   node: SceneNode,
   props: Pick<RigidbodyComponentProps, 'bodyType' | 'colliderType'>,
-  shape: RigidbodyPhysicsShape | null | undefined,
+  shape: ColliderPhysicsShape | null | undefined,
 ): boolean {
   if (!shape) {
     return false
@@ -94,7 +94,7 @@ export function shouldReuseGeneratedRigidbodyShape(
 export function buildStaticMeshShapeFromObject(
   samplingObject: THREE.Object3D,
   hostWorldTransform: RigidbodyHostWorldTransform | null,
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   samplingObject.updateWorldMatrix(true, true)
   const hostInverse = hostWorldTransform
     ? new THREE.Matrix4()

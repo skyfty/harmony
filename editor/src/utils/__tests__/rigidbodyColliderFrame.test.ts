@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
-import type { RigidbodyPhysicsShape } from '@schema/components'
+import type { ColliderPhysicsShape } from '@schema/components'
 import {
   buildBoxShapeFromObject,
   composeColliderFrameMatrix,
@@ -121,7 +121,7 @@ type RuntimeCollider = {
  * multiplied by the node world scale, the shape rotation stays relative to the body.
  */
 function resolveRuntimeCollider(
-  shape: RigidbodyPhysicsShape,
+  shape: ColliderPhysicsShape,
   storageScale: ColliderScaleFactors,
 ): RuntimeCollider {
   if (shape.kind !== 'box') {
@@ -191,7 +191,7 @@ function persistPreviewShape(
   kind: 'box' | 'sphere' | 'capsule',
   fit: { dimensions: THREE.Vector3; offset: THREE.Vector3; rotation: THREE.Euler },
   storageScale: ColliderScaleFactors,
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   const colliderGroup = new THREE.Object3D()
   colliderGroup.position.copy(fit.offset)
   colliderGroup.rotation.copy(fit.rotation)

@@ -6,6 +6,7 @@ describe('requiresImmediateRuntimeModel', () => {
     'animationComponent',
     'skinComponent',
     'characterController',
+    'colliderMesh',
     'rigidbody',
     'vehicle',
   ])('keeps a node with an enabled %s on the real-model path', (componentType) => {

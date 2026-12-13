@@ -43,24 +43,26 @@ import {
   buildSceneNodeLookup,
   buildSceneNodeWorldTransformMap,
   findGroundNode,
-  mergeRigidbodyMetadata,
-  resolveRigidbodySamplingNode,
+  mergeColliderMetadata,
+  resolveColliderSamplingNode,
 } from '@/utils/rigidbodyShapeBuild'
 import { isRoadDynamicMesh } from '@schema/roadCollision'
 import {
   RIGIDBODY_COMPONENT_TYPE,
+  COLLIDER_MESH_COMPONENT_TYPE,
+  COLLIDER_METADATA_KEY,
   COUPON_COMPONENT_TYPE,
+  type ColliderComponentProps,
+  type ColliderComponentMetadata,
+  type ColliderConvexSimplifyConfig,
+  type ColliderConvexDecompositionConfig,
+  type ColliderPhysicsShape,
+  type ColliderType,
   type RigidbodyComponentProps,
-  type RigidbodyComponentMetadata,
-  type RigidbodyConvexSimplifyConfig,
-  type RigidbodyConvexDecompositionConfig,
-  type RigidbodyPhysicsShape,
-  type RigidbodyColliderType,
   PRELOADABLE_COMPONENT_TYPE,
   type PreloadableComponentProps,
   clampRigidbodyComponentProps,
   parseCouponComponentSpec,
-  RIGIDBODY_METADATA_KEY,
   VEHICLE_COMPONENT_TYPE,
   resolveModelCollisionComponentPropsFromNode,
 } from '@schema/components'
@@ -427,9 +429,10 @@ type OutlineCandidate = {
   sanitizedNode: SceneNode
 }
 
-type RigidbodyExportCandidate = {
+type ColliderExportCandidate = {
   node: SceneNode
-  component: SceneNodeComponentState<RigidbodyComponentProps>
+  component: SceneNodeComponentState<ColliderComponentProps>
+  componentType: typeof RIGIDBODY_COMPONENT_TYPE | typeof COLLIDER_MESH_COMPONENT_TYPE
 }
 
 async function sanitizeSceneDocumentForJsonExport(
@@ -456,7 +459,7 @@ async function sanitizeSceneDocumentForJsonExport(
   }
   const removedNodeIds = new Set<string>()
   const outlineCandidates: OutlineCandidate[] = []
-  const rigidbodyCandidates: RigidbodyExportCandidate[] = []
+  const colliderCandidates: ColliderExportCandidate[] = []
   const nodeProgress = createNodeExportProgressTracker(document, reportEvent)
   reportNodeExportStart(nodeProgress)
   const sanitizedNodes = sanitizeNodesForJsonExport(
@@ -464,7 +467,7 @@ async function sanitizeSceneDocumentForJsonExport(
     options,
     removedNodeIds,
     outlineCandidates,
-    rigidbodyCandidates,
+    colliderCandidates,
     nodeProgress,
   )
 
@@ -473,7 +476,7 @@ async function sanitizeSceneDocumentForJsonExport(
     outlineMeshMap = await generateOutlineMeshesForCandidates(outlineCandidates, options)
   }
 
-  await applyRigidbodyMetadata(sanitizedNodes, rigidbodyCandidates)
+  await applyColliderMetadata(sanitizedNodes, colliderCandidates)
 
   const sanitizedDocument: SceneJsonExportDocument = {
     ...document,
@@ -504,7 +507,7 @@ function sanitizeNodesForJsonExport(
   options: SceneExportOptions,
   removedNodeIds: Set<string>,
   outlineCandidates: OutlineCandidate[],
-  rigidbodyCandidates: RigidbodyExportCandidate[],
+  colliderCandidates: ColliderExportCandidate[],
   nodeProgress?: NodeExportProgressTracker | null,
 ): SceneNode[] {
   const result: SceneNode[] = []
@@ -520,7 +523,7 @@ function sanitizeNodesForJsonExport(
       options,
       removedNodeIds,
       outlineCandidates,
-      rigidbodyCandidates,
+      colliderCandidates,
       nodeProgress,
     )
     result.push(sanitized)
@@ -551,7 +554,7 @@ function sanitizeNodeForJsonExport(
   options: SceneExportOptions,
   removedNodeIds: Set<string>,
   outlineCandidates: OutlineCandidate[],
-  rigidbodyCandidates: RigidbodyExportCandidate[],
+  colliderCandidates: ColliderExportCandidate[],
   nodeProgress?: NodeExportProgressTracker | null,
 ): SceneNode {
   const sanitized: SceneNode = { ...node }
@@ -566,7 +569,7 @@ function sanitizeNodeForJsonExport(
       options,
       removedNodeIds,
       outlineCandidates,
-      rigidbodyCandidates,
+      colliderCandidates,
       nodeProgress,
     )
     if (children.length) {
@@ -620,7 +623,22 @@ function sanitizeNodeForJsonExport(
         | SceneNodeComponentState<RigidbodyComponentProps>
         | undefined
       if (rigidbodyComponent?.enabled) {
-        rigidbodyCandidates.push({ node, component: rigidbodyComponent })
+        colliderCandidates.push({
+          node,
+          component: rigidbodyComponent,
+          componentType: RIGIDBODY_COMPONENT_TYPE,
+        })
+      } else {
+        const colliderMeshComponent = filteredComponents[COLLIDER_MESH_COMPONENT_TYPE] as
+          | SceneNodeComponentState<ColliderComponentProps>
+          | undefined
+        if (colliderMeshComponent?.enabled) {
+          colliderCandidates.push({
+            node,
+            component: colliderMeshComponent,
+            componentType: COLLIDER_MESH_COMPONENT_TYPE,
+          })
+        }
       }
     } else {
       delete sanitized.components
@@ -719,7 +737,7 @@ async function generateOutlineMeshesForCandidates(
   return outlineMeshMap
 }
 
-async function applyRigidbodyMetadata(nodes: SceneNode[], candidates: RigidbodyExportCandidate[]): Promise<void> {
+async function applyColliderMetadata(nodes: SceneNode[], candidates: ColliderExportCandidate[]): Promise<void> {
   if (!candidates.length) {
     return
   }
@@ -728,7 +746,7 @@ async function applyRigidbodyMetadata(nodes: SceneNode[], candidates: RigidbodyE
   const groundNode = findGroundNode(nodes)
   const assetCacheStore = useAssetCacheStore()
   for (const entry of candidates) {
-    const samplingNode = resolveRigidbodySamplingNode(entry.node, entry.component, nodeLookup)
+    const samplingNode = resolveColliderSamplingNode(entry.node, entry.component, nodeLookup)
     if (!samplingNode || isGroundDynamicMesh(samplingNode.dynamicMesh)) {
       continue
     }
@@ -737,22 +755,22 @@ async function applyRigidbodyMetadata(nodes: SceneNode[], candidates: RigidbodyE
     const hostWorldTransform = worldTransformMap.get(entry.node.id) ?? null
     const sourceWorldTransform = worldTransformMap.get(samplingNode.id) ?? hostWorldTransform
 
-    if (isRoadDynamicMesh(samplingNode.dynamicMesh)) {
-      const rigidbodyMetadata = entry.component.metadata?.[RIGIDBODY_METADATA_KEY] as RigidbodyComponentMetadata | undefined
-      if (rigidbodyMetadata?.shape) {
-        const { shape: _shape, ...rest } = rigidbodyMetadata
+    if (entry.componentType === RIGIDBODY_COMPONENT_TYPE && isRoadDynamicMesh(samplingNode.dynamicMesh)) {
+      const colliderMetadata = entry.component.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined
+      if (colliderMetadata?.shape) {
+        const { shape: _shape, ...rest } = colliderMetadata
         entry.component.metadata = {
           ...(entry.component.metadata ? { ...entry.component.metadata } : {}),
-          [RIGIDBODY_METADATA_KEY]: rest,
+          [COLLIDER_METADATA_KEY]: rest,
         }
       }
       continue
     }
-    const existingRigidbodyMetadata = entry.component.metadata?.[RIGIDBODY_METADATA_KEY] as RigidbodyComponentMetadata | undefined
+    const existingColliderMetadata = entry.component.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined
     if (shouldReuseGeneratedRigidbodyShape(
       entry.node,
       rigidbodyProps,
-      existingRigidbodyMetadata?.shape,
+      existingColliderMetadata?.shape,
     )) {
       continue
     }
@@ -770,11 +788,11 @@ async function applyRigidbodyMetadata(nodes: SceneNode[], candidates: RigidbodyE
     })
     const nodeScale = storageScale
 
-    let shape: RigidbodyPhysicsShape | null = null
+    let shape: ColliderPhysicsShape | null = null
 
-    let generatedConvexSimplify: RigidbodyConvexSimplifyConfig | undefined
-    let generatedConvexDecomposition: RigidbodyConvexDecompositionConfig | undefined
-    const buildConvex = async (): Promise<RigidbodyPhysicsShape | null> => {
+    let generatedConvexSimplify: ColliderConvexSimplifyConfig | undefined
+    let generatedConvexDecomposition: ColliderConvexDecompositionConfig | undefined
+    const buildConvex = async (): Promise<ColliderPhysicsShape | null> => {
       const built = await buildExportConvexShape({
         samplingObject,
         samplingNode,
@@ -796,7 +814,7 @@ async function applyRigidbodyMetadata(nodes: SceneNode[], candidates: RigidbodyE
     const buildSphere = async () => buildSphereShapeFromObject(samplingObject, { frameMatrix, storageScale })
     const buildCylinder = async () => buildCylinderShapeFromObject(samplingObject, { frameMatrix, storageScale })
     const buildCapsule = async () => buildCapsuleShapeFromObject(samplingObject, { frameMatrix, storageScale })
-    const builderPriority: Record<RigidbodyColliderType, Array<() => Promise<RigidbodyPhysicsShape | null>>> = {
+    const builderPriority: Record<ColliderType, Array<() => Promise<ColliderPhysicsShape | null>>> = {
       convex: [buildConvex, buildBox, buildSphere, buildCylinder],
       box: [buildBox, buildConvex, buildSphere, buildCylinder],
       sphere: [buildSphere, buildConvex, buildBox, buildCylinder],
@@ -822,7 +840,7 @@ async function applyRigidbodyMetadata(nodes: SceneNode[], candidates: RigidbodyE
     if (!shape) {
       continue
     }
-    entry.component.metadata = mergeRigidbodyMetadata(
+    entry.component.metadata = mergeColliderMetadata(
       entry.component.metadata,
       shape,
       shape.kind === 'convex' ? generatedConvexSimplify : undefined,

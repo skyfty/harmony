@@ -4,19 +4,21 @@ import { useSceneStore } from '@/stores/sceneStore'
 import { useAssetCacheStore } from '@/stores/assetCacheStore'
 import { findSceneNode } from '@/components/editor/sceneUtils'
 import {
+  COLLIDER_MESH_COMPONENT_TYPE,
+  COLLIDER_METADATA_KEY,
   RIGIDBODY_COMPONENT_TYPE,
-  RIGIDBODY_METADATA_KEY,
-  DEFAULT_RIGIDBODY_CONVEX_DECOMPOSITION_CONFIG,
-  DEFAULT_RIGIDBODY_CONVEX_DECOMPOSITION_LEVEL,
+  DEFAULT_COLLIDER_CONVEX_DECOMPOSITION_CONFIG,
+  DEFAULT_COLLIDER_CONVEX_DECOMPOSITION_LEVEL,
+  clampColliderConvexDecompositionConfig,
   clampRigidbodyComponentProps,
-  clampRigidbodyConvexDecompositionConfig,
-  type RigidbodyComponentMetadata,
+  type ColliderComponentMetadata,
+  type ColliderComponentProps,
+  type ColliderConvexDecompositionConfig,
+  type ColliderConvexDecompositionCustomConfig,
+  type ColliderConvexDecompositionLevel,
+  type ColliderConvexSimplifyConfig,
+  type ColliderPhysicsShape,
   type RigidbodyComponentProps,
-  type RigidbodyConvexDecompositionConfig,
-  type RigidbodyConvexDecompositionCustomConfig,
-  type RigidbodyConvexDecompositionLevel,
-  type RigidbodyConvexSimplifyConfig,
-  type RigidbodyPhysicsShape,
 } from '@schema/components'
 import type { SceneNode, SceneNodeComponentState } from '@schema/core'
 import {
@@ -25,8 +27,8 @@ import {
   buildSceneNodeLookup,
   buildSceneNodeWorldTransformMap,
   findGroundNode,
-  mergeRigidbodyMetadata,
-  resolveRigidbodySamplingNode,
+  mergeColliderMetadata,
+  resolveColliderSamplingNode,
   type SceneNodeWorldTransform,
 } from '@/utils/rigidbodyShapeBuild'
 import {
@@ -54,7 +56,7 @@ import { composeColliderFrameMatrix } from '@/utils/rigidbodyCollider'
 
 export type ColliderTransformMode = 'translate' | 'rotate' | 'scale'
 
-type RigidbodyColliderSceneEditorOptions = {
+type ColliderSceneEditorOptions = {
   getOverlayParent: () => THREE.Object3D | null
   getTargetObject: (nodeId: string) => THREE.Object3D | null
   onActiveChange?: (active: boolean) => void
@@ -62,9 +64,9 @@ type RigidbodyColliderSceneEditorOptions = {
 }
 
 type ConvexShapeState = {
-  shape: RigidbodyPhysicsShape
-  convexSimplify?: RigidbodyConvexSimplifyConfig
-  convexDecomposition?: RigidbodyConvexDecompositionConfig
+  shape: ColliderPhysicsShape
+  convexSimplify?: ColliderConvexSimplifyConfig
+  convexDecomposition?: ColliderConvexDecompositionConfig
 }
 
 const COLLIDER_FRAME_NAME = '__HarmonyRigidbodyColliderFrame'
@@ -75,7 +77,7 @@ function normalizeScaleComponent(value: unknown): number {
   return Math.max(1e-4, numeric || 1)
 }
 
-export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneEditorOptions) {
+export function useColliderSceneEditor(options: ColliderSceneEditorOptions) {
   const sceneStore = useSceneStore()
 
   const active = ref(false)
@@ -83,11 +85,11 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
   const error = ref<string | null>(null)
   const nodeLabel = ref('')
   const colliderKind = ref<ColliderShapeKind>('convex')
-  const convexDetailLevel = ref<RigidbodyConvexDecompositionLevel>(
-    DEFAULT_RIGIDBODY_CONVEX_DECOMPOSITION_LEVEL,
+  const convexDetailLevel = ref<ColliderConvexDecompositionLevel>(
+    DEFAULT_COLLIDER_CONVEX_DECOMPOSITION_LEVEL,
   )
-  const convexDecompositionConfig = ref<RigidbodyConvexDecompositionCustomConfig>(
-    clampRigidbodyConvexDecompositionConfig(DEFAULT_RIGIDBODY_CONVEX_DECOMPOSITION_CONFIG),
+  const convexDecompositionConfig = ref<ColliderConvexDecompositionCustomConfig>(
+    clampColliderConvexDecompositionConfig(DEFAULT_COLLIDER_CONVEX_DECOMPOSITION_CONFIG),
   )
   const transformMode = ref<ColliderTransformMode>('translate')
   const colliderDimensions = reactive({ x: 1, y: 1, z: 1 })
@@ -96,12 +98,26 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
   const canTransform = computed(() => ready.value && colliderKind.value !== 'convex')
 
   const selectedNode = computed(() => sceneStore.selectedNode)
-  const rigidbodyComponent = computed<SceneNodeComponentState<RigidbodyComponentProps> | null>(() => {
-    const component = selectedNode.value?.components?.[RIGIDBODY_COMPONENT_TYPE]
-    return (component as SceneNodeComponentState<RigidbodyComponentProps> | undefined) ?? null
+  const colliderComponent = computed<SceneNodeComponentState<ColliderComponentProps> | null>(() => {
+    const components = selectedNode.value?.components
+    const rigidbody = components?.[RIGIDBODY_COMPONENT_TYPE] as
+      | SceneNodeComponentState<RigidbodyComponentProps>
+      | undefined
+    if (rigidbody) {
+      return rigidbody
+    }
+    const colliderMesh = components?.[COLLIDER_MESH_COMPONENT_TYPE]
+    return (colliderMesh as SceneNodeComponentState<ColliderComponentProps> | undefined) ?? null
   })
+  const colliderComponentType = computed(() => (
+    selectedNode.value?.components?.[RIGIDBODY_COMPONENT_TYPE]
+      ? RIGIDBODY_COMPONENT_TYPE
+      : selectedNode.value?.components?.[COLLIDER_MESH_COMPONENT_TYPE]
+        ? COLLIDER_MESH_COMPONENT_TYPE
+        : null
+  ))
   const targetNodeId = computed(() => {
-    const raw = rigidbodyComponent.value?.props.targetNodeId
+    const raw = colliderComponent.value?.props.targetNodeId
     if (typeof raw === 'string' && raw.trim().length) {
       return raw.trim()
     }
@@ -118,7 +134,7 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
     void sceneStore.sceneGraphStructureVersion
     void sceneStore.sceneNodePropertyVersion
     return Boolean(
-      rigidbodyComponent.value?.enabled
+      colliderComponent.value?.enabled
       && targetNode.value
       && (targetNode.value.nodeType === 'Group' || options.getTargetObject(targetNode.value.id)),
     )
@@ -138,7 +154,8 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
   let activeComponentProps: RigidbodyComponentProps | null = null
   let activeNodeId: string | null = null
   let activeComponentId: string | null = null
-  let activeMetadata: RigidbodyComponentMetadata | undefined
+  let activeComponentType: string | null = null
+  let activeMetadata: ColliderComponentMetadata | undefined
   let buildToken = 0
   let convexConfigRegenerateTimer: number | null = null
   const activeScale = new THREE.Vector3(1, 1, 1)
@@ -190,6 +207,7 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
     activeComponentProps = null
     activeNodeId = null
     activeComponentId = null
+    activeComponentType = null
     activeMetadata = undefined
     activeScale.set(1, 1, 1)
     activeFrameMatrix.identity()
@@ -416,15 +434,15 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
     }
   }
 
-  /** Reads the live component props so level changes (this panel or the Rigidbody panel) are honored. */
+  /** Reads the live component props so level changes in either Collider panel are honored. */
   function readActiveComponentProps(): RigidbodyComponentProps | null {
-    if (activeNodeId) {
+    if (activeNodeId && activeComponentType) {
       const node = sceneStore.getNodeById(activeNodeId)
-      const component = node?.components?.[RIGIDBODY_COMPONENT_TYPE] as
-        | SceneNodeComponentState<RigidbodyComponentProps>
+      const component = node?.components?.[activeComponentType] as
+        | SceneNodeComponentState<ColliderComponentProps>
         | undefined
       if (component?.props) {
-        return component.props
+        return clampRigidbodyComponentProps(component.props)
       }
     }
     return activeComponentProps
@@ -434,7 +452,7 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
     convexShapeState = null
   }
 
-  function handleConvexDetailChange(level: RigidbodyConvexDecompositionLevel | null): void {
+  function handleConvexDetailChange(level: ColliderConvexDecompositionLevel | null): void {
     if (!level || level === convexDetailLevel.value) {
       return
     }
@@ -474,9 +492,9 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
   }
 
   function handleConvexDecompositionConfigChange(
-    config: RigidbodyConvexDecompositionCustomConfig,
+    config: ColliderConvexDecompositionCustomConfig,
   ): void {
-    const next = clampRigidbodyConvexDecompositionConfig(config)
+    const next = clampColliderConvexDecompositionConfig(config)
     convexDecompositionConfig.value = next
     if (activeNodeId && activeComponentId) {
       sceneStore.updateNodeComponentProps(activeNodeId, activeComponentId, {
@@ -492,7 +510,7 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
   }
 
   watch(
-    () => rigidbodyComponent.value?.props?.convexDecompositionLevel,
+    () => colliderComponent.value?.props?.convexDecompositionLevel,
     (level) => {
       if (!level || level === convexDetailLevel.value) {
         return
@@ -506,9 +524,9 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
   )
 
   watch(
-    () => rigidbodyComponent.value?.props?.convexDecompositionConfig,
+    () => colliderComponent.value?.props?.convexDecompositionConfig,
     (config) => {
-      const next = clampRigidbodyConvexDecompositionConfig(config)
+      const next = clampColliderConvexDecompositionConfig(config)
       if (JSON.stringify(next) === JSON.stringify(convexDecompositionConfig.value)) {
         return
       }
@@ -605,9 +623,9 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
     transformMode.value = 'translate'
 
     const node = selectedNode.value
-    const component = rigidbodyComponent.value
-    if (!node || !component || !component.enabled) {
-      error.value = 'Select a node with an enabled Rigidbody component.'
+    const component = colliderComponent.value
+    if (!node || !component || !component.enabled || !colliderComponentType.value) {
+      error.value = 'Select a node with an enabled Collider Mesh or Rigidbody component.'
       return false
     }
     const target = targetNode.value
@@ -623,7 +641,7 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
 
     const nodes = sceneStore.nodes
     const lookup = buildSceneNodeLookup(nodes)
-    const resolvedSamplingNode = resolveRigidbodySamplingNode(node, component, lookup)
+    const resolvedSamplingNode = resolveColliderSamplingNode(node, component, lookup)
     if (!resolvedSamplingNode) {
       error.value = 'The collider sampling model is not available.'
       return false
@@ -670,13 +688,14 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
     samplingNode = resolvedSamplingNode
     sourceWorldTransform = sourceTransform
     hostWorldTransform = hostTransform
-    activeComponentProps = component.props
+    activeComponentProps = clampRigidbodyComponentProps(component.props)
     activeNodeId = node.id
     activeComponentId = component.id
-    activeMetadata = component.metadata?.[RIGIDBODY_METADATA_KEY] as RigidbodyComponentMetadata | undefined
+    activeComponentType = colliderComponentType.value
+    activeMetadata = component.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined
     const clampedProps = clampRigidbodyComponentProps(component.props)
     convexDetailLevel.value = clampedProps.convexDecompositionLevel
-    convexDecompositionConfig.value = clampRigidbodyConvexDecompositionConfig(
+    convexDecompositionConfig.value = clampColliderConvexDecompositionConfig(
       clampedProps.convexDecompositionConfig,
     )
     activeScale.copy(scale)
@@ -695,15 +714,22 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
   function deactivate(optionsArg: { save?: boolean } = {}): boolean {
     const shouldSave = optionsArg.save === true
     let saved = false
-    if (shouldSave && active.value && previewGroup && activeNodeId && activeComponentId) {
+    if (
+      shouldSave
+      && active.value
+      && previewGroup
+      && activeNodeId
+      && activeComponentId
+      && activeComponentType
+    ) {
       const node = sceneStore.getNodeById(activeNodeId)
-      const currentComponent = node?.components?.[RIGIDBODY_COMPONENT_TYPE] as
-        | SceneNodeComponentState<RigidbodyComponentProps>
+      const currentComponent = node?.components?.[activeComponentType] as
+        | SceneNodeComponentState<ColliderComponentProps>
         | undefined
       if (currentComponent) {
-        let shape: RigidbodyPhysicsShape | null = null
-        let convexSimplify: RigidbodyConvexSimplifyConfig | undefined
-        let convexDecomposition: RigidbodyConvexDecompositionConfig | undefined
+        let shape: ColliderPhysicsShape | null = null
+        let convexSimplify: ColliderConvexSimplifyConfig | undefined
+        let convexDecomposition: ColliderConvexDecompositionConfig | undefined
         if (colliderKind.value === 'convex') {
           if (convexShapeState) {
             shape = convexShapeState.shape
@@ -719,17 +745,17 @@ export function useRigidbodyColliderSceneEditor(options: RigidbodyColliderSceneE
           shape = payload?.shape ?? null
         }
         if (shape) {
-          const existingPayload = currentComponent.metadata?.[RIGIDBODY_METADATA_KEY] as
-            | RigidbodyComponentMetadata
+          const existingPayload = currentComponent.metadata?.[COLLIDER_METADATA_KEY] as
+            | ColliderComponentMetadata
             | undefined
-          const merged = mergeRigidbodyMetadata(
+          const merged = mergeColliderMetadata(
             { ...(existingPayload ?? {}) },
             shape,
             convexSimplify,
             convexDecomposition,
           )
           const preservedMetadata = { ...(currentComponent.metadata ?? {}) }
-          preservedMetadata[RIGIDBODY_METADATA_KEY] = merged[RIGIDBODY_METADATA_KEY]
+          preservedMetadata[COLLIDER_METADATA_KEY] = merged[COLLIDER_METADATA_KEY]
           sceneStore.updateNodeComponentMetadata(activeNodeId, activeComponentId, preservedMetadata)
           sceneStore.updateNodeComponentProps(activeNodeId, activeComponentId, {
             colliderType: colliderKind.value,

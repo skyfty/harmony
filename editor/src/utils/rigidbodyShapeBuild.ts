@@ -6,19 +6,19 @@ import {
   type SceneOutlineMesh,
 } from '@schema/core'
 import {
-  RIGIDBODY_METADATA_KEY,
+  COLLIDER_METADATA_KEY,
   WALL_COMPONENT_TYPE,
-  type RigidbodyComponentMetadata,
-  type RigidbodyComponentProps,
-  type RigidbodyConvexDecompositionConfig,
-  type RigidbodyConvexDecompositionCustomConfig,
-  type RigidbodyConvexDecompositionLevel,
-  type RigidbodyConvexMeshPart,
-  type RigidbodyConvexSimplifyConfig,
-  type RigidbodyPhysicsShape,
+  type ColliderComponentMetadata,
+  type ColliderComponentProps,
+  type ColliderConvexDecompositionConfig,
+  type ColliderConvexDecompositionCustomConfig,
+  type ColliderConvexDecompositionLevel,
+  type ColliderConvexMeshPart,
+  type ColliderConvexSimplifyConfig,
+  type ColliderPhysicsShape,
   type WallComponentProps,
   clampWallProps,
-  resolveRigidbodyConvexDecompositionConfig,
+  resolveColliderConvexDecompositionConfig,
 } from '@schema/components'
 import { findObjectByPath } from '@schema/modelAssetLoader'
 import { getCachedModelObject, getOrLoadModelObject } from '@schema/modelObjectCache'
@@ -151,9 +151,9 @@ export function findGroundNode(nodes: SceneNode[]): SceneNode | null {
   return null
 }
 
-export function resolveRigidbodySamplingNode(
+export function resolveColliderSamplingNode(
   node: SceneNode,
-  component: SceneNodeComponentState<RigidbodyComponentProps>,
+  component: SceneNodeComponentState<ColliderComponentProps>,
   lookup: Map<string, SceneNode>,
 ): SceneNode | null {
   const rawTargetId = component.props?.targetNodeId
@@ -187,20 +187,20 @@ export function buildSceneNodeLookup(nodes: SceneNode[]): Map<string, SceneNode>
   return lookup
 }
 
-export function mergeRigidbodyMetadata(
+export function mergeColliderMetadata(
   existing: Record<string, unknown> | undefined,
-  shape: RigidbodyPhysicsShape,
-  convexSimplify?: RigidbodyConvexSimplifyConfig,
-  convexDecomposition?: RigidbodyConvexDecompositionConfig,
+  shape: ColliderPhysicsShape,
+  convexSimplify?: ColliderConvexSimplifyConfig,
+  convexDecomposition?: ColliderConvexDecompositionConfig,
 ): Record<string, unknown> {
   const nextMetadata: Record<string, unknown> = existing ? { ...existing } : {}
-  const payload: RigidbodyComponentMetadata = {
+  const payload: ColliderComponentMetadata = {
     shape,
     generatedAt: new Date().toISOString(),
     convexSimplify,
     convexDecomposition,
   }
-  nextMetadata[RIGIDBODY_METADATA_KEY] = payload
+  nextMetadata[COLLIDER_METADATA_KEY] = payload
   return nextMetadata
 }
 
@@ -486,7 +486,7 @@ export function buildConvexShapeFromOutline(
   scaleFactors: { x: number; y: number; z: number },
   sourceWorldTransform: SceneNodeWorldTransform | null,
   hostWorldTransform: SceneNodeWorldTransform | null,
-): RigidbodyPhysicsShape | null {
+): ColliderPhysicsShape | null {
   const positions = Array.isArray(outline.positions) ? outline.positions : []
   if (positions.length < 12) {
     return null
@@ -582,12 +582,12 @@ export function buildConvexShapeFromOutline(
 
 export function buildLeafConvexMeshShapeFromObject(
   object: THREE.Object3D,
-  config: RigidbodyConvexSimplifyConfig,
+  config: ColliderConvexSimplifyConfig,
   nodeScale: { x: number; y: number; z: number },
   sourceWorldTransform: SceneNodeWorldTransform | null,
   hostWorldTransform: SceneNodeWorldTransform | null,
-): Extract<RigidbodyPhysicsShape, { kind: 'convex-mesh' }> | null {
-  const parts: RigidbodyConvexMeshPart[] = []
+): Extract<ColliderPhysicsShape, { kind: 'convex-mesh' }> | null {
+  const parts: ColliderConvexMeshPart[] = []
   object.traverse((child) => {
     if (parts.length >= 64) {
       return
@@ -637,9 +637,9 @@ export function buildLeafConvexMeshShapeFromObject(
 }
 
 export type ExportConvexShapeBuildResult = {
-  shape: RigidbodyPhysicsShape
-  convexSimplify?: RigidbodyConvexSimplifyConfig
-  convexDecomposition?: RigidbodyConvexDecompositionConfig
+  shape: ColliderPhysicsShape
+  convexSimplify?: ColliderConvexSimplifyConfig
+  convexDecomposition?: ColliderConvexDecompositionConfig
 }
 
 export type BuildExportConvexShapeParams = {
@@ -648,8 +648,8 @@ export type BuildExportConvexShapeParams = {
   nodeScale: { x: number; y: number; z: number }
   sourceWorldTransform: SceneNodeWorldTransform | null
   hostWorldTransform: SceneNodeWorldTransform | null
-  decompositionLevel?: RigidbodyConvexDecompositionLevel | null
-  decompositionCustomConfig?: Partial<RigidbodyConvexDecompositionCustomConfig> | null
+  decompositionLevel?: ColliderConvexDecompositionLevel | null
+  decompositionCustomConfig?: Partial<ColliderConvexDecompositionCustomConfig> | null
 }
 
 /**
@@ -671,12 +671,12 @@ export async function buildExportConvexShape(
     decompositionCustomConfig,
   } = params
 
-  const decompositionConfig = resolveRigidbodyConvexDecompositionConfig(
+  const decompositionConfig = resolveColliderConvexDecompositionConfig(
     decompositionLevel,
     decompositionCustomConfig,
   )
-  const leafConfigBase = DEFAULT_CONVEX_SIMPLIFY_CONFIG as unknown as RigidbodyConvexSimplifyConfig
-  const leafConfig: RigidbodyConvexSimplifyConfig = {
+  const leafConfigBase = DEFAULT_CONVEX_SIMPLIFY_CONFIG as unknown as ColliderConvexSimplifyConfig
+  const leafConfig: ColliderConvexSimplifyConfig = {
     version: 1,
     primary: { ...leafConfigBase.primary },
     fallback: { ...leafConfigBase.fallback },
@@ -688,9 +688,9 @@ export async function buildExportConvexShape(
     samplingNode.nodeType === 'Group',
   )
   if (samplingUnits.length >= 2) {
-    const parts: RigidbodyConvexMeshPart[] = []
+    const parts: ColliderConvexMeshPart[] = []
     for (const unit of samplingUnits) {
-      let unitParts: RigidbodyConvexMeshPart[] | null = null
+      let unitParts: ColliderConvexMeshPart[] | null = null
       const isSimplePrimitive = unit.kind === 'primitive'
         && countSamplingObjectMeshLeaves(unit.object, 2) === 1
       if (isSimplePrimitive) {
@@ -738,7 +738,7 @@ export async function buildExportConvexShape(
   const isPlainPrimitiveTarget = !samplingNode.sourceAssetId
     && samplingNode.nodeType !== 'Group'
     && !samplingNode.dynamicMesh?.type
-  let decomposedConfig: RigidbodyConvexDecompositionConfig | undefined
+  let decomposedConfig: ColliderConvexDecompositionConfig | undefined
   if (isPlainPrimitiveTarget) {
     const quickShape = buildLeafConvexMeshShapeFromObject(
       samplingObject,
@@ -763,8 +763,8 @@ export async function buildExportConvexShape(
     }
   }
 
-  const base = DEFAULT_CONVEX_SIMPLIFY_CONFIG as unknown as RigidbodyConvexSimplifyConfig
-  const config: RigidbodyConvexSimplifyConfig = {
+  const base = DEFAULT_CONVEX_SIMPLIFY_CONFIG as unknown as ColliderConvexSimplifyConfig
+  const config: ColliderConvexSimplifyConfig = {
     version: 1,
     primary: { ...base.primary },
     fallback: { ...base.fallback },

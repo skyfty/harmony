@@ -14,10 +14,12 @@ import {
 } from './components/definitions/characterControllerComponent'
 import {
   createRigidbodyComponentState,
-  RIGIDBODY_COMPONENT_TYPE,
-  RIGIDBODY_METADATA_KEY,
-  type RigidbodyPhysicsShape,
 } from './components/definitions/rigidbodyComponent'
+import {
+  RIGIDBODY_COMPONENT_TYPE,
+  COLLIDER_METADATA_KEY,
+  type ColliderPhysicsShape,
+} from './components/definitions/colliderComponent'
 import {
   createVehicleComponentState,
   VEHICLE_COMPONENT_TYPE,
@@ -256,13 +258,13 @@ function buildDebugCharacterNode(position: Vector3Like, routeNodeId: string | nu
     enabled: true,
   })
   rigidbody.metadata = {
-    [RIGIDBODY_METADATA_KEY]: {
+    [COLLIDER_METADATA_KEY]: {
       shape: {
         kind: 'capsule',
         radius: 0.35,
         height: 1.8,
         applyScale: true,
-      } satisfies RigidbodyPhysicsShape,
+      } satisfies ColliderPhysicsShape,
     },
   }
   node.components![RIGIDBODY_COMPONENT_TYPE] = rigidbody
@@ -362,12 +364,12 @@ function buildDebugVehicleNode(position: Vector3Like, routeNodeId: string | null
     enabled: true,
   })
   rigidbody.metadata = {
-    [RIGIDBODY_METADATA_KEY]: {
+    [COLLIDER_METADATA_KEY]: {
       shape: {
         kind: 'box',
         halfExtents: [1.6, 0.55, 0.8],
         applyScale: true,
-      } satisfies RigidbodyPhysicsShape,
+      } satisfies ColliderPhysicsShape,
     },
   }
   node.components![RIGIDBODY_COMPONENT_TYPE] = rigidbody

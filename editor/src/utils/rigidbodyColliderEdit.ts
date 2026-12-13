@@ -1,11 +1,11 @@
 import * as THREE from 'three'
 import type { SceneNode } from '@schema/core'
 import {
-  DEFAULT_RIGIDBODY_COLLIDER_TYPE,
-  type RigidbodyPhysicsShape,
+  DEFAULT_COLLIDER_TYPE,
+  type ColliderPhysicsShape,
 } from '@schema/components'
 import { getCachedModelObject } from '@schema/modelObjectCache'
-import { buildRigidbodyCollisionGeometry } from '@schema/rigidbodyCollisionMesh'
+import { buildColliderCollisionGeometry } from '@schema/rigidbodyCollisionMesh'
 import {
   buildStoredShapeFromFrameFit,
   fitColliderShapeInFrame,
@@ -40,7 +40,7 @@ export function normalizeColliderKind(type: string | null | undefined): Collider
   if (type === 'box' || type === 'sphere' || type === 'capsule' || type === 'convex') {
     return type
   }
-  return DEFAULT_RIGIDBODY_COLLIDER_TYPE === 'box' ? 'box' : 'convex'
+  return DEFAULT_COLLIDER_TYPE === 'box' ? 'box' : 'convex'
 }
 
 export function normalizeDisplayDegrees(radians: number): number {
@@ -92,10 +92,10 @@ export function cloneRuntimeObjectForCollider(
  * the runtime `applyScale` semantics so the overlay matches physics exactly.
  */
 export function buildConvexShapeOverlay(params: {
-  shape: RigidbodyPhysicsShape
+  shape: ColliderPhysicsShape
   scale: THREE.Vector3
 }): { geometry: THREE.BufferGeometry; offset: THREE.Vector3 } | null {
-  return buildRigidbodyCollisionGeometry({
+  return buildColliderCollisionGeometry({
     shape: params.shape,
     scale: params.scale,
   })
@@ -191,7 +191,7 @@ export function buildDefaultColliderShape(params: {
 }
 
 export function convertColliderMetadataShape(
-  shape: RigidbodyPhysicsShape,
+  shape: ColliderPhysicsShape,
   kind: ColliderShapeKind,
   scale: THREE.Vector3,
 ): ConvertedEditableColliderShape | null {
@@ -269,7 +269,7 @@ export function buildColliderMetadataPayload(params: {
   kind: ColliderShapeKind
   colliderGroup: THREE.Object3D
   scale: THREE.Vector3
-}): { shape: RigidbodyPhysicsShape } | null {
+}): { shape: ColliderPhysicsShape } | null {
   const { kind, colliderGroup, scale } = params
   if (kind === 'convex') {
     return null

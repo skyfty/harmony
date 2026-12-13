@@ -6,7 +6,7 @@ import type {
   PhysicsRuntimeBodyEntry,
   PhysicsShapeDesc,
 } from '@harmony/physics-core'
-import type { RigidbodyPhysicsShape } from './components'
+import type { ColliderPhysicsShape } from './components'
 import type { PhysicsBodyLike } from './physicsBodySync'
 import type { PhysicsWorldLike } from './physicsRuntimeBridge'
 
@@ -43,7 +43,7 @@ export type StaticBoxCompoundCollisionShapeDefinition = {
 }
 
 export type GroundCollisionRuntimeShapeDefinition =
-  | RigidbodyPhysicsShape
+  | ColliderPhysicsShape
   | StaticMeshCollisionShapeDefinition
   | StaticBoxCompoundCollisionShapeDefinition
 
@@ -84,7 +84,7 @@ function createRuntimeBodyVec3(x = 0, y = 0, z = 0) {
   }
 }
 
-function flattenHeightfieldShapeHeights(shape: Extract<RigidbodyPhysicsShape, { kind: 'heightfield' }>): Float32Array {
+function flattenHeightfieldShapeHeights(shape: Extract<ColliderPhysicsShape, { kind: 'heightfield' }>): Float32Array {
   const columnCount = shape.matrix.length
   const rowCount = shape.matrix[0]?.length ?? 0
   const values = new Float32Array(columnCount * rowCount)
@@ -101,7 +101,7 @@ function flattenHeightfieldShapeHeights(shape: Extract<RigidbodyPhysicsShape, { 
 
 /**
  * Accepts either a flat numeric array or a tuple list so both the runtime chunk shape
- * and the serialized `RigidbodyPhysicsShape` variant can feed the same runtime body.
+ * and the serialized `ColliderPhysicsShape` variant can feed the same runtime body.
  */
 function flattenStaticMeshShapeVertices(vertices: unknown): Float32Array | null {
   if (vertices instanceof Float32Array) {

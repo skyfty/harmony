@@ -32,6 +32,7 @@ import BoundaryWallPanel from '@/components/inspector/BoundaryWallPanel.vue'
 import OnlinePanel from '@/components/inspector/OnlinePanel.vue'
 import NetworkSyncPanel from '@/components/inspector/NetworkSyncPanel.vue'
 import RigidbodyPanel from '@/components/inspector/RigidbodyPanel.vue'
+import ColliderMeshPanel from '@/components/inspector/ColliderMeshPanel.vue'
 import VehiclePanel from '@/components/inspector/VehiclePanel.vue'
 import SteerPanel from '@/components/inspector/SteerPanel.vue'
 import LodPanel from '@/components/inspector/LodPanel.vue'
@@ -83,6 +84,7 @@ import {
   ONLINE_COMPONENT_TYPE,
   NETWORK_SYNC_COMPONENT_TYPE,
   PLANNING_IMAGES_COMPONENT_TYPE,
+  COLLIDER_MESH_COMPONENT_TYPE,
   RIGIDBODY_COMPONENT_TYPE,
   VEHICLE_COMPONENT_TYPE,
   STEER_COMPONENT_TYPE,
@@ -91,7 +93,7 @@ import {
   WATER_COMPONENT_TYPE,
   NOMINATE_COMPONENT_TYPE,
   componentManager,
-  type RigidbodyColliderType,
+  type ColliderType,
   type CharacterControllerComponentProps,
   FLOOR_COMPONENT_TYPE,
   LANDFORM_COMPONENT_TYPE,
@@ -697,7 +699,7 @@ function applyCharacterControllerAnimationBindings(componentId: string) {
   })
 }
 
-function resolvePreferredRigidbodyColliderType(nodeType: string | null | undefined): RigidbodyColliderType | null {
+function resolvePreferredRigidbodyColliderType(nodeType: string | null | undefined): ColliderType | null {
   if (!nodeType) {
     return null
   }
@@ -818,6 +820,10 @@ watch(
               <WarpGatePanel v-else-if="component.type === WARP_GATE_COMPONENT_TYPE" />
               <RigidbodyPanel
                 v-else-if="component.type === RIGIDBODY_COMPONENT_TYPE"
+                @open-scene-collider-editor="handleOpenSceneColliderEditor"
+              />
+              <ColliderMeshPanel
+                v-else-if="component.type === COLLIDER_MESH_COMPONENT_TYPE"
                 @open-scene-collider-editor="handleOpenSceneColliderEditor"
               />
               <VehiclePanel

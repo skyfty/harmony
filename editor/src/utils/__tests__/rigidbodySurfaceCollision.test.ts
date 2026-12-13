@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
-import type { RigidbodyPhysicsShape } from '@schema/components'
+import type { ColliderPhysicsShape } from '@schema/components'
 import {
   buildStaticMeshShapeFromObject,
   isDegenerateConvexRigidbodyShape,
@@ -79,7 +79,7 @@ describe('flat floor static collision', () => {
   })
 
   it('detects stale coplanar convex metadata', () => {
-    const staleShape: RigidbodyPhysicsShape = {
+    const staleShape: ColliderPhysicsShape = {
       kind: 'convex',
       vertices: [[-1, 0, -1], [1, 0, -1], [1, 0.001, 1], [-1, 0.001, 1]],
       faces: [[0, 1, 2, 3]],
