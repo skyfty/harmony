@@ -83,7 +83,7 @@ const AGENT_TOOL_BY_DOMAIN: Record<HarmonyAgentDomain, string> = {
 }
 
 const AGENT_ACTIONS_BY_DOMAIN: Record<HarmonyAgentDomain, string[]> = {
-  actor: ['add_character', 'add_vehicle', 'patch', 'patch_component'],
+  actor: ['add_character', 'add_vehicle', 'patch', 'patch_component', 'fit_region_collider'],
   behavior: ['replace', 'patch_component'],
   builder: [
     'create',

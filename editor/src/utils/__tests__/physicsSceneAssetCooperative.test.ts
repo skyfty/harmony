@@ -5,7 +5,10 @@ import {
   buildPhysicsSceneAsset,
 } from '@schema/physicsSceneAsset'
 import { ComponentManager } from '@schema/components/componentManager'
-import { COLLIDER_MESH_COMPONENT_TYPE } from '@schema/components'
+import {
+  COLLIDER_MESH_COMPONENT_TYPE,
+  RIGIDBODY_COMPONENT_TYPE,
+} from '@schema/components'
 
 function createNode(index: number) {
   return {
@@ -65,6 +68,37 @@ describe('buildPhysicsSceneAsset cooperative scheduling', () => {
 
     const asset = await buildPhysicsSceneAsset(document)
     expect(asset.bodies).toHaveLength(0)
+  })
+
+  it('builds Region geometry into a Rigidbody physics body', async () => {
+    const document = createDocument(1)
+    Object.assign(document.nodes[0], {
+      nodeType: 'Mesh',
+      dynamicMesh: {
+        type: 'Region',
+        vertices: [[-4, -3], [4, -3], [4, 3], [-4, 3]],
+      },
+      components: {
+        [RIGIDBODY_COMPONENT_TYPE]: {
+          id: 'region-rigidbody',
+          type: RIGIDBODY_COMPONENT_TYPE,
+          enabled: true,
+          props: {
+            bodyType: 'STATIC',
+            mass: 0,
+            colliderType: 'convex',
+            friction: 0.75,
+            restitution: 0.1,
+            targetNodeId: 'node-0',
+          },
+        },
+      },
+    })
+
+    const asset = await buildPhysicsSceneAsset(document)
+    expect(asset.bodies).toHaveLength(1)
+    expect(asset.shapes.length).toBeGreaterThan(0)
+    expect(asset.bodies[0]?.shapeId).toBeDefined()
   })
 
   it('aborts cooperative asset construction after a scene switch', async () => {

@@ -11,6 +11,7 @@ import {
   type ColliderVector3Tuple,
   type RigidbodyComponentProps,
 } from './components'
+import { buildRegionColliderShape } from './regionColliderShape'
 
 export type ColliderCollisionGeometryBuildResult = {
   geometry: THREE.BufferGeometry
@@ -364,14 +365,31 @@ export function createColliderCollisionMeshProxyForNode(params: {
   const metadata = component.metadata?.[COLLIDER_METADATA_KEY] as
     | ColliderComponentMetadata
     | undefined
-  const shape = metadata?.shape ?? null
+  let shape = metadata?.shape ?? null
+  let built = shape
+    ? buildColliderCollisionGeometry({
+        shape,
+        scale: new THREE.Vector3(1, 1, 1),
+      })
+    : null
+
+  // Region nodes are visual outlines by default. Once a Collider Mesh or
+  // Rigidbody is attached, derive the same thin polygon-prism shape used by
+  // the physics exporter instead of requiring a persisted manual auto-fit.
+  if (!built && node.dynamicMesh?.type === 'Region') {
+    const generatedShape = buildRegionColliderShape(node)
+    if (generatedShape) {
+      shape = generatedShape
+      built = buildColliderCollisionGeometry({
+        shape,
+        scale: new THREE.Vector3(1, 1, 1),
+      })
+    }
+  }
+
   if (!shape) {
     return { status: 'missing-shape', shapeKind: null }
   }
-  const built = buildColliderCollisionGeometry({
-    shape,
-    scale: new THREE.Vector3(1, 1, 1),
-  })
   if (!built) {
     return {
       status: isColliderCollisionShapeSupported(shape) ? 'invalid-shape' : 'unsupported-shape',

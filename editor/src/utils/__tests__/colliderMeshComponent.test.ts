@@ -96,6 +96,19 @@ describe('Collider Mesh component', () => {
     }))).toBe(false)
   })
 
+  it('allows Collider Mesh and Rigidbody on Region nodes', () => {
+    const region = {
+      ...createNode(),
+      dynamicMesh: {
+        type: 'Region' as const,
+        vertices: [[-1, -1], [1, -1], [1, 1], [-1, 1]] as Array<[number, number]>,
+      },
+    }
+
+    expect(colliderMeshComponentDefinition.canAttach(region)).toBe(true)
+    expect(rigidbodyComponentDefinition.canAttach(region)).toBe(true)
+  })
+
   it('uses the shared collider metadata key and shape payload', () => {
     expect(COLLIDER_METADATA_KEY).toBe('__harmonyCollider')
     expect(COLLIDER_METADATA_KEY).not.toBe('__harmonyRigidbody')

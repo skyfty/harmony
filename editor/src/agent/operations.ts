@@ -19,7 +19,10 @@ import {
 } from '@schema/core'
 import {
   ANIMATION_COMPONENT_TYPE,
+  COLLIDER_MESH_COMPONENT_TYPE,
+  RIGIDBODY_COMPONENT_TYPE,
   clampAnimationComponentProps,
+  clampRigidbodyComponentProps,
   PARTICLE_SYSTEM_COMPONENT_TYPE,
   PARTICLE_SYSTEM_RUNTIME_REGISTRY_KEY,
   VIEW_POINT_COMPONENT_TYPE,
@@ -84,6 +87,8 @@ import {
 } from '@schema/proceduralLandscape/terrainFlattening'
 import { fitTerrainFlatteningTransition } from '@schema/proceduralLandscape/terrainTransitionFit'
 import { extractSurfaceImageMetadataFromUserData } from '@/utils/surfaceImageDecal'
+import { mergeColliderMetadata } from '@/utils/rigidbodyShapeBuild'
+import { buildRegionColliderShape } from '@schema/regionColliderShape'
 
 type SceneStore = ReturnType<typeof useSceneStore>
 
@@ -2502,6 +2507,69 @@ async function executeDomainOperation(
           throw new AgentBridgeError('VALIDATION_FAILED', 'patch must be an object')
         }
         return store.updateNodeComponentProps(nodeId, component.id, args.patch)
+      }
+      if (operation.action === 'fit_region_collider') {
+        const componentType = typeof args.componentType === 'string'
+          ? args.componentType
+          : RIGIDBODY_COMPONENT_TYPE
+        if (
+          componentType !== RIGIDBODY_COMPONENT_TYPE
+          && componentType !== COLLIDER_MESH_COMPONENT_TYPE
+        ) {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            'componentType must be rigidbody or colliderMesh',
+          )
+        }
+        const component = resolveComponent(node, undefined, componentType)
+        if (component.enabled === false) {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            `${componentType} is disabled on ${node.id}`,
+          )
+        }
+        if (componentType === RIGIDBODY_COMPONENT_TYPE) {
+          const props = clampRigidbodyComponentProps(component.props)
+          if (props.bodyType !== 'STATIC') {
+            throw new AgentBridgeError(
+              'VALIDATION_FAILED',
+              'Region collision fitting requires a STATIC Rigidbody',
+            )
+          }
+        }
+        const rawTargetNodeId = component.props?.targetNodeId
+        const targetNodeId = typeof rawTargetNodeId === 'string'
+          ? rawTargetNodeId.trim()
+          : ''
+        const targetNode = targetNodeId
+          ? findNodeOrThrow(store, targetNodeId)
+          : node
+        const shape = buildRegionColliderShape(targetNode)
+        if (!shape) {
+          throw new AgentBridgeError(
+            'VALIDATION_FAILED',
+            targetNode.dynamicMesh?.type === 'Region'
+              ? `Region ${targetNode.id} does not contain a usable collision outline`
+              : `Node ${targetNode.id} is not a Region`,
+          )
+        }
+        store.updateNodeComponentMetadata(
+          node.id,
+          component.id,
+          mergeColliderMetadata(component.metadata, shape),
+        )
+        store.updateNodeComponentProps(node.id, component.id, {
+          colliderType: 'convex',
+        })
+        return {
+          nodeId: node.id,
+          componentId: component.id,
+          targetNodeId: targetNode.id,
+          colliderType: 'convex',
+          shapeKind: shape.kind,
+          segmentCount: shape.kind === 'convex-mesh' ? shape.parts.length : 1,
+          changed: true,
+        }
       }
       break
     }

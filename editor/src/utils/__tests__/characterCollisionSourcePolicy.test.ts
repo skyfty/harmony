@@ -11,7 +11,7 @@ import {
 
 function createNode(options: {
   id?: string
-  dynamicType?: 'Wall' | 'Floor' | 'Road' | 'ModelCollision'
+  dynamicType?: 'Wall' | 'Floor' | 'Road' | 'Region' | 'ModelCollision'
   components?: SceneNode['components']
   children?: SceneNode[]
 } = {}): SceneNode {
@@ -89,6 +89,36 @@ describe('character collision source policy', () => {
         components: { groundCollisionSource: component('groundCollisionSource') },
       }),
     ])).toEqual([])
+  })
+
+  it('keeps a built-in floor mesh collidable when it also owns a ground collision source', () => {
+    const floor = createNode({
+      id: 'upper-floor',
+      dynamicType: 'Floor',
+      components: {
+        floor: component('floor'),
+        groundCollisionSource: component('groundCollisionSource'),
+      },
+    })
+
+    expect(resolveCharacterCollisionSource(floor)).toBe('builtInShape')
+    expect(collectCharacterCollisionSourceNodeIds([floor])).toEqual(['upper-floor'])
+  })
+
+  it('only makes Region collidable when an explicit collider component is enabled', () => {
+    expect(resolveCharacterCollisionSource(createNode({ dynamicType: 'Region' }))).toBe('none')
+    expect(resolveCharacterCollisionSource(createNode({
+      dynamicType: 'Region',
+      components: {
+        [COLLIDER_MESH_COMPONENT_TYPE]: component(COLLIDER_MESH_COMPONENT_TYPE),
+      },
+    }))).toBe('colliderMesh')
+    expect(resolveCharacterCollisionSource(createNode({
+      dynamicType: 'Region',
+      components: {
+        [RIGIDBODY_COMPONENT_TYPE]: component(RIGIDBODY_COMPONENT_TYPE, { bodyType: 'STATIC' }),
+      },
+    }))).toBe('staticRigidbody')
   })
 
   it('excludes dynamic and kinematic rigidbodies from non-physics collision', () => {

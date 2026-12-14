@@ -127,6 +127,58 @@ function createColliderMeshNode(
   } as SceneNode
 }
 
+function createRegionColliderNode(
+  componentType: typeof COLLIDER_MESH_COMPONENT_TYPE | typeof RIGIDBODY_COMPONENT_TYPE,
+  options: {
+    enabled?: boolean
+    shape?: ColliderPhysicsShape | null
+    vertices?: Array<[number, number]>
+  } = {},
+): SceneNode {
+  const componentProps = componentType === RIGIDBODY_COMPONENT_TYPE
+    ? {
+        bodyType: 'STATIC',
+        mass: 0,
+        colliderType: 'convex',
+        friction: 0.75,
+        restitution: 0.1,
+        targetNodeId: 'region-node',
+      }
+    : {
+        colliderType: 'convex',
+        targetNodeId: 'region-node',
+        convexDecompositionLevel: 'default',
+      }
+  return {
+    id: 'region-node',
+    name: 'Region Collider Node',
+    nodeType: 'Mesh',
+    position: { x: 0, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0 },
+    scale: { x: 1, y: 1, z: 1 },
+    children: [],
+    dynamicMesh: {
+      type: 'Region',
+      vertices: options.vertices ?? [[-4, -3], [4, -3], [4, 3], [-4, 3]],
+    },
+    components: {
+      [componentType]: {
+        id: `${componentType}-component`,
+        type: componentType,
+        enabled: options.enabled ?? true,
+        props: componentProps,
+        metadata: options.shape
+          ? {
+              [COLLIDER_METADATA_KEY]: {
+                shape: options.shape,
+              },
+            }
+          : undefined,
+      },
+    },
+  } as SceneNode
+}
+
 describe('Rigidbody collision mesh fallback', () => {
   it('builds a multi-part convex mesh with scale, offset, and part transforms', () => {
     const shape: ColliderPhysicsShape = {
@@ -406,6 +458,74 @@ describe('Rigidbody collision mesh fallback', () => {
     expect(unsupported.status).toBe('created')
   })
 
+  it('derives Region collision geometry for Collider Mesh and static Rigidbody components', () => {
+    for (const componentType of [COLLIDER_MESH_COMPONENT_TYPE, RIGIDBODY_COMPONENT_TYPE] as const) {
+      const result = createColliderCollisionMeshProxyForNode({
+        node: createRegionColliderNode(componentType),
+        runtimeObject: new THREE.Object3D(),
+      })
+      expect(result.status).toBe('created')
+      if (result.status === 'created') {
+        expect(result.proxy.shapeKind).toBe('convex-mesh')
+        expect(result.proxy.componentType).toBe(componentType)
+        expect(result.proxy.geometry.getAttribute('position').count).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('preserves a valid custom Region collider shape before generating from the outline', () => {
+    const result = createColliderCollisionMeshProxyForNode({
+      node: createRegionColliderNode(COLLIDER_MESH_COMPONENT_TYPE, {
+        shape: {
+          kind: 'box',
+          halfExtents: [1, 0.5, 1],
+          applyScale: true,
+        },
+      }),
+      runtimeObject: new THREE.Object3D(),
+    })
+    expect(result.status).toBe('created')
+    if (result.status === 'created') {
+      expect(result.proxy.shapeKind).toBe('box')
+    }
+  })
+
+  it('does not derive Region geometry when the collider component is disabled', () => {
+    const result = createColliderCollisionMeshProxyForNode({
+      node: createRegionColliderNode(COLLIDER_MESH_COMPONENT_TYPE, { enabled: false }),
+      runtimeObject: new THREE.Object3D(),
+    })
+    expect(result.status).toBe('not-collider')
+  })
+
+  it('follows the latest Region outline when no custom collider shape is stored', () => {
+    const runtimeObject = new THREE.Object3D()
+    const small = createColliderCollisionMeshProxyForNode({
+      node: createRegionColliderNode(COLLIDER_MESH_COMPONENT_TYPE, {
+        vertices: [[-1, -1], [1, -1], [1, 1], [-1, 1]],
+      }),
+      runtimeObject,
+    })
+    const large = createColliderCollisionMeshProxyForNode({
+      node: createRegionColliderNode(COLLIDER_MESH_COMPONENT_TYPE, {
+        vertices: [[-5, -4], [5, -4], [5, 4], [-5, 4]],
+      }),
+      runtimeObject,
+    })
+    expect(small.status).toBe('created')
+    expect(large.status).toBe('created')
+    if (small.status === 'created' && large.status === 'created') {
+      small.proxy.geometry.computeBoundingBox()
+      large.proxy.geometry.computeBoundingBox()
+      expect(large.proxy.geometry.boundingBox!.max.x).toBeGreaterThan(
+        small.proxy.geometry.boundingBox!.max.x,
+      )
+      expect(large.proxy.geometry.boundingBox!.max.z).toBeGreaterThan(
+        small.proxy.geometry.boundingBox!.max.z,
+      )
+    }
+  })
+
   it('keeps a character grounded on a static box collision proxy', () => {
     const shape: ColliderPhysicsShape = {
       kind: 'box',
@@ -466,6 +586,62 @@ describe('Rigidbody collision mesh fallback', () => {
     expect(state.object.position.y).toBeCloseTo(1.35, 2)
     expect(state.lastGroundProbePointY).toBeCloseTo(0.5, 5)
     expect(state.lastGroundProbeNodeId).toBe('stair-node')
+  })
+
+  it('keeps a character grounded on an implicit Region Collider Mesh', () => {
+    const proxyResult = createColliderCollisionMeshProxyForNode({
+      node: createRegionColliderNode(COLLIDER_MESH_COMPONENT_TYPE),
+      runtimeObject: new THREE.Object3D(),
+    })
+    expect(proxyResult.status).toBe('created')
+    if (proxyResult.status !== 'created') {
+      throw new Error('Expected a Region collision proxy')
+    }
+
+    const collisionWorld = createCapsuleCollisionWorld()
+    collisionWorld.addMesh(proxyResult.proxy.mesh)
+    const object = new THREE.Object3D()
+    object.position.set(0, 1.85, 0)
+    object.updateMatrixWorld(true)
+    const state = createNonPhysicsCharacterState({
+      nodeId: 'character',
+      object,
+      props: clampCharacterControllerComponentProps({
+        forwardAxis: '+z',
+        walkSpeed: 3,
+        runSpeed: 6,
+        colliderRadius: 0.35,
+        colliderHeight: 1.7,
+        stepHeight: 0.3,
+      }),
+    })
+    const camera = new THREE.PerspectiveCamera()
+    camera.position.set(0, 5, -6)
+    camera.lookAt(0, 1, 0)
+    camera.updateMatrixWorld(true)
+
+    for (let frame = 0; frame < 60; frame += 1) {
+      updateNonPhysicsCharacter(
+        state,
+        {
+          moveX: 0,
+          moveZ: 0,
+          turn: 0,
+          jump: false,
+          gait: 'analog',
+          crouch: false,
+          interact: false,
+          speedScale: 1,
+          camera,
+        },
+        collisionWorld,
+        1 / 60,
+      )
+    }
+
+    expect(state.grounded).toBe(true)
+    expect(state.object.position.y).toBeCloseTo(0.851, 2)
+    expect(state.lastGroundProbeNodeId).toBe('region-node')
   })
 
   it('keeps a character on the rotated car1 box at its authored photo point', () => {

@@ -63,11 +63,15 @@ export function resolveCharacterCollisionSource(node: SceneNode): CharacterColli
     return 'boundaryWall'
   }
 
+  if (isBuiltInCollisionShapeSource(node)) {
+    return 'builtInShape'
+  }
+
   if (isEnabledComponent(node, GROUND_COLLISION_SOURCE_COMPONENT_TYPE)) {
     return 'groundSampler'
   }
 
-  return isBuiltInCollisionShapeSource(node) ? 'builtInShape' : 'none'
+  return 'none'
 }
 
 export function isCharacterCollisionMeshSource(
