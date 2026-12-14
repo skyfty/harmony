@@ -87,3 +87,32 @@ test('healthy movement and reset restore or retain full quality appropriately', 
   controller.reset()
   assert.equal(controller.mode, 'full')
 })
+
+test('treats the configured target frame rate as healthy rather than a low-FPS failure', () => {
+  const controller = createViewerAdaptivePerformanceController({ targetFps: 30 })
+  const changes = observeSequence(controller, {
+    startMs: 0,
+    endMs: 16_000,
+    frameMs: 1000 / 30,
+    moving: true,
+    visible: true,
+  })
+
+  assert.deepEqual(changes, [])
+  assert.equal(controller.mode, 'full')
+})
+
+test('still downgrades a capped viewer when sustained performance falls materially below target', () => {
+  const controller = createViewerAdaptivePerformanceController({ targetFps: 30 })
+  const changes = observeSequence(controller, {
+    startMs: 0,
+    endMs: 16_000,
+    frameMs: 50,
+    moving: true,
+    visible: true,
+  })
+
+  assert.deepEqual(changes.map((change) => change?.to), [
+    'reduced-shadows',
+  ])
+})

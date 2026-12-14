@@ -5,6 +5,7 @@ export type ViewerAdaptivePerformanceMode =
 export interface ViewerAdaptivePerformanceOptions {
   warmupMs?: number
   windowMs?: number
+  targetFps?: number
   lowFpsThreshold?: number
   highFrameP95Ms?: number
   consecutiveLowWindows?: number
@@ -53,8 +54,17 @@ export function createViewerAdaptivePerformanceController(
 ): ViewerAdaptivePerformanceController {
   const warmupMs = Math.max(0, options.warmupMs ?? 3000)
   const windowMs = Math.max(100, options.windowMs ?? 1000)
-  const lowFpsThreshold = Math.max(1, options.lowFpsThreshold ?? 50)
-  const highFrameP95Ms = Math.max(1, options.highFrameP95Ms ?? 25)
+  const targetFps = Number.isFinite(options.targetFps) && (options.targetFps ?? 0) > 0
+    ? options.targetFps as number
+    : null
+  const lowFpsThreshold = Math.max(
+    1,
+    options.lowFpsThreshold ?? (targetFps === null ? 50 : targetFps * 0.8),
+  )
+  const highFrameP95Ms = Math.max(
+    1,
+    options.highFrameP95Ms ?? (targetFps === null ? 25 : (1000 / targetFps) * 1.2),
+  )
   const consecutiveLowWindows = Math.max(1, options.consecutiveLowWindows ?? 2)
 
   let mode: ViewerAdaptivePerformanceMode = 'full'

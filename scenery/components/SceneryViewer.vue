@@ -678,6 +678,10 @@
 import { effectScope, watchEffect, ref, computed, onMounted, onUnmounted, watch, reactive, nextTick, getCurrentInstance, withDefaults, type EffectScope, type ComponentPublicInstance } from 'vue';
 import { useRuntimeMemoryGuard } from '../composables/useRuntimeMemoryGuard';
 import { resolveViewerRenderBudget } from '../common/viewerRenderBudget';
+import {
+  createViewerFrameRateLimiter,
+  resolveViewerMaxFps,
+} from '../common/viewerFrameRateLimit';
 import { resolveOrbitPolarAngle } from '../common/cameraOrbitPitch';
 import {
   prioritizeEntryLargeAssetIds,
@@ -1663,6 +1667,8 @@ type SceneryProps = {
   serverAssetBaseUrl?: string;
   initialPunchedNodeIds?: string[];
   runtimePrefabSpawns?: RuntimePrefabSpawnRequest[];
+  /** Maximum rendered FPS. WeChat defaults to 30; zero disables the limit. */
+  maxFps?: number;
 };
 
 type WatchSnapshotSavedPayload = {
@@ -1677,6 +1683,7 @@ const props = withDefaults(defineProps<SceneryProps>(), {
   // The object must stay inline so Vue emits `default: true` in the compiled
   // Boolean prop. Viewer callers do not provide this Tour-only gate.
   skinsReady: true,
+  maxFps: undefined,
 });
 const emit = defineEmits<{
   loaded: [];
@@ -1732,8 +1739,6 @@ const scenePerformanceProbe = createScenePerformanceProbe({
   stallThresholdMs: 250,
   stallLogIntervalMs: 2000,
 });
-const viewerAdaptivePerformance = createViewerAdaptivePerformanceController();
-let viewerAdaptivePerformanceMode: ViewerAdaptivePerformanceMode = viewerAdaptivePerformance.mode;
 
 function emitScenePerformanceEvent(
   _event: string,
@@ -2134,6 +2139,14 @@ function resolveWeChatMiniProgramRuntime(): boolean {
 }
 
 const isWeChatMiniProgram = resolveWeChatMiniProgramRuntime();
+const effectiveViewerMaxFps = resolveViewerMaxFps(
+  props.maxFps,
+  isWeChatMiniProgram ? 30 : 0,
+);
+const viewerAdaptivePerformance = createViewerAdaptivePerformanceController({
+  targetFps: effectiveViewerMaxFps,
+});
+let viewerAdaptivePerformanceMode: ViewerAdaptivePerformanceMode = viewerAdaptivePerformance.mode;
 configureModelParseConcurrency(isWeChatMiniProgram ? 1 : 2);
 const wechatWaypointThumbnailRuntime = isWeChatMiniProgram
   ? resolveWechatWaypointThumbnailRuntime()
@@ -29744,15 +29757,22 @@ function startRenderLoop(
     renderScope = effectScope();
   }
 
-  let accumulatedDelta = 0;
+  const frameRateLimiter = createViewerFrameRateLimiter(effectiveViewerMaxFps);
   let previousPerformanceMoving: boolean | null = null;
 
   renderScope.run(() => {
     watchEffect((onCleanup) => {
       const { cancel } = result.useFrame((delta: number) => {
-        const performanceFrameStartedAt = scenePerformanceProbe.enabled
-          ? scenePerformanceProbe.now()
-          : 0;
+        const frameNowMs = resolveMonotonicNowMs();
+        const frameRateResult = frameRateLimiter.beginFrame({
+          nowMs: frameNowMs,
+          deltaSeconds: normalizeFrameDelta(delta),
+        });
+        if (!frameRateResult.shouldRender) {
+          return;
+        }
+
+        const performanceFrameStartedAt = frameNowMs;
         let performanceStageStartedAt = performanceFrameStartedAt;
         const markPerformanceStage = (stage: string): void => {
           if (!scenePerformanceProbe.enabled) {
@@ -29764,11 +29784,7 @@ function startRenderLoop(
         };
 
         syncGameplayInputBlockState();
-        const deltaSecondsRaw = normalizeFrameDelta(delta);
-        accumulatedDelta += deltaSecondsRaw;
-        // 只在渲染帧时传递累计deltaSeconds，避免FPS统计超过30
-        const deltaSeconds = accumulatedDelta;
-        accumulatedDelta = 0;
+        const deltaSeconds = frameRateResult.accumulatedDeltaSeconds;
 
         if (debugEnabled.value) {
           updateDebugFps(deltaSeconds);
@@ -30168,7 +30184,7 @@ function startRenderLoop(
               textures: renderInfo.memory.textures,
               programs: renderInfo.programs?.length ?? 0,
             },
-          }, deltaSecondsRaw * 1000);
+          }, deltaSeconds * 1000);
         }
       });
       onCleanup(() => {
