@@ -4096,7 +4096,7 @@ const punchSummaryTopOffset = computed(() => {
     initialSystemInfo?.safeAreaInsets?.top ?? 0,
     initialSystemInfo?.statusBarHeight ?? 0,
   );
-  let topOffset = safeAreaTop + 42;
+  let topOffset = safeAreaTop + 118;
 
   if (isWeChatMiniProgram) {
     try {
@@ -4112,8 +4112,8 @@ const punchSummaryTopOffset = computed(() => {
   return topOffset;
 });
 
-const PUNCH_HEART_SIZE_RPX = 64;
-const PUNCH_HEART_GAP_RPX = 4;
+const PUNCH_HEART_SIZE_RPX = 96;
+const PUNCH_HEART_GAP_RPX = 6;
 const PUNCH_SUMMARY_VERTICAL_PADDING_RPX = 0;
 const punchSummaryRpxScale = computed(() => (lanternViewportSize.width || 375) / 750);
 const punchSummaryHeightPx = computed(() => {
@@ -31678,13 +31678,13 @@ onUnmounted(() => {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 4rpx;
+  gap: 6rpx;
 }
 
 .viewer-punch-summary__heart {
   position: relative;
-  width: 64rpx;
-  height: 64rpx;
+  width: 96rpx;
+  height: 96rpx;
 }
 
 .viewer-punch-summary__heart-image {
