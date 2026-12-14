@@ -118,6 +118,8 @@ defineProps<{
   transform: rotate(var(--vehicle-heading, 0deg));
   transform-origin: center center;
   z-index: 2;
+  transition: transform 80ms linear;
+  will-change: transform;
 }
 
 .viewer-drive-compass__pointer::before {

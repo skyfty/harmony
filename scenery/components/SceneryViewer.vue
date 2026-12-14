@@ -1010,6 +1010,7 @@ import {
 import {
   createScenePerformanceProbe,
 } from '../common/utils/scenePerformanceProbe';
+import { resolveVehicleHeadingUpdate } from '../common/utils/vehicleHeadingDisplay';
 import {
   applyImportedMeshRenderPolicy,
 } from '@harmony/schema/importedMeshRenderPolicy';
@@ -4441,6 +4442,10 @@ let autoTourTelemetryHasWorldPositionSample = false;
 let autoTourTelemetryLastSampleAtMs = 0;
 let autoTourTelemetryLastNodeId: string | null = null;
 const VEHICLE_HEADING_UPDATE_EPSILON_DEGREES = 0.25;
+// The compass is a tiny DOM overlay but its heading value changes on almost
+// every steering frame. A 20 Hz update keeps the pointer responsive while
+// avoiding a reactive component/DOM write on every render frame.
+const VEHICLE_HEADING_UPDATE_INTERVAL_MS = 50;
 const CHARACTER_ACTION_AUTOMATED_SLOTS = new Set<CharacterAnimationSlot>(['idle', 'walk', 'run']);
 const CHARACTER_ACTION_HOLD_SLOTS = new Set<CharacterAnimationSlot>(['crouch', 'interact']);
 const CHARACTER_ACTION_BUTTON_SLOTS = CHARACTER_ANIMATION_EDITOR_SLOTS
@@ -4807,27 +4812,26 @@ function commitVehicleSpeedDisplay(speedMps: number, nowMs: number): void {
 }
 
 const vehicleHeadingDegrees = ref(0);
-
-function normalizeHeadingDegrees(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  return ((value % 360) + 360) % 360;
-}
-
-function isHeadingCloseDegrees(current: number, next: number, epsilon = VEHICLE_HEADING_UPDATE_EPSILON_DEGREES): boolean {
-  const normalizedCurrent = normalizeHeadingDegrees(current);
-  const normalizedNext = normalizeHeadingDegrees(next);
-  const delta = Math.abs(normalizedCurrent - normalizedNext);
-  return Math.min(delta, 360 - delta) <= epsilon;
-}
+let vehicleHeadingLastCommitAtMs = 0;
 
 function commitVehicleHeadingDegrees(nextHeading: number): void {
-  const normalizedHeading = normalizeHeadingDegrees(nextHeading);
-  if (isHeadingCloseDegrees(vehicleHeadingDegrees.value, normalizedHeading)) {
+  const nowMs = getVehicleSpeedDisplayNowMs();
+  const decision = resolveVehicleHeadingUpdate({
+    currentHeading: vehicleHeadingDegrees.value,
+    nextHeading,
+    lastCommitAtMs: vehicleHeadingLastCommitAtMs,
+    nowMs,
+    epsilonDegrees: VEHICLE_HEADING_UPDATE_EPSILON_DEGREES,
+    intervalMs: VEHICLE_HEADING_UPDATE_INTERVAL_MS,
+  });
+  if (decision.reason === 'unchanged') {
     return;
   }
-  vehicleHeadingDegrees.value = normalizedHeading;
+  if (decision.reason === 'throttled') {
+    return;
+  }
+  vehicleHeadingDegrees.value = decision.normalizedHeading;
+  vehicleHeadingLastCommitAtMs = nowMs;
 }
 const vehicleCompassStyle = computed(() => ({
   '--vehicle-heading': `${vehicleHeadingDegrees.value}deg`,
