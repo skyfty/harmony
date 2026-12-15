@@ -2,6 +2,8 @@ import * as THREE from 'three'
 import type { CharacterControllerComponentProps } from './components/definitions/characterControllerComponent'
 import { writeCharacterLocalForward } from './components/definitions/characterControllerComponent'
 import {
+  CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY,
+  CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY,
   describeCollisionMesh,
   type CapsuleCollisionWorld,
   type CapsuleInfo,
@@ -360,7 +362,6 @@ export function updateNonPhysicsCharacter(
       }
     }
   }
-
   const minGroundNormalY = Math.cos(THREE.MathUtils.degToRad(props.slopeLimitDegrees))
   const groundProbe = collisionWorld.probeGround(
     state.object.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
@@ -457,10 +458,73 @@ export function updateNonPhysicsCharacter(
     setObjectWorldPosition(state.object, TEMP_STEP_WORLD_POSITION)
     state.object.updateMatrixWorld(true)
     let blockedByDeepContact = false
-    for (let collisionPass = 0; collisionPass < 2; collisionPass += 1) {
-      const hits = collisionWorld.resolveCapsule(state.object, state.capsule)
+    let pinchingPlanes: THREE.Vector3[] = []
+    const encounteredContacts: Array<{ mesh: THREE.Mesh; normal: THREE.Vector3 }> = []
+    // One frame can correct several overlapping contact surfaces. Eight
+    // deterministic passes cover those corrections; a wedged passage exits
+    // above as soon as its opposing contacts are identified. Keeping a large
+    // convergence bound here makes arithmetic-only residual contacts repeat
+    // expensive BVH and ground probes for the rest of the frame.
+    const maximumCollisionPasses = 8
+    const collisionPassLimit = maximumCollisionPasses
+    for (let collisionPass = 0; collisionPass < maximumCollisionPasses; collisionPass += 1) {
+      let hits = collisionWorld.resolveCapsule(state.object, state.capsule)
       collisionCount += hits.length
-      for (const hit of hits) {
+      if (!hits.length) break
+      // A capsule resting against a wall can be reported as intersecting by a
+      // few floating-point ulps on every query. Those contacts still constrain
+      // velocity, but moving the position by that amount cannot improve the
+      // result and asking again would repeat until the pass limit.
+      const meaningfulHits = hits.filter((hit) => hit.depth > 1e-4)
+      if (!meaningfulHits.length) {
+        hits.forEach((hit) => {
+          if (state.velocity.dot(hit.normal) < 0) {
+            state.velocity.addScaledVector(hit.normal, -state.velocity.dot(hit.normal))
+          }
+        })
+        break
+      }
+      hits = meaningfulHits
+      const hasBoundaryContact = hits.some(
+        (hit) => hit.mesh.userData?.boundaryWallCollisionProxy === true,
+      )
+      if (!pinchingPlanes.length) {
+        for (const hit of hits) {
+          if (
+            Math.abs(hit.normal.y) >= 0.5
+            || !(
+              hit.mesh.userData?.[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY]
+              || hit.mesh.userData?.[CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY]
+            )
+          ) {
+            continue
+          }
+          const normal = hit.normal.clone().normalize()
+          const opposing = encounteredContacts.find((contact) => (
+            contact.mesh !== hit.mesh && contact.normal.dot(normal) < -0.5
+          ))
+          if (opposing) {
+            pinchingPlanes = [opposing.normal, normal]
+            break
+          }
+          encounteredContacts.push({ mesh: hit.mesh, normal })
+        }
+      }
+      if (pinchingPlanes.length) {
+        // The frame will be restored to its last feasible start below. No
+        // later correction pass can make this passage traversable, so doing
+        // more BVH queries here only burns the entire frame budget.
+        break
+      }
+      // Mesh/insertion order is not a physical priority. Resolve ordinary
+      // obstacles first and keep Boundary Walls last as the authored final
+      // limit; within each group, mesh ids make the iteration deterministic.
+      const orderedHits = [...hits].sort((left, right) => {
+        const leftBoundary = left.mesh.userData?.boundaryWallCollisionProxy === true ? 1 : 0
+        const rightBoundary = right.mesh.userData?.boundaryWallCollisionProxy === true ? 1 : 0
+        return leftBoundary - rightBoundary || left.mesh.id - right.mesh.id
+      })
+      for (const hit of orderedHits) {
         if (collisionHits.length >= 16) break
         collisionHits.push({
           nodeId: resolveCollisionOwnerNodeId(hit.mesh),
@@ -469,8 +533,7 @@ export function updateNonPhysicsCharacter(
           depth: hit.depth,
         })
       }
-      let adoptedLookAheadSupport = false
-      for (const hit of hits) {
+      for (const hit of orderedHits) {
         const isSelectedSupportContact = Boolean(
           supportGround
           && hit.mesh === supportGround.object,
@@ -515,6 +578,10 @@ export function updateNonPhysicsCharacter(
           && canFollowStepSupport
           && hit.normal.y < minGroundNormalY
           && state.moveDirection.lengthSq() > 1e-8
+          // Boundary Walls are authored obstacles, never stair risers. Their
+          // contacts must not use the step look-ahead teleport.
+          && hit.mesh.userData?.boundaryWallCollisionProxy !== true
+          && !hasBoundaryContact
         ) {
           const currentWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
           const minimumLookAheadDistance = state.capsule.radius + 0.05
@@ -560,7 +627,6 @@ export function updateNonPhysicsCharacter(
             currentWorldPosition.y = selectedLookAheadSupport.point.y + halfColliderHeight
             setObjectWorldPosition(state.object, currentWorldPosition)
             state.object.updateMatrixWorld(true)
-            adoptedLookAheadSupport = true
             break
           }
         }
@@ -574,11 +640,33 @@ export function updateNonPhysicsCharacter(
           state.velocity.addScaledVector(hit.normal, -state.velocity.dot(hit.normal))
         }
       }
-      if (blockedByDeepContact || !adoptedLookAheadSupport) {
+      if (blockedByDeepContact) {
         break
       }
+      if (collisionPass + 1 >= collisionPassLimit) {
+        break
+      }
+      // Re-query after every correction, including ordinary colliders. Two
+      // overlapping obstacles can push the capsule into a third one; stopping
+      // after the look-ahead case would leave those residual contacts to be
+      // cancelled on the next frame and turn them into visible jitter.
+      continue
     }
-
+    if (pinchingPlanes.length === 2 && !blockedByDeepContact && !supportUsesLookAhead) {
+      // A curved convex corner can change its normal substantially over the
+      // tiny distance between two successive correction passes. Projecting
+      // onto the two tangent planes then moves the capsule across the mouth of
+      // the gap, where the next frame finds the opposite tangent and sends it
+      // back. If the remaining passage cannot contain the capsule, keep the
+      // last feasible frame start instead of repeatedly crossing that mouth.
+      const currentWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
+      currentWorldPosition.x = startWorldPosition.x
+      currentWorldPosition.z = startWorldPosition.z
+      setObjectWorldPosition(state.object, currentWorldPosition)
+      state.object.updateMatrixWorld(true)
+      state.velocity.x = 0
+      state.velocity.z = 0
+    }
     if (supportGround && !supportUsesLookAhead) {
       const correctedWorldPosition = state.object.getWorldPosition(TEMP_STEP_WORLD_POSITION)
       supportGround = resolveStepSupport(

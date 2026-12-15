@@ -8,6 +8,7 @@ import {
   resolveCharacterCameraRelativeInput,
 } from '@schema/characterControlRuntime'
 import {
+  CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY,
   createCapsuleCollisionWorld,
   type CapsuleCollisionWorld,
   type GroundProbe,
@@ -1390,5 +1391,248 @@ describe('non-physics player controller', () => {
     } else {
       expect(signedDistance).toBeGreaterThan(0)
     }
+  })
+
+  it('slides to a stop against adjacent convex obstacles without gaining velocity', () => {
+    const fixture = createCharacterFixture()
+    const world = createCapsuleCollisionWorld()
+    const groundY = 12.954307710564024
+    const addClosedMesh = (
+      geometry: THREE.BufferGeometry,
+      position: THREE.Vector3,
+      rotationY = 0,
+    ) => {
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial())
+      mesh.userData[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] = true
+      mesh.position.copy(position)
+      mesh.rotation.y = rotationY
+      mesh.updateMatrixWorld(true)
+      world.addMesh(mesh)
+      return mesh
+    }
+
+    const heart = addClosedMesh(
+      new THREE.BoxGeometry(1.6338194932, 3.3663135001, 6.0368941344),
+      new THREE.Vector3(430.7249593417, 14.6698553501 - groundY, -23.7413964198),
+    )
+    heart.userData['convexCapsuleCollisionProxy'] = {
+      halfExtents: [0.8169097466, 1.6831567500, 3.0184470672],
+    }
+    const wallNormal = new THREE.Vector3(-0.3568030080, 0, -0.9341796473)
+    const contactCenter = new THREE.Vector3(429.9688289882, 0.85, -20.3090825752)
+    const wallSurface = contactCenter.clone().addScaledVector(wallNormal, -0.35)
+    const wall = addClosedMesh(
+      new THREE.BoxGeometry(12, 3, 0.1),
+      wallSurface.clone().addScaledVector(wallNormal, 0.05),
+      Math.atan2(wallNormal.x, wallNormal.z),
+    )
+    wall.userData.boundaryWallCollisionProxy = true
+    wall.userData['convexCapsuleCollisionProxy'] = {
+      halfExtents: [6, 1.5, 0.05],
+    }
+    const ground = new THREE.Mesh(
+      new THREE.BoxGeometry(30, 0.1, 30),
+      new THREE.MeshBasicMaterial(),
+    )
+    ground.position.set(430, -0.05, -23)
+    ground.updateMatrixWorld(true)
+    world.addMesh(ground)
+    fixture.collisionWorld = world
+
+    const start = new THREE.Vector3(429.4109227748, 0.85, -22.4960815915)
+    const direction = new THREE.Vector3(0.9800127011, 0, 0.1989349284).normalize()
+    fixture.object.position.copy(start)
+    fixture.object.updateMatrixWorld(true)
+    fixture.camera.position.copy(start)
+      .addScaledVector(direction, -6)
+      .add(new THREE.Vector3(0, 4, 0))
+    fixture.camera.lookAt(
+      start.x + direction.x * 6,
+      start.y,
+      start.z + direction.z * 6,
+    )
+    fixture.camera.updateMatrixWorld(true)
+
+    let maximumHorizontalSpeed = 0
+    const finalPositions: THREE.Vector3[] = []
+    for (let frame = 0; frame < 720; frame += 1) {
+      updateNonPhysicsCharacter(
+        fixture.state,
+        {
+          moveX: 0,
+          moveZ: 1,
+          turn: 0,
+          jump: false,
+          gait: 'walk',
+          crouch: false,
+          interact: false,
+          camera: fixture.camera,
+        },
+        world,
+        1 / 60,
+      )
+      maximumHorizontalSpeed = Math.max(
+        maximumHorizontalSpeed,
+        Math.hypot(fixture.state.velocity.x, fixture.state.velocity.z),
+      )
+      if (frame >= 690) finalPositions.push(fixture.object.position.clone())
+    }
+
+    expect(maximumHorizontalSpeed).toBeLessThanOrEqual(createProps().walkSpeed + 0.05)
+    expect(fixture.state.lastCollisionHits.length).toBeGreaterThan(0)
+    for (let index = 1; index < finalPositions.length; index += 1) {
+      const delta = finalPositions[index]!.clone().sub(finalPositions[index - 1]!)
+      expect(delta.length()).toBeLessThan(0.003)
+    }
+  })
+
+  it('holds the mouth of a gap when a curved convex contact opposes a wall', () => {
+    const fixture = createCharacterFixture()
+    const convexMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    convexMesh.userData[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] = true
+    const wallMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    wallMesh.userData['convexCapsuleCollisionProxy'] = {
+      halfExtents: [1, 1, 0.1],
+    }
+    const originalResolve = fixture.collisionWorld.resolveCapsule.bind(fixture.collisionWorld)
+    let contactPass = 0
+    fixture.collisionWorld.resolveCapsule = (object, capsule) => {
+      if (object.position.x <= 0.05) return originalResolve(object, capsule)
+      contactPass += 1
+      // The two obstacles do not have to be reported by the same BVH query.
+      // Alternate them as successive correction passes would in the scene.
+      if (contactPass % 2 === 1) {
+        return [{
+          normal: new THREE.Vector3(0.8, 0, 0.6),
+          depth: 0.02,
+          mesh: convexMesh,
+        }]
+      }
+      return [{
+        normal: new THREE.Vector3(-0.357, 0, -0.934).normalize(),
+        depth: 0.01,
+        mesh: wallMesh,
+      }]
+    }
+    fixture.object.position.set(0, 0.85, 0)
+    fixture.object.updateMatrixWorld(true)
+    fixture.camera.position.set(-5, 0.85, 0)
+    fixture.camera.lookAt(5, 0.85, 0)
+    fixture.camera.updateMatrixWorld(true)
+
+    const settledPositions: THREE.Vector3[] = []
+    for (let frame = 0; frame < 20; frame += 1) {
+      const passesBeforeUpdate = contactPass
+      updateNonPhysicsCharacter(
+        fixture.state,
+        {
+          moveX: 0,
+          moveZ: 1,
+          turn: 0,
+          jump: false,
+          gait: 'walk',
+          crouch: false,
+          interact: false,
+          camera: fixture.camera,
+        },
+        fixture.collisionWorld,
+        1 / 60,
+      )
+      if (contactPass > passesBeforeUpdate) {
+        expect(contactPass - passesBeforeUpdate).toBeLessThanOrEqual(2)
+      }
+      if (frame >= 4) settledPositions.push(fixture.object.position.clone())
+    }
+
+    expect(fixture.object.position.x).toBeLessThan(0.08)
+    for (const position of settledPositions) {
+      expect(position.distanceTo(settledPositions[0]!)).toBeLessThan(1e-6)
+    }
+    expect(Math.hypot(fixture.state.velocity.x, fixture.state.velocity.z)).toBeLessThan(1e-6)
+  })
+
+  it('caps collision queries when a single wall keeps reporting residual contact', () => {
+    const fixture = createCharacterFixture()
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    wall.userData[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] = true
+    let collisionQueries = 0
+    fixture.collisionWorld.resolveCapsule = () => {
+      collisionQueries += 1
+      return [{
+        normal: new THREE.Vector3(-1, 0, 0),
+        depth: 0.001,
+        mesh: wall,
+      }]
+    }
+    fixture.camera.position.set(-5, 0.85, 0)
+    fixture.camera.lookAt(5, 0.85, 0)
+    fixture.camera.updateMatrixWorld(true)
+
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 1,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+
+    expect(collisionQueries).toBe(8)
+  })
+
+  it('does not re-query after a numerically zero wall penetration', () => {
+    const fixture = createCharacterFixture()
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    wall.userData[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] = true
+    let collisionQueries = 0
+    fixture.collisionWorld.resolveCapsule = () => {
+      collisionQueries += 1
+      return [{
+        normal: new THREE.Vector3(-1, 0, 0),
+        depth: 1e-8,
+        mesh: wall,
+      }]
+    }
+    fixture.camera.position.set(-5, 0.85, 0)
+    fixture.camera.lookAt(5, 0.85, 0)
+    fixture.camera.updateMatrixWorld(true)
+
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 1,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+
+    expect(collisionQueries).toBe(1)
+    expect(Math.abs(fixture.state.velocity.x)).toBeLessThan(1e-8)
   })
 })

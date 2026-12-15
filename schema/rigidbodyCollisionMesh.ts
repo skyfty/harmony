@@ -12,6 +12,11 @@ import {
   type RigidbodyComponentProps,
 } from './components'
 import { buildRegionColliderShape } from './regionColliderShape'
+import {
+  CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY,
+  CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY,
+  type ConvexCapsuleCollisionBox,
+} from './capsuleCollision'
 
 export type ColliderCollisionGeometryBuildResult = {
   geometry: THREE.BufferGeometry
@@ -45,6 +50,30 @@ const COLLISION_PROXY_MATERIAL = new THREE.MeshBasicMaterial({
   color: 0x00ffff,
   side: THREE.DoubleSide,
 })
+
+function createCapsuleCollisionMetadata(shape: ColliderPhysicsShape): {
+  closedConvex: boolean
+  box?: ConvexCapsuleCollisionBox
+} {
+  if (shape.kind === 'box') {
+    const rotation = finiteVectorTuple(shape.rotation)
+    const orientation = new THREE.Quaternion()
+      .setFromEuler(new THREE.Euler(rotation[0], rotation[1], rotation[2], 'XYZ'))
+      .normalize()
+      .toArray() as [number, number, number, number]
+    return {
+      closedConvex: true,
+      box: {
+        halfExtents: finiteVectorTuple(shape.halfExtents),
+        center: [0, 0, 0],
+        orientation,
+      },
+    }
+  }
+  return {
+    closedConvex: shape.kind !== 'static-mesh' && shape.kind !== 'heightfield',
+  }
+}
 
 export function isColliderCollisionShapeSupported(
   shape: ColliderPhysicsShape | null | undefined,
@@ -416,6 +445,13 @@ export function createColliderCollisionMeshProxyForNode(params: {
   mesh.name = 'ColliderCollisionMesh'
   mesh.frustumCulled = false
   mesh.userData.colliderCollisionProxy = true
+  const capsuleMetadata = createCapsuleCollisionMetadata(shape)
+  if (capsuleMetadata.closedConvex) {
+    mesh.userData[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] = true
+  }
+  if (capsuleMetadata.box) {
+    mesh.userData[CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] = capsuleMetadata.box
+  }
   root.add(mesh)
   root.updateMatrixWorld(true)
 

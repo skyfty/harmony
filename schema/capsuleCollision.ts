@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { MeshBVH } from 'three-mesh-bvh'
+import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh'
 
 export type CapsuleInfo = {
   segment: THREE.Line3
@@ -54,6 +54,17 @@ export type CapsuleCollisionWorld = {
     maxDistance: number,
     options?: GroundProbeOptions,
   ): GroundProbe | null
+}
+
+export const CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY = 'convexCapsuleCollisionProxy'
+export const CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY = 'closedConvexCapsuleCollisionProxy'
+
+export type ConvexCapsuleCollisionBox = {
+  halfExtents: [number, number, number]
+  /** Center in the collision mesh's local coordinate system. */
+  center?: [number, number, number]
+  /** Box orientation in the collision mesh's local coordinate system. */
+  orientation?: [number, number, number, number]
 }
 
 type SpatialMeshEntry = {
@@ -241,6 +252,246 @@ function resolveCapsuleAgainstMesh(
     depth: maxDepth,
     mesh,
   }
+}
+
+function isConvexCapsuleCollisionBox(value: unknown): value is ConvexCapsuleCollisionBox {
+  if (!value || typeof value !== 'object') return false
+  const box = value as ConvexCapsuleCollisionBox
+  const halfExtents = box.halfExtents
+  const center = box.center ?? [0, 0, 0]
+  const orientation = box.orientation ?? [0, 0, 0, 1]
+  return Array.isArray(halfExtents)
+    && halfExtents.length === 3
+    && halfExtents.every((entry) => Number.isFinite(entry) && entry > 0)
+    && Array.isArray(center)
+    && center.length === 3
+    && center.every((entry) => Number.isFinite(entry))
+    && Array.isArray(orientation)
+    && orientation.length === 4
+    && orientation.every((entry) => Number.isFinite(entry))
+    && orientation.some((entry) => Math.abs(entry) > 1e-8)
+}
+
+function resolveCapsuleAgainstConvexBox(
+  object: THREE.Object3D,
+  capsule: CapsuleInfo,
+  mesh: THREE.Mesh,
+  box: ConvexCapsuleCollisionBox,
+): CapsuleCollisionHit | null | undefined {
+  mesh.updateWorldMatrix(true, false)
+  object.updateWorldMatrix(true, false)
+  const worldScale = mesh.getWorldScale(new THREE.Vector3())
+  worldScale.set(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z))
+  const minimumScale = Math.min(worldScale.x, worldScale.y, worldScale.z)
+  const maximumScale = Math.max(worldScale.x, worldScale.y, worldScale.z)
+  if (!(minimumScale > 1e-8) || maximumScale - minimumScale > maximumScale * 1e-6) {
+    return undefined
+  }
+
+  const inverseWorld = mesh.matrixWorld.clone().invert()
+  const boxQuaternion = new THREE.Quaternion()
+    .fromArray(box.orientation ?? [0, 0, 0, 1])
+    .normalize()
+  const boxCenter = new THREE.Vector3().fromArray(box.center ?? [0, 0, 0])
+  const start = capsule.segment.start.clone()
+    .applyMatrix4(object.matrixWorld)
+    .applyMatrix4(inverseWorld)
+    .sub(boxCenter)
+    .applyQuaternion(boxQuaternion.clone().invert())
+  const end = capsule.segment.end.clone()
+    .applyMatrix4(object.matrixWorld)
+    .applyMatrix4(inverseWorld)
+    .sub(boxCenter)
+    .applyQuaternion(boxQuaternion.clone().invert())
+  const localRadius = capsule.radius / minimumScale
+  const [halfWidth, halfHeight, halfDepth] = box.halfExtents
+  const minimum = new THREE.Vector3(-halfWidth, -halfHeight, -halfDepth)
+  const maximum = new THREE.Vector3(halfWidth, halfHeight, halfDepth)
+  const direction = end.clone().sub(start)
+  const point = new THREE.Vector3()
+  const closest = new THREE.Vector3()
+  const distanceSquaredAt = (time: number): number => {
+    point.copy(start).addScaledVector(direction, time)
+    closest.set(
+      THREE.MathUtils.clamp(point.x, minimum.x, maximum.x),
+      THREE.MathUtils.clamp(point.y, minimum.y, maximum.y),
+      THREE.MathUtils.clamp(point.z, minimum.z, maximum.z),
+    )
+    return point.distanceToSquared(closest)
+  }
+
+  // Distance from a line segment to a convex box is convex along the line.
+  // Minimize it without changing the capsule segment, so the result does not
+  // depend on the order in which the box's triangles happen to be visited.
+  let low = 0
+  let high = 1
+  for (let iteration = 0; iteration < 32; iteration += 1) {
+    const first = (low * 2 + high) / 3
+    const second = (low + high * 2) / 3
+    if (distanceSquaredAt(first) <= distanceSquaredAt(second)) {
+      high = second
+    } else {
+      low = first
+    }
+  }
+  const time = (low + high) * 0.5
+  point.copy(start).addScaledVector(direction, time)
+  closest.set(
+    THREE.MathUtils.clamp(point.x, minimum.x, maximum.x),
+    THREE.MathUtils.clamp(point.y, minimum.y, maximum.y),
+    THREE.MathUtils.clamp(point.z, minimum.z, maximum.z),
+  )
+  const separation = point.clone().sub(closest)
+  const distance = separation.length()
+  if (distance >= localRadius) {
+    return null
+  }
+
+  let localNormal: THREE.Vector3
+  let localDepth: number
+  if (distance > 1e-9) {
+    localNormal = separation.multiplyScalar(1 / distance)
+    localDepth = localRadius - distance
+  } else {
+    const faceDistances = [
+      { distance: maximum.x - point.x, normal: [1, 0, 0] },
+      { distance: point.x - minimum.x, normal: [-1, 0, 0] },
+      { distance: maximum.y - point.y, normal: [0, 1, 0] },
+      { distance: point.y - minimum.y, normal: [0, -1, 0] },
+      { distance: maximum.z - point.z, normal: [0, 0, 1] },
+      { distance: point.z - minimum.z, normal: [0, 0, -1] },
+    ].sort((left, right) => left.distance - right.distance)
+    const nearestFace = faceDistances[0]!
+    localNormal = new THREE.Vector3().fromArray(nearestFace.normal)
+    localDepth = nearestFace.distance + localRadius
+  }
+
+  return {
+    normal: localNormal
+      .applyQuaternion(boxQuaternion)
+      .transformDirection(mesh.matrixWorld)
+      .normalize(),
+    depth: localDepth * minimumScale,
+    mesh,
+  }
+}
+
+/**
+ * Resolves a capsule against a closed, convex collision mesh generated from a
+ * collider shape. Unlike the general render-mesh path, every triangle is
+ * tested against the same untouched capsule segment. That makes the result
+ * independent of BVH traversal order and of how a flat face was triangulated.
+ */
+function resolveCapsuleAgainstClosedConvexMesh(
+  object: THREE.Object3D,
+  capsule: CapsuleInfo,
+  mesh: THREE.Mesh,
+): CapsuleCollisionHit | null {
+  const geometry = mesh.geometry
+  if (!geometry?.attributes.position) return null
+
+  geometry.computeBoundingBox()
+  const localBounds = geometry.boundingBox
+  if (!localBounds) return null
+
+  object.updateWorldMatrix(true, false)
+  mesh.updateWorldMatrix(true, false)
+  const inverseWorld = mesh.matrixWorld.clone().invert()
+  const worldSegment = new THREE.Line3(
+    capsule.segment.start.clone().applyMatrix4(object.matrixWorld),
+    capsule.segment.end.clone().applyMatrix4(object.matrixWorld),
+  )
+  const localSegment = new THREE.Line3(
+    worldSegment.start.clone().applyMatrix4(inverseWorld),
+    worldSegment.end.clone().applyMatrix4(inverseWorld),
+  )
+  const localBoundsWithRadius = localBounds.clone()
+  localBoundsWithRadius.expandByPoint(localSegment.start)
+  localBoundsWithRadius.expandByPoint(localSegment.end)
+  const worldScale = mesh.getWorldScale(new THREE.Vector3())
+  worldScale.set(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z))
+  const minimumScale = Math.max(1e-8, Math.min(worldScale.x, worldScale.y, worldScale.z))
+  localBoundsWithRadius.expandByScalar(capsule.radius / minimumScale)
+
+  const triangle = new ExtendedTriangle()
+  const first = new THREE.Vector3()
+  const second = new THREE.Vector3()
+  const third = new THREE.Vector3()
+  const closestOnSegment = new THREE.Vector3()
+  const closestOnTriangle = new THREE.Vector3()
+  const separation = new THREE.Vector3()
+  const faceNormal = new THREE.Vector3()
+  const edge = new THREE.Vector3()
+  const bestOutside = { depth: 0, normal: new THREE.Vector3() }
+  let bestInsideDepth = Number.POSITIVE_INFINITY
+  const bestInsideNormal = new THREE.Vector3()
+
+  getGeometryBVH(geometry).shapecast({
+    intersectsBounds: (box: THREE.Box3) => box.intersectsBox(localBoundsWithRadius),
+    intersectsTriangle: (sourceTriangle: any) => {
+      first.copy(sourceTriangle.a).applyMatrix4(mesh.matrixWorld)
+      second.copy(sourceTriangle.b).applyMatrix4(mesh.matrixWorld)
+      third.copy(sourceTriangle.c).applyMatrix4(mesh.matrixWorld)
+      triangle.a.copy(first)
+      triangle.b.copy(second)
+      triangle.c.copy(third)
+      triangle.needsUpdate = true
+      const distance = triangle.closestPointToSegment(
+        worldSegment,
+        closestOnTriangle,
+        closestOnSegment,
+      ) as number
+      if (!(distance < capsule.radius)) return
+
+      faceNormal
+        .copy(second)
+        .sub(first)
+        .cross(edge.copy(third).sub(first))
+      if (faceNormal.lengthSq() < 1e-16) return
+      faceNormal.normalize()
+      separation.copy(closestOnSegment).sub(closestOnTriangle)
+      const signedDistance = separation.dot(faceNormal)
+      if (signedDistance >= -1e-7) {
+        const depth = capsule.radius - distance
+        if (depth <= 0 || depth <= bestOutside.depth) return
+        if (separation.lengthSq() > 1e-16) {
+          bestOutside.normal.copy(separation).normalize()
+        } else {
+          bestOutside.normal.copy(faceNormal)
+        }
+        bestOutside.depth = depth
+        return
+      }
+
+      // The closest line point is behind the face, inside the convex solid.
+      // Exiting through the nearby surface requires clearing both its distance
+      // and the capsule radius. Keep the shallowest exit among nearby faces.
+      const depth = capsule.radius + distance
+      if (depth >= bestInsideDepth) return
+      if (separation.lengthSq() > 1e-16) {
+        bestInsideNormal.copy(separation).negate().normalize()
+      } else {
+        bestInsideNormal.copy(faceNormal)
+      }
+      bestInsideDepth = depth
+    },
+  })
+
+  if (bestOutside.depth > 0) {
+    return {
+      normal: bestOutside.normal,
+      depth: bestOutside.depth,
+      mesh,
+    }
+  }
+  if (Number.isFinite(bestInsideDepth)) {
+    return {
+      normal: bestInsideNormal,
+      depth: bestInsideDepth,
+      mesh,
+    }
+  }
+  return null
 }
 
 export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
@@ -474,6 +725,10 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
       const candidates = collectCandidates(capsuleBounds)
       for (const mesh of candidates) {
         const entry = meshEntries.get(mesh)
+        const convexBox = mesh.userData?.[CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY]
+        const isConvexProxy = isConvexCapsuleCollisionBox(convexBox)
+        const isClosedConvexProxy =
+          mesh.userData?.[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] === true
         if (
           !entry
           || isCollisionExcluded(mesh)
@@ -482,8 +737,23 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
         ) {
           continue
         }
-        ensureEntryBvh(mesh)
-        const hit = resolveCapsuleAgainstMesh(object, capsule, mesh, temps)
+        let hit: CapsuleCollisionHit | null
+        if (isConvexProxy) {
+          const convexHit = resolveCapsuleAgainstConvexBox(object, capsule, mesh, convexBox)
+          if (convexHit === undefined) {
+            ensureEntryBvh(mesh)
+            hit = resolveCapsuleAgainstMesh(object, capsule, mesh, temps)
+          } else if (isClosedConvexProxy) {
+            hit = resolveCapsuleAgainstClosedConvexMesh(object, capsule, mesh)
+          } else {
+            hit = convexHit
+          }
+        } else if (isClosedConvexProxy) {
+          hit = resolveCapsuleAgainstClosedConvexMesh(object, capsule, mesh)
+        } else {
+          ensureEntryBvh(mesh)
+          hit = resolveCapsuleAgainstMesh(object, capsule, mesh, temps)
+        }
         if (hit) hits.push(hit)
       }
       lastResolveMs = nowMs() - startedAtMs

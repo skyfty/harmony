@@ -455,6 +455,10 @@ import {
 	type ColliderCollisionMeshProxy,
 } from '@schema/rigidbodyCollisionMesh'
 import {
+	createBoundaryWallCollisionMeshProxyForNode,
+	type BoundaryWallCollisionMeshProxy,
+} from '@schema/boundaryWallCollisionMesh'
+import {
 	createImportedModelCollisionMeshProxyForNode,
 	createModelCollisionMeshProxyForNode,
 	disposeImportedModelCollisionMeshProxy,
@@ -3575,6 +3579,7 @@ const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWo
 const nonPhysicsCollisionTrace = new NonPhysicsCollisionTraceBuffer()
 const previewPerformanceMonitor = new PreviewPerformanceMonitor()
 const nonPhysicsCollisionProxies = new Map<string, ColliderCollisionMeshProxy>()
+const nonPhysicsBoundaryWallCollisionProxies = new Map<string, BoundaryWallCollisionMeshProxy>()
 const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>()
 const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>()
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>()
@@ -17742,13 +17747,17 @@ function syncKinematicCharacterPhysicsCollisionSuppression(): void {
 function clearNonPhysicsCollisionProxies(): void {
 	nonPhysicsCollisionProxies.forEach((proxy) => proxy.geometry.dispose())
 	nonPhysicsCollisionProxies.clear()
+	nonPhysicsBoundaryWallCollisionProxies.forEach((proxy) => {
+		proxy.geometries.forEach((geometry) => geometry.dispose())
+	})
+	nonPhysicsBoundaryWallCollisionProxies.clear()
 	nonPhysicsImportedModelCollisionProxies.forEach(disposeImportedModelCollisionMeshProxy)
 	nonPhysicsImportedModelCollisionProxies.clear()
 }
 
 function reportNonPhysicsCollisionProxyDiagnostic(
 	node: SceneNode,
-	status: 'missing-shape' | 'invalid-shape' | 'unsupported-shape',
+	status: 'missing-shape' | 'invalid-shape' | 'unsupported-shape' | 'no-collision-segments',
 	shapeKind: string | null,
 ): void {
 	const key = `${node.id}:${status}:${shapeKind ?? 'none'}`
@@ -17805,6 +17814,32 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 		if (getProceduralLandscapeStats(nodeId)) return
 		const collisionSource = resolveCharacterCollisionSource(node)
 		if (collisionSource === 'none' || collisionSource === 'groundSampler') return
+		if (collisionSource === 'boundaryWall') {
+			const boundaryProxyResult = createBoundaryWallCollisionMeshProxyForNode({
+				node,
+				runtimeObject: root,
+			})
+			if (boundaryProxyResult.status === 'created') {
+				let addedMeshCount = 0
+				boundaryProxyResult.proxy.meshes.forEach((mesh) => {
+					const meshCountBefore = nonPhysicsCollisionWorld.meshCount()
+					nonPhysicsCollisionWorld.addMesh(mesh)
+					if (nonPhysicsCollisionWorld.meshCount() > meshCountBefore) {
+						addedMeshCount += 1
+					}
+				})
+				if (addedMeshCount > 0) {
+					nonPhysicsBoundaryWallCollisionProxies.set(nodeId, boundaryProxyResult.proxy)
+					// Boundary Wall is the node's character-collision authority.
+					// Do not also index the ordinary render meshes on this node.
+					return
+				} else {
+					boundaryProxyResult.proxy.geometries.forEach((geometry) => geometry.dispose())
+				}
+			} else if (boundaryProxyResult.status === 'no-collision-segments') {
+				reportNonPhysicsCollisionProxyDiagnostic(node, 'no-collision-segments', 'boundaryWall')
+			}
+		}
 		const rigidbody = resolveRigidbodyComponent(node)
 		const colliderMesh = resolveColliderMeshComponent(node)
 		if (rigidbody && rigidbody.props.bodyType !== 'STATIC') return
