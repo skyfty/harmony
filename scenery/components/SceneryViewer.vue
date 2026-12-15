@@ -288,7 +288,7 @@
                       item.loading
                         ? '正在加载缩略图'
                         : item.thumbnailError
-                          ? `缩略图不可用 · ${guideWaypointTravelModeLabel(item)}`
+                          ? `${item.thumbnailError} · ${guideWaypointTravelModeLabel(item)}`
                           : guideWaypointTravelModeLabel(item)
                     }}
                   </text>
@@ -1042,6 +1042,13 @@ import {
   resolveCheckinHeartRowCount,
 } from '../common/utils/checkinHeartStrip';
 import {
+  resolveGuideWaypointMenuAvailability,
+} from '../common/utils/guideWaypointMenuAvailability';
+import {
+  resolveSceneEntryVehicleDriveTarget,
+  shouldSuppressVehicleDriveFeedback,
+} from '../common/utils/sceneVehicleDriveAvailability';
+import {
   resolveAutoTourManualTakeoverKind,
   type AutoTourManualTakeoverKind,
 } from '../common/utils/autoTourManualTakeover';
@@ -1323,6 +1330,8 @@ import {
   type GuideRouteComponentProps,
 } from '@harmony/schema/components/definitions/guideRouteComponent';
 import type { GuideRouteTourTargetOptions } from '@harmony/schema/guideRouteTourTarget';
+import { resolveGuideRouteTransferArrivalStatus } from '@harmony/schema/guideRouteTransfer';
+import { resolveCharacterGroundOffsetY } from '@harmony/schema/characterAutoTourRuntime';
 import {
   collectGuideRouteDestinations,
   type GuideRouteDestination,
@@ -5058,12 +5067,12 @@ const guideWaypointMenuRouteNodeId = computed(() => {
     : null;
   return resolveAutoTourComponent(actorNode)?.props?.routeNodeId?.trim() || null;
 });
-const guideWaypointMenuVisible = computed(() => (
-  Boolean(guideWaypointMenuActorNodeId.value) && guideWaypointMenuItems.value.length > 0
-));
-const punchSummaryActionable = computed(() => (
-  guideWaypointMenuVisible.value && !watchExclusiveUiActive.value
-));
+const guideWaypointMenuAvailability = computed(() => resolveGuideWaypointMenuAvailability({
+  destinationCount: guideWaypointMenuItems.value.length,
+  watchExclusiveUiActive: watchExclusiveUiActive.value,
+}));
+const guideWaypointMenuVisible = computed(() => guideWaypointMenuAvailability.value.visible);
+const punchSummaryActionable = computed(() => guideWaypointMenuAvailability.value.actionable);
 const punchSummaryAriaLabel = computed(() => {
   const progress = `打卡进度，已完成 ${punchCheckedCount.value}/${punchTotalCount.value}`;
   return punchSummaryActionable.value
@@ -5946,10 +5955,16 @@ watch(watchExclusiveUiActive, (active) => {
   }
 });
 
-watch(guideWaypointMenuRouteNodeId, () => {
-  guideWaypointMenuRefreshRevision += 1;
-  void refreshGuideWaypointMenuDestinations(true);
-});
+watch(
+  () => [
+    guideWaypointMenuContextRevision.value,
+    guideWaypointMenuRouteNodeId.value,
+  ] as const,
+  () => {
+    guideWaypointMenuRefreshRevision += 1;
+    void refreshGuideWaypointMenuDestinations(true);
+  },
+);
 
 watch(
   () => resolveDefaultControlledCharacterNodeId(),
@@ -8485,8 +8500,13 @@ async function prepareRenderPayloadForGuideRouteActors(payload: ScenePreviewPayl
   }
   ensureSceneActorAutoTourComponents(nextDocument);
 
-  if (finalTargetNodeId) {
-    pendingDefaultSteerDriveEvent.value = buildFloatingAutoTourDriveEvent(finalTargetNodeId, null);
+  const sceneEntryDriveTargetNodeId = resolveSceneEntryVehicleDriveTarget(
+    nextDocument.nodes,
+    finalTargetNodeId,
+    binding?.steerProps.targetType,
+  );
+  if (sceneEntryDriveTargetNodeId) {
+    pendingDefaultSteerDriveEvent.value = buildFloatingAutoTourDriveEvent(sceneEntryDriveTargetNodeId, null);
   }
   return {
     ...payload,
@@ -10159,11 +10179,14 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
       }
     },
     onGuideTransition: (nodeId, transition) => {
-      pendingGuideTransitionCharacterNodes.set(transition.behavior.sequenceId, {
+      registerPendingGuideTransition(pendingGuideTransitionCharacterNodes, transition.behavior.sequenceId, {
         nodeId,
         routeNodeId: resolveAutoTourComponent(resolveNodeById(nodeId))?.props?.routeNodeId ?? null,
         afterLegId: transition.afterLegId,
         source: 'character',
+        arrival: transition.definition.arrival ?? null,
+        timeoutMs: transition.definition.timeoutMs ?? null,
+        timeoutHandle: null,
       });
       processBehaviorEvents(triggerBehaviorAction(
         transition.behavior.nodeId,
@@ -10344,11 +10367,14 @@ function updateCharacterPathFollow(deltaSeconds: number): void {
       }
     },
     onGuideTransition: (nodeId, transition) => {
-      pendingGuideTransitionCharacterNodes.set(transition.behavior.sequenceId, {
+    registerPendingGuideTransition(pendingGuideTransitionCharacterNodes, transition.behavior.sequenceId, {
         nodeId,
         routeNodeId: resolveAutoTourComponent(resolveNodeById(nodeId))?.props?.routeNodeId ?? null,
         afterLegId: transition.afterLegId,
         source: 'character',
+      arrival: transition.definition.arrival ?? null,
+      timeoutMs: transition.definition.timeoutMs ?? null,
+      timeoutHandle: null,
       });
       processBehaviorEvents(triggerBehaviorAction(
         transition.behavior.nodeId,
@@ -12007,32 +12033,29 @@ function closeGuideWaypointMenu(): void {
 }
 
 async function refreshGuideWaypointMenuDestinations(force = false): Promise<void> {
-  const actorNodeId = guideWaypointMenuActorNodeId.value;
-  const signature = `${actorNodeId ?? ''}|${currentDocument?.updatedAt ?? ''}|${previewNodeMap.size}`;
+  const signature = `${currentDocument?.updatedAt ?? ''}|${previewNodeMap.size}`;
   if (!force && signature === guideWaypointMenuRefreshSignature) {
     return;
   }
   guideWaypointMenuRefreshSignature = signature;
   const revision = ++guideWaypointMenuRefreshRevision;
   closeGuideWaypointMenu();
-  if (!actorNodeId) {
-    guideWaypointMenuItems.value = [];
-    guideWaypointMenuLoading.value = false;
-    return;
-  }
   const items = collectGuideRouteDestinations(previewNodeMap.values()).map((destination) => ({
     ...destination,
     imageUrl: null,
-    loading: true,
-    thumbnailError: null,
+    loading: Boolean(destination.thumbnailAssetId),
+    thumbnailError: destination.thumbnailAssetId ? null : '未配置缩略图',
   })) satisfies GuideWaypointMenuItem[];
   guideWaypointMenuItems.value = items;
   if (!items.length) {
     guideWaypointMenuLoading.value = false;
     return;
   }
-  guideWaypointMenuLoading.value = true;
+  guideWaypointMenuLoading.value = items.some((item) => item.loading);
   const resolvedItems = await Promise.all(items.map(async (item) => {
+    if (!item.thumbnailAssetId) {
+      return item;
+    }
     const imageUrl = await resolveGuideWaypointThumbnailUrl(item.thumbnailAssetId);
     return {
       ...item,
@@ -12419,10 +12442,10 @@ function handleGuideWaypointSelect(item: GuideWaypointMenuItem): void {
   if (guideWaypointTapSuppressed) {
     return;
   }
-  closeGuideWaypointMenu();
   if (isGuideWaypointMenuItemDisabled(item)) {
     return;
   }
+  closeGuideWaypointMenu();
   handleGuideWaypointAutoTourStart(item);
 }
 
@@ -12665,11 +12688,14 @@ const autoTourRuntime = createAutoTourRuntime({
     }
   },
   onGuideTransition: (nodeId, transition) => {
-    pendingGuideTransitionAutoTourNodes.set(transition.behavior.sequenceId, {
+    registerPendingGuideTransition(pendingGuideTransitionAutoTourNodes, transition.behavior.sequenceId, {
       nodeId,
       routeNodeId: resolveAutoTourComponent(resolveNodeById(nodeId))?.props?.routeNodeId ?? null,
       afterLegId: transition.afterLegId,
       source: 'vehicle',
+      arrival: transition.definition.arrival ?? null,
+      timeoutMs: transition.definition.timeoutMs ?? null,
+      timeoutHandle: null,
     });
     processBehaviorEvents(triggerBehaviorAction(
       transition.behavior.nodeId,
@@ -20972,18 +20998,30 @@ const behaviorRuntimeListener: BehaviorRuntimeListener = {
     const autoTourTransition = pendingGuideTransitionAutoTourNodes.get(event.sequenceId);
     if (autoTourTransition) {
       pendingGuideTransitionAutoTourNodes.delete(event.sequenceId);
-      if (event.status !== 'success') {
-        uni.showToast({ title: '导览换乘行为未完成', icon: 'none' });
+      clearPendingGuideTransitionTimer(autoTourTransition);
+      const finishStatus = resolvePendingTransitionFinishStatus(autoTourTransition, event.status);
+      if (finishStatus !== 'success') {
+        const missedExit = event.status === 'success' && Boolean(autoTourTransition.arrival);
+        uni.showToast({
+          title: missedExit ? '未到达导览换乘出口' : '导览换乘行为未完成',
+          icon: 'none',
+        });
       }
-      finishGuideTransition(autoTourTransition, event.status);
+      finishGuideTransition(autoTourTransition, finishStatus);
     }
     const characterTransition = pendingGuideTransitionCharacterNodes.get(event.sequenceId);
     if (characterTransition) {
       pendingGuideTransitionCharacterNodes.delete(event.sequenceId);
-      if (event.status !== 'success') {
-        uni.showToast({ title: '导览换乘行为未完成', icon: 'none' });
+      clearPendingGuideTransitionTimer(characterTransition);
+      const finishStatus = resolvePendingTransitionFinishStatus(characterTransition, event.status);
+      if (finishStatus !== 'success') {
+        const missedExit = event.status === 'success' && Boolean(characterTransition.arrival);
+        uni.showToast({
+          title: missedExit ? '未到达导览换乘出口' : '导览换乘行为未完成',
+          icon: 'none',
+        });
       }
-      finishGuideTransition(characterTransition, event.status);
+      finishGuideTransition(characterTransition, finishStatus);
     }
   },
 };
@@ -20993,10 +21031,76 @@ type PendingGuideTransition = {
   routeNodeId: string | null;
   afterLegId: string;
   source: 'vehicle' | 'character';
+  arrival: NonNullable<GuideRouteComponentProps['transitions'][number]['arrival']> | null;
+  timeoutMs: number | null;
+  timeoutHandle: ReturnType<typeof setTimeout> | null;
 };
 
 const pendingGuideTransitionAutoTourNodes = new Map<string, PendingGuideTransition>();
 const pendingGuideTransitionCharacterNodes = new Map<string, PendingGuideTransition>();
+
+function clearPendingGuideTransitionTimer(pending: PendingGuideTransition): void {
+  if (pending.timeoutHandle !== null) {
+    clearTimeout(pending.timeoutHandle);
+    pending.timeoutHandle = null;
+  }
+}
+
+function registerPendingGuideTransition(
+  pendingMap: Map<string, PendingGuideTransition>,
+  sequenceId: string,
+  pending: PendingGuideTransition,
+): void {
+  pendingMap.set(sequenceId, pending);
+  if (!pending.timeoutMs) {
+    return;
+  }
+  pending.timeoutHandle = setTimeout(() => {
+    pending.timeoutHandle = null;
+    if (pendingMap.get(sequenceId) !== pending) {
+      return;
+    }
+    pendingMap.delete(sequenceId);
+    uni.showToast({ title: '导览换乘超时', icon: 'none' });
+    finishGuideTransition(pending, 'failure');
+  }, pending.timeoutMs);
+}
+
+function resolvePendingTransitionFinishStatus(
+  pending: PendingGuideTransition,
+  status: 'success' | 'failure' | 'aborted',
+): 'success' | 'failure' | 'aborted' {
+  if (status !== 'success') {
+    return status;
+  }
+  if (!pending.arrival) {
+    return 'success';
+  }
+  const object = nodeObjectMap.get(pending.nodeId) ?? null;
+  const actorPosition = object
+    ? object.getWorldPosition(new THREE.Vector3())
+    : null;
+  if (actorPosition && pending.source === 'character') {
+    // Arrival points are on the walkable exit surface; character roots include
+    // the collider/model ground offset.
+    const node = resolveNodeById(pending.nodeId);
+    const controller = node
+      ? resolveEnabledComponentState<CharacterControllerComponentProps>(
+          node,
+          CHARACTER_CONTROLLER_COMPONENT_TYPE,
+        )
+      : null;
+    actorPosition.y -= resolveCharacterGroundOffsetY(
+      clampCharacterControllerComponentProps(controller?.props ?? null),
+    );
+  }
+  return resolveGuideRouteTransferArrivalStatus({
+    arrival: pending.arrival,
+    actorPosition,
+  }) === 'reached'
+    ? 'success'
+    : 'failure';
+}
 
 function finishGuideTransition(
   pending: PendingGuideTransition,
@@ -26369,7 +26473,9 @@ function stopFloatingAutoTourAndResumeManualDrive(
       return false;
     }
     const message = result.message ?? '无法返回手动驾驶模式';
-    uni.showToast({ title: message, icon: 'none' });
+    if (!shouldSuppressVehicleDriveFeedback(scenerySceneRuntimeFlags.hasVehicle)) {
+      uni.showToast({ title: message, icon: 'none' });
+    }
     pendingAutoTourManualDriveNodeId = null;
     pendingAutoTourManualDriveSourceEvent = null;
     pendingAutoTourManualDriveParkAtTarget = false;
@@ -26421,9 +26527,16 @@ function activatePendingDefaultSteerDriveIfNeeded(): void {
   if (!event || vehicleDriveActive.value || vehicleDrivePromptBusy.value) {
     return;
   }
+  const targetNodeId = event.targetNodeId ?? event.nodeId ?? null;
+  if (
+    shouldSuppressVehicleDriveFeedback(scenerySceneRuntimeFlags.hasVehicle)
+    || !resolveSceneEntryVehicleDriveTarget(currentDocument?.nodes, targetNodeId, 'vehicle')
+  ) {
+    pendingDefaultSteerDriveEvent.value = null;
+    return;
+  }
   pendingDefaultSteerDriveEvent.value = null;
   handleVehicleDriveEvent(event, { intro: true });
-  const targetNodeId = event.targetNodeId ?? event.nodeId ?? null;
   if (
     targetNodeId
     && vehicleDriveActive.value
@@ -26445,13 +26558,22 @@ function retryPendingVehicleDriveIfNeeded(): void {
     pendingVehicleDriveRetryRequested.value = false;
     return;
   }
+  if (shouldSuppressVehicleDriveFeedback(scenerySceneRuntimeFlags.hasVehicle)) {
+    const message = '车辆需要启用 Vehicle 组件。';
+    resolveBehaviorToken(event.token, { type: 'fail', message });
+    pendingVehicleDriveEvent.value = null;
+    pendingVehicleDriveRetryRequested.value = false;
+    return;
+  }
   const result = startVehicleDriveMode(event);
   if (!result.success) {
     if (isVehicleDrivePendingReadinessMessage(result.message)) {
       return;
     }
     const message = result.message ?? '无法进入驾驶模式';
-    uni.showToast({ title: message, icon: 'none' });
+    if (!shouldSuppressVehicleDriveFeedback(scenerySceneRuntimeFlags.hasVehicle)) {
+      uni.showToast({ title: message, icon: 'none' });
+    }
     resolveBehaviorToken(event.token, { type: 'fail', message });
     pendingVehicleDriveEvent.value = null;
     pendingVehicleDriveRetryRequested.value = false;
@@ -26592,9 +26714,8 @@ function startGuideWaypointAutoTour(
 function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): void {
   activeGuideRouteJourney = null;
   guideRouteJourneyActivationRetryCount = 0;
-  const actorNodeId = guideWaypointMenuActorNodeId.value;
+  const actorNodeId = resolveGuideWaypointActorForDestination(item.travelMode);
   if (!actorNodeId) {
-    uni.showToast({ title: '没有可用的 Auto Tour 控制节点', icon: 'none' });
     return;
   }
   const actorObject = nodeObjectMap.get(actorNodeId) ?? null;
@@ -26677,6 +26798,15 @@ function handleVehicleDriveEvent(
   event: Extract<BehaviorRuntimeEvent, { type: 'vehicle-drive' }>,
   options: { intro?: boolean } = {},
 ): void {
+  if (shouldSuppressVehicleDriveFeedback(scenerySceneRuntimeFlags.hasVehicle)) {
+    const message = '车辆需要启用 Vehicle 组件。';
+    resolveBehaviorToken(event.token, { type: 'fail', message });
+    pendingVehicleDriveEvent.value = null;
+    pendingVehicleDriveRetryRequested.value = false;
+    vehicleDrivePromptBusy.value = false;
+    setVehicleDriveUiOverride('hide');
+    return;
+  }
   const targetNodeId = event.targetNodeId || event.nodeId || null;
   if (!targetNodeId) {
     uni.showToast({ title: '缺少驾驶目标', icon: 'none' });
@@ -26735,7 +26865,9 @@ function handleVehicleDriveEvent(
         return;
       }
       const message = result.message ?? '鏃犳硶杩涘叆椹鹃┒妯″紡';
-      uni.showToast({ title: message, icon: 'none' });
+      if (!shouldSuppressVehicleDriveFeedback(scenerySceneRuntimeFlags.hasVehicle)) {
+        uni.showToast({ title: message, icon: 'none' });
+      }
       resolveBehaviorToken(event.token, { type: 'fail', message });
       pendingVehicleDriveEvent.value = null;
       pendingVehicleDriveRetryRequested.value = false;

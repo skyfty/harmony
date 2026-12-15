@@ -56,7 +56,7 @@ function routeNode(id: string, name: string, travelMode: GuideRouteTravelMode): 
 }
 
 describe('Guide Route destination catalog', () => {
-  it('collects thumbnail destinations across routes in scene order', () => {
+  it('collects stops with and without thumbnails across routes in scene order', () => {
     const destinations = collectGuideRouteDestinations([
       routeNode('a', 'Scenic A', 'vehicle'),
       routeNode('b', 'Scenic B', 'character'),
@@ -68,8 +68,20 @@ describe('Guide Route destination catalog', () => {
         travelMode: 'vehicle',
       }),
       expect.objectContaining({
+        routeNodeId: 'a',
+        stopId: 'no-image-a',
+        thumbnailAssetId: null,
+        travelMode: 'vehicle',
+      }),
+      expect.objectContaining({
         routeNodeId: 'b',
         stopId: 'stop-b',
+        travelMode: 'character',
+      }),
+      expect.objectContaining({
+        routeNodeId: 'b',
+        stopId: 'no-image-b',
+        thumbnailAssetId: null,
         travelMode: 'character',
       }),
     ])

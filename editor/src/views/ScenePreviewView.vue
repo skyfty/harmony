@@ -543,6 +543,8 @@ import {
 } from '@schema/motion'
 import { syncAutoTourActiveNodesFromRuntime, resolveAutoTourFollowNodeId } from '@schema/motion'
 import type { GuideRouteTourTargetOptions } from '@schema/guideRouteTourTarget'
+import { resolveGuideRouteTransferArrivalStatus } from '@schema/guideRouteTransfer'
+import { resolveCharacterGroundOffsetY } from '@schema/characterAutoTourRuntime'
 import {
   GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
   buildGuideRouteJourneySpanWindow,
@@ -2512,8 +2514,7 @@ const guideWaypointMenuRouteNodeId = computed<string | null>(() => {
 	return actor?.props?.routeNodeId?.trim() || null
 })
 const guideWaypointMenuVisible = computed(() => (
-	Boolean(guideWaypointMenuActorNodeId.value)
-	&& guideWaypointMenuItems.value.length > 0
+	guideWaypointMenuItems.value.length > 0
 ))
 const autoTourVehicleFollowCamera = new VehicleFollowCameraRig()
 const autoTourCameraFollowState = autoTourVehicleFollowCamera.follow
@@ -4983,32 +4984,29 @@ function closeGuideWaypointMenu(): void {
 }
 
 async function refreshGuideWaypointMenuDestinations(force = false): Promise<void> {
-	const actorNodeId = guideWaypointMenuActorNodeId.value
-	const signature = `${actorNodeId ?? ''}|${currentDocument?.updatedAt ?? ''}|${previewNodeMap.size}`
+	const signature = `${currentDocument?.updatedAt ?? ''}|${previewNodeMap.size}`
 	if (!force && signature === guideWaypointMenuRefreshSignature) {
 		return
 	}
 	guideWaypointMenuRefreshSignature = signature
 	const revision = ++guideWaypointMenuRefreshRevision
 	closeGuideWaypointMenu()
-	if (!actorNodeId) {
-		guideWaypointMenuItems.value = []
-		guideWaypointMenuLoading.value = false
-		return
-	}
 	const items = collectGuideRouteDestinations(previewNodeMap.values()).map((destination) => ({
 		...destination,
 		imageUrl: null,
-		loading: true,
-		error: null,
+		loading: Boolean(destination.thumbnailAssetId),
+		error: destination.thumbnailAssetId ? null : '未配置缩略图',
 	})) satisfies GuideWaypointMenuItem[]
 	guideWaypointMenuItems.value = items
 	if (!items.length) {
 		guideWaypointMenuLoading.value = false
 		return
 	}
-	guideWaypointMenuLoading.value = true
+	guideWaypointMenuLoading.value = items.some((item) => item.loading)
 	const resolvedItems = await Promise.all(items.map(async (item) => {
+		if (!item.thumbnailAssetId) {
+			return item
+		}
 		try {
 			const imageUrl = await resolveGuideWaypointThumbnailUrl(item.thumbnailAssetId)
 			return {
@@ -5047,18 +5045,16 @@ function toggleGuideWaypointMenu(): void {
 function isGuideWaypointMenuItemDisabled(item: GuideWaypointMenuItem): boolean {
 	return (
 		item.loading
-		|| !item.imageUrl
-		|| Boolean(item.error)
 		|| vehicleDrivePromptBusy.value
 		|| !resolveGuideWaypointActorForDestination(item.travelMode)
 	)
 }
 
 function handleGuideWaypointSelect(item: GuideWaypointMenuItem): void {
-	closeGuideWaypointMenu()
 	if (isGuideWaypointMenuItemDisabled(item)) {
 		return
 	}
+	closeGuideWaypointMenu()
 	void handleGuideWaypointAutoTourStart(item)
 }
 
@@ -5373,11 +5369,14 @@ const autoTourRuntime = createAutoTourRuntime({
 		}
 	},
 	onGuideTransition: (nodeId, transition) => {
-		pendingGuideTransitionAutoTourNodes.set(transition.behavior.sequenceId, {
+		registerPendingGuideTransition(pendingGuideTransitionAutoTourNodes, transition.behavior.sequenceId, {
 			nodeId,
 			routeNodeId: transition.routeNodeId,
 			afterLegId: transition.afterLegId,
 			source: 'vehicle',
+			arrival: transition.definition.arrival ?? null,
+			timeoutMs: transition.definition.timeoutMs ?? null,
+			timeoutHandle: null,
 		})
 		processBehaviorEvents(triggerBehaviorAction(
 			transition.behavior.nodeId,
@@ -9731,11 +9730,14 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
 			}
 		},
 		onGuideTransition: (nodeId, transition) => {
-			pendingGuideTransitionCharacterNodes.set(transition.behavior.sequenceId, {
+			registerPendingGuideTransition(pendingGuideTransitionCharacterNodes, transition.behavior.sequenceId, {
 				nodeId,
 				routeNodeId: transition.routeNodeId,
 				afterLegId: transition.afterLegId,
 				source: 'character',
+				arrival: transition.definition.arrival ?? null,
+				timeoutMs: transition.definition.timeoutMs ?? null,
+				timeoutHandle: null,
 			})
 			processBehaviorEvents(triggerBehaviorAction(
 				transition.behavior.nodeId,
@@ -10070,11 +10072,14 @@ function updateCharacterPathFollow(delta: number): void {
 			}
 		},
 		onGuideTransition: (nodeId, transition) => {
-			pendingGuideTransitionCharacterNodes.set(transition.behavior.sequenceId, {
+			registerPendingGuideTransition(pendingGuideTransitionCharacterNodes, transition.behavior.sequenceId, {
 				nodeId,
 				routeNodeId: transition.routeNodeId,
 				afterLegId: transition.afterLegId,
 				source: 'character',
+				arrival: transition.definition.arrival ?? null,
+				timeoutMs: transition.definition.timeoutMs ?? null,
+				timeoutHandle: null,
 			})
 			processBehaviorEvents(triggerBehaviorAction(
 				transition.behavior.nodeId,
@@ -10154,18 +10159,30 @@ const behaviorRuntimeListener: BehaviorRuntimeListener = {
 		const autoTourTransition = pendingGuideTransitionAutoTourNodes.get(event.sequenceId)
 		if (autoTourTransition) {
 			pendingGuideTransitionAutoTourNodes.delete(event.sequenceId)
-			if (event.status !== 'success') {
-				appendWarningMessage('GuideRoute 换乘行为未完成，导览已保持在段末。')
+			clearPendingGuideTransitionTimer(autoTourTransition)
+			const finishStatus = resolvePendingTransitionFinishStatus(autoTourTransition, event.status)
+			if (finishStatus !== 'success') {
+				appendWarningMessage(
+					event.status === 'success' && autoTourTransition.arrival
+						? 'GuideRoute 换乘未到达出口，导览已保持在段末。'
+						: 'GuideRoute 换乘行为未完成，导览已保持在段末。',
+				)
 			}
-			void finishGuideTransition(autoTourTransition, event.status)
+			void finishGuideTransition(autoTourTransition, finishStatus)
 		}
 		const characterTransition = pendingGuideTransitionCharacterNodes.get(event.sequenceId)
 		if (characterTransition) {
 			pendingGuideTransitionCharacterNodes.delete(event.sequenceId)
-			if (event.status !== 'success') {
-				appendWarningMessage('GuideRoute 换乘行为未完成，导览已保持暂停。')
+			clearPendingGuideTransitionTimer(characterTransition)
+			const finishStatus = resolvePendingTransitionFinishStatus(characterTransition, event.status)
+			if (finishStatus !== 'success') {
+				appendWarningMessage(
+					event.status === 'success' && characterTransition.arrival
+						? 'GuideRoute 换乘未到达出口，导览已保持暂停。'
+						: 'GuideRoute 换乘行为未完成，导览已保持暂停。',
+				)
 			}
-			void finishGuideTransition(characterTransition, event.status)
+			void finishGuideTransition(characterTransition, finishStatus)
 		}
 	},
 }
@@ -10175,10 +10192,71 @@ type PendingGuideTransition = {
 	routeNodeId: string | null
 	afterLegId: string
 	source: 'vehicle' | 'character'
+	arrival: NonNullable<GuideRouteComponentProps['transitions'][number]['arrival']> | null
+	timeoutMs: number | null
+	timeoutHandle: ReturnType<typeof setTimeout> | null
 }
 
 const pendingGuideTransitionAutoTourNodes = new Map<string, PendingGuideTransition>()
 const pendingGuideTransitionCharacterNodes = new Map<string, PendingGuideTransition>()
+
+function clearPendingGuideTransitionTimer(pending: PendingGuideTransition): void {
+	if (pending.timeoutHandle !== null) {
+		clearTimeout(pending.timeoutHandle)
+		pending.timeoutHandle = null
+	}
+}
+
+function registerPendingGuideTransition(
+	pendingMap: Map<string, PendingGuideTransition>,
+	sequenceId: string,
+	pending: PendingGuideTransition,
+): void {
+	pendingMap.set(sequenceId, pending)
+	if (!pending.timeoutMs) {
+		return
+	}
+	pending.timeoutHandle = setTimeout(() => {
+		pending.timeoutHandle = null
+		if (pendingMap.get(sequenceId) !== pending) {
+			return
+		}
+		pendingMap.delete(sequenceId)
+		appendWarningMessage('GuideRoute 换乘超时，导览已停在出发层。')
+		void finishGuideTransition(pending, 'failure')
+	}, pending.timeoutMs)
+}
+
+function resolvePendingTransitionFinishStatus(
+	pending: PendingGuideTransition,
+	status: 'success' | 'failure' | 'aborted',
+): 'success' | 'failure' | 'aborted' {
+	if (status !== 'success' || !pending.arrival) {
+		return status
+	}
+	const object = nodeObjectMap.get(pending.nodeId) ?? null
+	const actorPosition = object
+		? object.getWorldPosition(new THREE.Vector3())
+		: null
+	if (actorPosition && pending.source === 'character') {
+		const node = resolveNodeById(pending.nodeId)
+		const controller = node
+			? resolveEnabledComponentState<CharacterControllerComponentProps>(
+				node,
+				CHARACTER_CONTROLLER_COMPONENT_TYPE,
+			)
+			: null
+		actorPosition.y -= resolveCharacterGroundOffsetY(
+			clampCharacterControllerComponentProps(controller?.props ?? null),
+		)
+	}
+	return resolveGuideRouteTransferArrivalStatus({
+		arrival: pending.arrival,
+		actorPosition,
+	}) === 'reached'
+		? 'success'
+		: 'failure'
+}
 
 async function finishGuideTransition(
 	pending: PendingGuideTransition,
@@ -13018,9 +13096,8 @@ async function startAutoTourForActor(
 async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Promise<void> {
 	activeGuideRouteJourney = null
 	guideRouteJourneyActivationRetryCount = 0
-	const actorNodeId = guideWaypointMenuActorNodeId.value
+	const actorNodeId = resolveGuideWaypointActorForDestination(item.travelMode)
 	if (!actorNodeId) {
-		appendWarningMessage('没有可用的 Auto Tour 控制节点。')
 		return
 	}
 	const actorObject = nodeObjectMap.get(actorNodeId) ?? null
@@ -20494,9 +20571,15 @@ watch(
 	{ deep: true },
 )
 
-watch(guideWaypointMenuRouteNodeId, () => {
-	void refreshGuideWaypointMenuDestinations(true)
-})
+watch(
+	() => [
+		guideWaypointMenuContextRevision.value,
+		guideWaypointMenuRouteNodeId.value,
+	] as const,
+	() => {
+		void refreshGuideWaypointMenuDestinations(true)
+	},
+)
 
 watch(watchExclusiveUiActive, (active) => {
 	if (active) {
@@ -20919,7 +21002,7 @@ watch(watchExclusiveUiActive, (active) => {
 						:key="`${item.routeNodeId}:${item.stopId}`"
 						type="button"
 						class="scene-preview__waypoint-menu-item"
-						:class="{ 'is-unavailable': item.error }"
+						:class="{ 'is-unavailable': isGuideWaypointMenuItemDisabled(item) }"
 						:disabled="isGuideWaypointMenuItemDisabled(item)"
 						@click="handleGuideWaypointSelect(item)"
 					>

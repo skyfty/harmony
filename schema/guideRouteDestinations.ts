@@ -13,7 +13,7 @@ export type GuideRouteDestination = {
   routeName: string
   stopId: string
   stopName: string
-  thumbnailAssetId: string
+  thumbnailAssetId: string | null
   travelMode: GuideRouteTravelMode
   legId: string
 }
@@ -59,9 +59,9 @@ export function collectGuideRouteDestinations(
       component.props as Partial<GuideRouteComponentProps> | null | undefined,
     )
     for (const stop of props.stops) {
-      const thumbnailAssetId = stop.thumbnailAssetId?.trim() ?? ''
+      const thumbnailAssetId = stop.thumbnailAssetId?.trim() || null
       const leg = resolveLeg(props, stop.legId)
-      if (!thumbnailAssetId || !leg) {
+      if (!leg) {
         continue
       }
       destinations.push({

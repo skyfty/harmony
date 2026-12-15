@@ -15,6 +15,7 @@ export type GuideRouteBuildToolSession = {
   previewEnd: THREE.Vector3 | null
   previewGroup: THREE.Group | null
   surfaceProviderNodeId: string | null
+  surfaceMode: 'terrain' | 'authored'
   targetNodeId: string | null
   extensionEndpoint: 'start' | 'end' | null
   branchStopId: string | null
@@ -60,6 +61,14 @@ type LeftClickState = {
 type BuildSurfacePlacementPoint = {
   point: THREE.Vector3
   nodeId: string | null
+}
+
+type RouteSurfacePlacement = BuildSurfacePlacementPoint & {
+  /**
+   * Terrain providers remain live-sampled. Building and collision surfaces are
+   * authored as explicit 3D points and therefore have no terrain provider.
+   */
+  surfaceProviderNodeId: string | null
 }
 
 const DOUBLE_CLICK_MAX_INTERVAL_MS = 320
@@ -116,7 +125,7 @@ export function createGuideRouteBuildTool(options: {
   resolveRouteSurfacePlacementPoint?: (
     event: PointerEvent,
     options?: { surfaceProviderNodeId?: string | null },
-  ) => (BuildSurfacePlacementPoint & { surfaceProviderNodeId: string }) | null
+  ) => RouteSurfacePlacement | null
   snapPoint: (point: THREE.Vector3) => THREE.Vector3
   resolveVertexSnapPoint?: (event: PointerEvent, point: THREE.Vector3, options?: { excludeNodeIds?: readonly string[]; keepSourceY?: boolean }) => THREE.Vector3 | null
   clearVertexSnap?: () => void
@@ -133,12 +142,17 @@ export function createGuideRouteBuildTool(options: {
 
   const resolveRoutePlacementPoint = (
     event: PointerEvent,
-  ): (BuildSurfacePlacementPoint & { surfaceProviderNodeId: string }) | null => {
+  ): RouteSurfacePlacement | null => {
     const directRoutePlacement = options.resolveRouteSurfacePlacementPoint?.(event, {
       surfaceProviderNodeId: session?.surfaceProviderNodeId ?? null,
     })
     if (directRoutePlacement) {
-      if (session?.surfaceProviderNodeId && session.surfaceProviderNodeId !== directRoutePlacement.surfaceProviderNodeId) {
+      if (
+        session?.surfaceMode === 'terrain'
+        && session.surfaceProviderNodeId
+        && directRoutePlacement.surfaceProviderNodeId
+        && session.surfaceProviderNodeId !== directRoutePlacement.surfaceProviderNodeId
+      ) {
         return null
       }
       return {
@@ -150,10 +164,16 @@ export function createGuideRouteBuildTool(options: {
     return null
   }
 
-  const resolvePlacementPoint = (event: PointerEvent, rawPoint: THREE.Vector3): THREE.Vector3 => {
-    const snapped = options.resolveVertexSnapPoint?.(event, rawPoint, { keepSourceY: false })
-    if (snapped) {
-      return snapped.clone()
+  const resolvePlacementPoint = (
+    event: PointerEvent,
+    rawPoint: THREE.Vector3,
+    allowVertexSnap = true,
+  ): THREE.Vector3 => {
+    if (allowVertexSnap) {
+      const snapped = options.resolveVertexSnapPoint?.(event, rawPoint, { keepSourceY: false })
+      if (snapped) {
+        return snapped.clone()
+      }
     }
     return options.snapPoint(rawPoint.clone())
   }
@@ -168,6 +188,7 @@ export function createGuideRouteBuildTool(options: {
       previewEnd: null,
       previewGroup: null,
       surfaceProviderNodeId: null,
+      surfaceMode: 'terrain',
       targetNodeId: null,
       extensionEndpoint: null,
       branchStopId: null,
@@ -249,7 +270,11 @@ export function createGuideRouteBuildTool(options: {
     if (!surfacePlacement) {
       return
     }
-    const point = resolvePlacementPoint(event, surfacePlacement.point.clone())
+    const point = resolvePlacementPoint(
+      event,
+      surfacePlacement.point.clone(),
+      session.surfaceMode === 'terrain',
+    )
     const previous = session.previewEnd
     if (previous && previous.equals(point)) {
       return
@@ -273,7 +298,14 @@ export function createGuideRouteBuildTool(options: {
       options.hideStartIndicator?.()
       return
     }
-    options.showStartIndicator?.(resolvePlacementPoint(event, surfacePlacement.point.clone()), { height: 0.2 })
+    options.showStartIndicator?.(
+      resolvePlacementPoint(
+        event,
+        surfacePlacement.point.clone(),
+        Boolean(surfacePlacement.surfaceProviderNodeId),
+      ),
+      { height: 0.2 },
+    )
   }
 
   const finalize = () => {
@@ -314,7 +346,7 @@ export function createGuideRouteBuildTool(options: {
       created = options.sceneStore.createGuideRouteNode({
         points,
         surfaceProviderNodeId: completedSession.surfaceProviderNodeId,
-        travelMode: 'vehicle',
+        travelMode: completedSession.surfaceMode === 'authored' ? 'character' : 'vehicle',
         editorFlags: { runtimeHiddenInPreview: false, editorOnly: true },
       })
     }
@@ -381,8 +413,21 @@ export function createGuideRouteBuildTool(options: {
           return false
         }
         const current = ensureSession()
-        current.surfaceProviderNodeId ??= surfacePlacement.surfaceProviderNodeId
-        const point = resolvePlacementPoint(event, surfacePlacement.point.clone())
+        if (current.points.length === 0) {
+          current.surfaceProviderNodeId = surfacePlacement.surfaceProviderNodeId
+          current.surfaceMode = surfacePlacement.surfaceProviderNodeId ? 'terrain' : 'authored'
+        } else if (!surfacePlacement.surfaceProviderNodeId) {
+          // A building hit makes the route explicit in 3D. Re-sampling one
+          // terrain provider over an indoor section would pull it through the
+          // floor above.
+          current.surfaceMode = 'authored'
+          current.surfaceProviderNodeId = null
+        }
+        const point = resolvePlacementPoint(
+          event,
+          surfacePlacement.point.clone(),
+          current.surfaceMode === 'terrain',
+        )
         const last = current.points[current.points.length - 1] ?? null
         if (!last || last.distanceToSquared(point) > 1e-6) {
           current.points.push(point.clone())
@@ -444,6 +489,7 @@ export function createGuideRouteBuildTool(options: {
       current.points = [point.clone()]
       current.previewEnd = point.clone()
       current.surfaceProviderNodeId = surfaceProviderNodeId
+      current.surfaceMode = surfaceProviderNodeId ? 'terrain' : 'authored'
       options.showStartIndicator?.(point, { height: 0.2 })
       return true
     },
@@ -456,6 +502,7 @@ export function createGuideRouteBuildTool(options: {
       current.points = [point.clone()]
       current.previewEnd = point.clone()
       current.surfaceProviderNodeId = surfaceProviderNodeId
+      current.surfaceMode = surfaceProviderNodeId ? 'terrain' : 'authored'
       options.showStartIndicator?.(point, { height: 0.2 })
       return true
     },

@@ -474,6 +474,8 @@ import {
   isAnySteerTargetNode,
   BOUNDARY_WALL_COMPONENT_TYPE,
   MODEL_COLLISION_COMPONENT_TYPE,
+  COLLIDER_MESH_COMPONENT_TYPE,
+  GROUND_COLLISION_SOURCE_COMPONENT_TYPE,
   WALL_COMPONENT_TYPE,
   WALL_DEFAULT_HEIGHT,
   WALL_DEFAULT_WIDTH,
@@ -9745,26 +9747,119 @@ function sampleGuideRouteSurfaceAlongRay(
   return false
 }
 
+const GUIDE_ROUTE_BUILDING_SURFACE_MIN_NORMAL_Y = 0.5
+const guideRouteBuildingSurfaceNormalMatrix = new THREE.Matrix3()
+const guideRouteBuildingSurfaceNormal = new THREE.Vector3()
+const guideRouteBuildingSurfaceWorldUp = new THREE.Vector3(0, 1, 0)
+const guideRouteBuildingSurfaceObjects: THREE.Object3D[] = []
+const guideRouteBuildingSurfaceObjectOwners = new WeakMap<THREE.Object3D, string>()
+
+function isGuideRouteBuildingSurfaceObjectVisible(object: THREE.Object3D): boolean {
+  let current: THREE.Object3D | null = object
+  while (current) {
+    if (!current.visible) {
+      return false
+    }
+    current = current.parent
+  }
+  return true
+}
+
+function collectGuideRouteBuildingSurfaceObjects(): THREE.Object3D[] {
+  guideRouteBuildingSurfaceObjects.length = 0
+  const visited = new Set<THREE.Object3D>()
+  for (const node of sceneStore.nodes) {
+    const components = node.components
+    const groundSource = components?.[GROUND_COLLISION_SOURCE_COMPONENT_TYPE]
+    const colliderMesh = components?.[COLLIDER_MESH_COMPONENT_TYPE]
+    const isWalkableProvider = (
+      (groundSource && groundSource.enabled !== false)
+      || (colliderMesh && colliderMesh.enabled !== false)
+    )
+    if (!isWalkableProvider) {
+      continue
+    }
+    const root = objectMap.get(node.id)
+    if (!root) {
+      continue
+    }
+    root.traverse((child) => {
+      if (
+        !(child instanceof THREE.Mesh)
+        || visited.has(child)
+        || !child.geometry
+        || !isGuideRouteBuildingSurfaceObjectVisible(child)
+      ) {
+        return
+      }
+      visited.add(child)
+      guideRouteBuildingSurfaceObjectOwners.set(child, node.id)
+      guideRouteBuildingSurfaceObjects.push(child)
+    })
+  }
+  return guideRouteBuildingSurfaceObjects
+}
+
+function resolveGuideRouteBuildingSurfaceAlongRay(): {
+  point: THREE.Vector3
+  nodeId: string
+  distance: number
+} | null {
+  const objects = collectGuideRouteBuildingSurfaceObjects()
+  if (!objects.length) {
+    return null
+  }
+  const intersections = raycaster.intersectObjects(objects, false)
+  for (const intersection of intersections) {
+    const face = intersection.face
+    if (!face) {
+      continue
+    }
+    guideRouteBuildingSurfaceNormalMatrix.getNormalMatrix(intersection.object.matrixWorld)
+    guideRouteBuildingSurfaceNormal
+      .copy(face.normal)
+      .applyMatrix3(guideRouteBuildingSurfaceNormalMatrix)
+      .normalize()
+    // Only the walkable top side participates. Walls, ceilings viewed from
+    // below and decorative back faces are intentionally rejected.
+    if (guideRouteBuildingSurfaceNormal.dot(guideRouteBuildingSurfaceWorldUp)
+      < GUIDE_ROUTE_BUILDING_SURFACE_MIN_NORMAL_Y) {
+      continue
+    }
+    const ownerNodeId = guideRouteBuildingSurfaceObjectOwners.get(intersection.object) ?? null
+    if (!ownerNodeId) {
+      continue
+    }
+    return {
+      point: intersection.point.clone(),
+      nodeId: ownerNodeId,
+      distance: intersection.distance,
+    }
+  }
+  return null
+}
+
 function resolveGuideRouteSurfacePlacementPoint(
   event: PointerEvent,
   options?: { surfaceProviderNodeId?: string | null },
 ): {
   point: THREE.Vector3
   nodeId: string
-  surfaceProviderNodeId: string
+  surfaceProviderNodeId: string | null
 } | null {
   // Guide Route has an explicit landscape provider. Generic scene picking
   // traverses and sorts every scene intersection, which makes large DEM scenes
   // hundreds of milliseconds slower without improving this surface query.
+  if (!normalizedPointerGuard.setRayFromEvent(event)) {
+    return null
+  }
   const providers = collectGuideRouteSurfaceProviders(
     options?.surfaceProviderNodeId ?? null,
   )
-  if (!providers.length || !normalizedPointerGuard.setRayFromEvent(event)) {
-    return null
-  }
 
   let best: THREE.Vector3 | null = null
   let bestProviderNodeId: string | null = null
+  let bestSurfaceOwnerNodeId: string | null = null
   let bestDistance = Number.POSITIVE_INFINITY
   const candidate = new THREE.Vector3()
   for (const provider of providers) {
@@ -9776,12 +9871,20 @@ function resolveGuideRouteSurfacePlacementPoint(
       bestDistance = distance
       best = candidate.clone()
       bestProviderNodeId = provider.nodeId
+      bestSurfaceOwnerNodeId = provider.nodeId
     }
   }
-  return best && bestProviderNodeId
+  const buildingHit = resolveGuideRouteBuildingSurfaceAlongRay()
+  if (buildingHit && buildingHit.distance < bestDistance) {
+    bestDistance = buildingHit.distance
+    best = buildingHit.point
+    bestProviderNodeId = null
+    bestSurfaceOwnerNodeId = buildingHit.nodeId
+  }
+  return best
     ? {
       point: best,
-      nodeId: bestProviderNodeId,
+      nodeId: (bestSurfaceOwnerNodeId ?? bestProviderNodeId)!,
       surfaceProviderNodeId: bestProviderNodeId,
     }
     : null

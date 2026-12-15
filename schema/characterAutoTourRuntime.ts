@@ -172,7 +172,7 @@ function resolveCharacterForwardAxisOffsetRadians(forwardAxis: CharacterForwardA
   }
 }
 
-function resolveCharacterGroundOffsetY(props: CharacterControllerComponentProps): number {
+export function resolveCharacterGroundOffsetY(props: CharacterControllerComponentProps): number {
   const radius = Math.max(0.05, props.colliderRadius)
   const halfHeight = Math.max(radius, props.colliderHeight * 0.5)
   return Math.max(0, halfHeight - radius) + 0.02
@@ -226,6 +226,33 @@ function resolveCharacterSurfaceY(
     worldZ,
     facingYawRad,
   )?.point.y ?? fallbackY
+}
+
+const characterRouteProjectionPosition = new THREE.Vector3()
+
+export function resolveCharacterRouteFollowSample(options: {
+  points: readonly THREE.Vector3[]
+  loop: boolean
+  currentPosition: THREE.Vector3
+  groundOffsetY: number
+  lookaheadDistance: number
+  outLookaheadPoint?: THREE.Vector3
+  outClosestPoint?: THREE.Vector3
+}) {
+  // Route points describe the walkable surface. The character's origin may be
+  // above it, so project the ground position in full 3D. XZ-only projection
+  // aliases stacked floors that share the same footprint.
+  characterRouteProjectionPosition.copy(options.currentPosition)
+  characterRouteProjectionPosition.y -= options.groundOffsetY
+  return resolvePathFollowSample({
+    points: options.points,
+    loop: options.loop,
+    currentPosition: characterRouteProjectionPosition,
+    lookaheadDistance: options.lookaheadDistance,
+    mode: '3d',
+    outLookaheadPoint: options.outLookaheadPoint,
+    outClosestPoint: options.outClosestPoint,
+  })
 }
 
 function findClosestWaypointIndexXZ(
@@ -374,12 +401,12 @@ export class CharacterAutoTourRuntimeManager {
       minMeters: 1.1,
       maxMeters: 5.5,
     })
-    const sample = resolvePathFollowSample({
+    const sample = resolveCharacterRouteFollowSample({
       points: routeData.points,
       loop: routeData.evaluation.loop,
       currentPosition,
+      groundOffsetY: resolveCharacterGroundOffsetY(controllerProps),
       lookaheadDistance,
-      mode: 'xz',
       outLookaheadPoint: new THREE.Vector3(),
       outClosestPoint: new THREE.Vector3(),
     })
@@ -565,12 +592,12 @@ export class CharacterAutoTourRuntimeManager {
         const existingWindowMatchesRoute = entry.travelWindow
           && entry.sourceRouteWaypointCount === sourceRouteWaypointCount
         if (!existingWindowMatchesRoute) {
-          const projectionSample = resolvePathFollowSample({
+          const projectionSample = resolveCharacterRouteFollowSample({
             points: routeData.points,
             loop: routeData.evaluation.loop,
             currentPosition,
+            groundOffsetY: resolveCharacterGroundOffsetY(entry.controllerProps),
             lookaheadDistance: 0,
-            mode: 'xz',
           })
           const travelWindow = buildGuideRouteTravelWindow(
             routeData.evaluation,
@@ -614,12 +641,12 @@ export class CharacterAutoTourRuntimeManager {
         minMeters: 1.1,
         maxMeters: 5.5,
       })
-      const sample = resolvePathFollowSample({
+      const sample = resolveCharacterRouteFollowSample({
         points: activePoints,
         loop: activeLoop,
         currentPosition,
+        groundOffsetY,
         lookaheadDistance,
-        mode: 'xz',
         outLookaheadPoint: characterPathFollowLookaheadPoint,
       })
       if (!sample) {
@@ -685,6 +712,7 @@ export class CharacterAutoTourRuntimeManager {
         const endPoint = activePoints[activePoints.length - 1]!
         const endDistance = Math.hypot(
           currentPosition.x - endPoint.x,
+          currentPosition.y - groundOffsetY - endPoint.y,
           currentPosition.z - endPoint.z,
         )
         const arrivalDistance = Math.max(0.35, Math.min(1.25, speedMps * 0.2))

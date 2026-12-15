@@ -1079,6 +1079,75 @@ function isStopPositionLocked(stop: GuideRouteStop): boolean {
             :disabled="!componentEnabled"
             @update:model-value="(value) => updateTransition(transition.id, { behavior: { ...transition.behavior, sequenceId: String(value) } })"
           />
+          <v-switch
+            label="Require arrival at transfer exit"
+            color="primary"
+            density="compact"
+            hide-details
+            :model-value="Boolean(transition.arrival)"
+            :disabled="!componentEnabled"
+            @update:model-value="(value) => updateTransition(transition.id, {
+              arrival: value
+                ? { point: { x: 0, y: 0, z: 0 }, toleranceM: 0.75 }
+                : null,
+            })"
+          />
+          <template v-if="transition.arrival">
+            <div class="gr-tool-hint">
+              The sequence must move the character to this world-space exit. The tour waits for success and verifies the distance before continuing.
+            </div>
+            <div class="gr-grid gr-grid--four">
+              <v-text-field
+                v-for="axis in (['x', 'y', 'z'] as const)"
+                :key="axis"
+                :label="`Exit ${axis.toUpperCase()}`"
+                type="number"
+                density="compact"
+                variant="underlined"
+                hide-details
+                :model-value="transition.arrival.point[axis]"
+                :disabled="!componentEnabled"
+                @update:model-value="(value) => updateTransition(transition.id, {
+                  arrival: {
+                    ...transition.arrival!,
+                    point: {
+                      ...transition.arrival!.point,
+                      [axis]: Number(value) || 0,
+                    },
+                  },
+                })"
+              />
+              <v-text-field
+                label="Exit radius (m)"
+                type="number"
+                step="0.05"
+                density="compact"
+                variant="underlined"
+                hide-details
+                :model-value="transition.arrival.toleranceM"
+                :disabled="!componentEnabled"
+                @update:model-value="(value) => updateTransition(transition.id, {
+                  arrival: {
+                    ...transition.arrival!,
+                    toleranceM: Number(value) || 0.75,
+                  },
+                })"
+              />
+              <v-text-field
+                label="Timeout (ms, optional)"
+                type="number"
+                step="1000"
+                density="compact"
+                variant="underlined"
+                hide-details
+                :model-value="transition.timeoutMs ?? ''"
+                :disabled="!componentEnabled"
+                @update:model-value="(value) => updateTransition(transition.id, {
+                  timeoutMs: value === '' || value == null ? null : Number(value) || null,
+                })"
+              />
+            </div>
+          </template>
         </div>
       </template>
 

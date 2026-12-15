@@ -78,10 +78,25 @@ export type GuideRouteStop = {
   controlAnchorId?: string | null
 }
 
+export type GuideRouteTransferArrival = {
+  /** World-space ground position where the character must reappear after the transfer. */
+  point: Vector3Like
+  /** Horizontal/vertical acceptance radius around point, in metres. */
+  toleranceM: number
+}
+
 export type GuideRouteTransition = {
   id: string
   afterLegId: string
   behavior: GuideRouteBehaviorRef
+  /**
+   * Optional arrival contract for a facility transfer (lift, warp gate, etc.).
+   * When present, the tour only resumes after the performer reports success
+   * and the actor is actually inside this radius.
+   */
+  arrival?: GuideRouteTransferArrival | null
+  /** Optional upper bound for the transfer performance. */
+  timeoutMs?: number | null
 }
 
 export interface GuideRouteComponentProps {
@@ -282,6 +297,25 @@ function normalizeTransition(
     id: normalizeOptionalNodeId(candidate?.id) ?? `transition-${index + 1}`,
     afterLegId,
     behavior,
+    arrival: (() => {
+      const arrival = candidate?.arrival
+      if (!arrival || typeof arrival !== 'object') {
+        return null
+      }
+      const tolerance = Number(arrival.toleranceM)
+      return {
+        point: clampGuideRouteVector3(arrival.point),
+        toleranceM: Number.isFinite(tolerance)
+          ? Math.min(5, Math.max(0.1, tolerance))
+          : 0.75,
+      }
+    })(),
+    timeoutMs: (() => {
+      const timeout = Number(candidate?.timeoutMs)
+      return Number.isFinite(timeout)
+        ? Math.min(600_000, Math.max(1_000, timeout))
+        : null
+    })(),
   }
 }
 
