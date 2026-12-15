@@ -58,7 +58,7 @@ export function createScenerySchemaRuntimeVitePlugin(
       .sort()
     return {
       runtimeSource: createVirtualRuntimeSource(moduleNames, valueNames),
-      aggregatorSource: createVirtualAggregatorSource(moduleNames),
+      aggregatorSource: createVirtualAggregatorSource(moduleNames, imports.valueModules),
     }
   }
 
@@ -288,15 +288,46 @@ export default function ResourceCache(...args) {
 `
 }
 
-function createVirtualAggregatorSource(moduleNames: string[]): string {
-  const imports = moduleNames
-    .map((moduleName, index) => `
-import * as schemaModule${index} from ${JSON.stringify(resolveSchemaSourceSpecifier(moduleName))};`)
-    .join('')
-  const moduleValues = moduleNames.map((_, index) => `schemaModule${index}`).join(', ')
-  return `${imports}
+function createVirtualAggregatorSource(
+  moduleNames: string[],
+  valueModules: Map<string, string>,
+): string {
+  let valueIndex = 0
+  const imports: string[] = []
+  const assignments: string[] = []
 
-export const runtime = Object.assign(Object.create(null), ${moduleValues});
+  for (const moduleName of moduleNames) {
+    const valueNames = [...valueModules.entries()]
+      .filter(([, importedFrom]) => importedFrom === moduleName)
+      .map(([name]) => name)
+      .sort()
+    const specifier = JSON.stringify(resolveSchemaSourceSpecifier(moduleName))
+
+    // A namespace import makes Rollup retain every export of every schema module,
+    // even when the scenery runtime imports only one symbol from that module. In
+    // mini-program builds that retained dead code and pushed pages/scenery-schema
+    // over WeChat's 2 MB subpackage limit. Keep the facade contract (a runtime
+    // object containing the statically discovered value imports), but import only
+    // those values so Rollup can tree-shake the rest.
+    if (valueNames.length === 0) {
+      imports.push(`import ${specifier};`)
+      continue
+    }
+
+    const namedImports = valueNames.map((name) => {
+      const localName = `schemaValue${valueIndex}`
+      valueIndex += 1
+      assignments.push(`runtime[${JSON.stringify(name)}] = ${localName};`)
+      return name === 'default' ? `default as ${localName}` : `${name} as ${localName}`
+    })
+    imports.push(`import { ${namedImports.join(', ')} } from ${specifier};`)
+  }
+
+  return `${imports.join('\n')}
+
+const runtime = Object.create(null);
+${assignments.join('\n')}
+export { runtime };
 `
 }
 
