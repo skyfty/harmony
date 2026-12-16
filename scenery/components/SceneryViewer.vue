@@ -176,8 +176,13 @@
           >
             <view
               class="viewer-punch-summary__heart"
-              :class="{ 'is-checked': item.checked }"
+              :class="{
+                'is-checked': item.checked,
+                'is-tapped': tappedHeartNodeId === item.nodeId,
+                'is-punching': pumpingHeartNodeId === item.nodeId,
+              }"
               role="button"
+              hover-class="none"
               tabindex="0"
               :aria-label="scenicSpotHeartAriaLabel(item.nodeId, item.checked)"
               :aria-expanded="selectedGuideSpotNodeId === item.nodeId && guideWaypointMenuOpen"
@@ -5040,6 +5045,11 @@ const guideWaypointMenuLoading = ref(false);
 const guideWaypointMenuItems = ref<GuideWaypointMenuItem[]>([]);
 const guideWaypointMenuContextRevision = ref(0);
 const selectedGuideSpotNodeId = ref<string | null>(null);
+const tappedHeartNodeId = ref<string | null>(null);
+const pumpingHeartNodeId = ref<string | null>(null);
+let heartTapAnimationTimer: ReturnType<typeof setTimeout> | null = null;
+let heartPumpAnimationTimer: ReturnType<typeof setTimeout> | null = null;
+let heartTapAnimationToken = 0;
 type ActiveGuideRouteJourney = {
   plan: GuideRouteJourneyPlan;
   spanIndex: number;
@@ -12096,7 +12106,58 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
   guideWaypointMenuLoading.value = false;
 }
 
+function triggerHeartTapAnimation(nodeId: string): void {
+  heartTapAnimationToken += 1
+  const token = heartTapAnimationToken
+  if (heartTapAnimationTimer !== null) {
+    clearTimeout(heartTapAnimationTimer)
+    heartTapAnimationTimer = null
+  }
+  tappedHeartNodeId.value = null
+  void nextTick(() => {
+    if (token !== heartTapAnimationToken) {
+      return
+    }
+    tappedHeartNodeId.value = nodeId
+    heartTapAnimationTimer = setTimeout(() => {
+      if (token === heartTapAnimationToken) {
+        tappedHeartNodeId.value = null
+        heartTapAnimationTimer = null
+      }
+    }, 260)
+  })
+}
+
+function triggerHeartPumpAnimation(nodeId: string): void {
+  if (heartPumpAnimationTimer !== null) {
+    clearTimeout(heartPumpAnimationTimer)
+  }
+  if (tappedHeartNodeId.value === nodeId) {
+    tappedHeartNodeId.value = null
+  }
+  pumpingHeartNodeId.value = nodeId
+  heartPumpAnimationTimer = setTimeout(() => {
+    pumpingHeartNodeId.value = null
+    heartPumpAnimationTimer = null
+  }, 620)
+}
+
+function clearHeartAnimations(): void {
+  heartTapAnimationToken += 1
+  if (heartTapAnimationTimer !== null) {
+    clearTimeout(heartTapAnimationTimer)
+    heartTapAnimationTimer = null
+  }
+  if (heartPumpAnimationTimer !== null) {
+    clearTimeout(heartPumpAnimationTimer)
+    heartPumpAnimationTimer = null
+  }
+  tappedHeartNodeId.value = null
+  pumpingHeartNodeId.value = null
+}
+
 function handleScenicSpotHeartTap(nodeId: string): void {
+  triggerHeartTapAnimation(nodeId)
   if (!guideWaypointMenuVisible.value || watchExclusiveUiActive.value) {
     return;
   }
@@ -26987,6 +27048,12 @@ function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }
     });
   }
   if (punchNodeIds.has(event.nodeId)) {
+    if (
+      !wasAlreadyPunched
+      && scenicSpotHearts.value.some((item) => item.nodeId === event.nodeId)
+    ) {
+      triggerHeartPumpAnimation(event.nodeId)
+    }
     const sceneId = resolveActivePunchSceneId();
     browserStoredPunchedNodeIds.value = sceneId
       ? mergeStoredPunchedNodeId(sceneId, event.nodeId)
@@ -30897,6 +30964,7 @@ function cleanupRuntime(): void {
   }
   clearBehaviorSounds();
   resetInfoBoardOverlay();
+  clearHeartAnimations();
   resetSceneDownloadState();
   resetGltfParseWorkerPool();
   runtimePrefabSourceCache.clear();
@@ -31861,6 +31929,63 @@ onUnmounted(() => {
   position: relative;
   width: 96rpx;
   height: 96rpx;
+  outline: none;
+  transform-origin: center;
+  will-change: transform;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.viewer-punch-summary__slot,
+.viewer-punch-summary__hearts,
+.viewer-punch-summary,
+.viewer-punch-summary__heart-image {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.viewer-punch-summary__heart.is-tapped {
+  animation: viewer-heart-tap 0.24s cubic-bezier(0.2, 0.8, 0.25, 1) both;
+}
+
+.viewer-punch-summary__heart.is-punching {
+  animation: viewer-heart-punch 0.58s cubic-bezier(0.22, 0.8, 0.25, 1) both;
+}
+
+@keyframes viewer-heart-tap {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.24);
+  }
+  72% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes viewer-heart-punch {
+  0% {
+    transform: scale(1);
+  }
+  22% {
+    transform: scale(1.28);
+  }
+  42% {
+    transform: scale(0.92);
+  }
+  62% {
+    transform: scale(1.18);
+  }
+  80% {
+    transform: scale(0.97);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
 .viewer-punch-summary__heart-image {
@@ -31869,6 +31994,7 @@ onUnmounted(() => {
   display: block;
   width: 100%;
   height: 100%;
+  pointer-events: none;
   -webkit-user-drag: none;
 }
 
