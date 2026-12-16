@@ -74,6 +74,8 @@ export type GuideRouteStop = {
   anchor: Vector3Like
   legId: string
   behavior: GuideRouteBehaviorRef | null
+  /** Optional one-to-one link to the punch node represented by this scenic spot. */
+  punchNodeId?: string | null
   /** Links a stop on an authored path to one of that leg's control anchors. */
   controlAnchorId?: string | null
 }
@@ -278,6 +280,7 @@ function normalizeStop(
     anchor,
     legId,
     behavior: normalizeBehaviorRef(candidate.behavior),
+    punchNodeId: normalizeOptionalNodeId(candidate.punchNodeId),
     controlAnchorId,
   }
 }
@@ -367,6 +370,7 @@ export function cloneGuideRouteComponentProps(
       ...stop,
       anchor: { ...stop.anchor },
       behavior: stop.behavior ? { ...stop.behavior } : null,
+      punchNodeId: stop.punchNodeId ?? null,
       controlAnchorId: stop.controlAnchorId ?? null,
     })),
     transitions: props.transitions.map((transition) => ({

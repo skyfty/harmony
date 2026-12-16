@@ -1395,3 +1395,107 @@ export function buildGuideRouteJourneySpanWindow(
     },
   }
 }
+
+export type GuideRouteRecoveryCandidate = {
+  entryDistanceM: number
+  approachDistanceM: number
+  travelWindow: GuideRouteTravelWindow
+}
+
+const GUIDE_ROUTE_RECOVERY_MIN_APPROACH_M = 0.75
+const GUIDE_ROUTE_RECOVERY_STEP_M = 0.75
+const GUIDE_ROUTE_RECOVERY_MAX_APPROACH_M = 18
+
+/**
+ * Builds target-side walking windows, nearest first. A recovery window keeps
+ * enough of the forward route to reach the stop through normal stop events.
+ */
+export function buildGuideRouteRecoveryCandidates(
+  plan: GuideRouteJourneyPlan,
+): GuideRouteRecoveryCandidate[] {
+  const spanIndex = plan.controlSpans.length - 1
+  const span = plan.controlSpans[spanIndex]
+  if (!span || span.actorKind !== 'character') {
+    return []
+  }
+  const destinationStop = plan.route.stops.find((stop) => (
+    stop.routeNodeId === plan.targetRouteNodeId
+    && stop.definition.id === plan.targetStopId
+  ))
+  if (!destinationStop) {
+    return []
+  }
+  const targetDistance = Math.max(span.startDistance, Math.min(span.endDistance, destinationStop.routeDistance))
+  const maximumApproach = Math.min(
+    GUIDE_ROUTE_RECOVERY_MAX_APPROACH_M,
+    targetDistance - span.startDistance,
+  )
+  const entryDistances: number[] = []
+  for (
+    let approach = GUIDE_ROUTE_RECOVERY_MIN_APPROACH_M;
+    approach <= maximumApproach + 1e-4;
+    approach += GUIDE_ROUTE_RECOVERY_STEP_M
+  ) {
+    entryDistances.push(Math.max(span.startDistance, targetDistance - approach))
+  }
+  if (
+    maximumApproach > 1e-4
+    && entryDistances.every((distance) => Math.abs(distance - span.startDistance) > 1e-4)
+  ) {
+    entryDistances.push(span.startDistance)
+  }
+
+  const candidates: GuideRouteRecoveryCandidate[] = []
+  const seen = new Set<number>()
+  for (const entryDistanceM of entryDistances) {
+    const key = Math.round(entryDistanceM * 1000)
+    if (seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    const route = sliceJourneyRoute(
+      plan.route,
+      entryDistanceM,
+      span.endDistance,
+      destinationStop,
+    )
+    if (!route || route.totalLength <= 1e-4) {
+      continue
+    }
+    candidates.push({
+      entryDistanceM,
+      approachDistanceM: targetDistance - entryDistanceM,
+      travelWindow: {
+        destinationStopId: destinationStop.definition.id,
+        direction: 1,
+        startDistance: 0,
+        endDistance: route.totalLength,
+        route,
+        network: {
+          entryRouteNodeId: plan.targetRouteNodeId,
+          entryActorKind: 'character',
+          snapDistanceM: 0,
+          travelDistanceM: route.totalLength,
+          switchCount: 0,
+          sourceRouteNodeIds: [plan.targetRouteNodeId],
+          sourceSignature: plan.sourceSignature,
+          segments: [{
+            routeNodeId: plan.targetRouteNodeId,
+            startDistance: entryDistanceM,
+            endDistance: span.endDistance,
+            direction: 1,
+            actorKind: 'character',
+            lengthM: route.totalLength,
+          }],
+          controlSpans: [{
+            actorKind: 'character',
+            startDistance: 0,
+            endDistance: route.totalLength,
+          }],
+          handoffs: [],
+        },
+      },
+    })
+  }
+  return candidates
+}

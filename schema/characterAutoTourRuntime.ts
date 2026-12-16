@@ -27,6 +27,7 @@ import {
 } from './guideRouteRuntime'
 import {
   buildGuideRouteTravelWindow,
+  resolveGuideRouteSpeedMultiplier,
   type GuideRouteTourTargetOptions,
   type GuideRouteTravelWindow,
 } from './guideRouteTourTarget'
@@ -73,6 +74,13 @@ export type CharacterAutoTourRouteSnapResult = {
   yaw: number
   travelWindow: GuideRouteTravelWindow | null
   targetReached: boolean
+}
+
+export type CharacterAutoTourTargetProgress = {
+  traveledM: number
+  remainingM: number
+  totalM: number
+  paused: boolean
 }
 
 export type CharacterAutoTourRuntimeHost = {
@@ -368,6 +376,21 @@ export class CharacterAutoTourRuntimeManager {
     return this.entries.get(nodeId)?.lastInput ?? null
   }
 
+  getTargetProgress(nodeId: string): CharacterAutoTourTargetProgress | null {
+    const entry = this.entries.get(nodeId)
+    const totalM = entry?.travelWindow?.route.totalLength ?? 0
+    if (!entry?.travelWindow || !(totalM > 0)) {
+      return null
+    }
+    const traveledM = Math.max(0, Math.min(totalM, entry.lastRouteDistance))
+    return {
+      traveledM,
+      remainingM: Math.max(0, totalM - traveledM),
+      totalM,
+      paused: this.pausedNodeIds.has(nodeId) || entry.pendingTransitionId !== null,
+    }
+  }
+
   resolveRouteSnap(
     host: CharacterAutoTourRuntimeHost,
     nodeId: string,
@@ -394,8 +417,9 @@ export class CharacterAutoTourRuntimeManager {
       return null
     }
     const currentPosition = getObjectWorldPosition(object, new THREE.Vector3())
+    const speedMultiplier = resolveGuideRouteSpeedMultiplier(target)
     const lookaheadDistance = resolvePathFollowLookaheadDistance({
-      speedMps: tourProps.speedMps,
+      speedMps: tourProps.speedMps * speedMultiplier,
       baseMeters: 1.4,
       speedGain: 0.35,
       minMeters: 1.1,
@@ -633,7 +657,8 @@ export class CharacterAutoTourRuntimeManager {
 
       const controllerProps = entry.controllerProps ?? clampCharacterControllerComponentProps(null)
       const groundOffsetY = resolveCharacterGroundOffsetY(controllerProps)
-      const baseSpeedMps = Math.max(0, entry.props.speedMps)
+      const speedMultiplier = resolveGuideRouteSpeedMultiplier(entry.target)
+      const baseSpeedMps = Math.max(0, entry.props.speedMps) * speedMultiplier
       const lookaheadDistance = resolvePathFollowLookaheadDistance({
         speedMps: baseSpeedMps,
         baseMeters: 1.4,
@@ -673,7 +698,7 @@ export class CharacterAutoTourRuntimeManager {
         0,
         Math.min(
           baseSpeedMps,
-          progressLeg?.speedProfile.cruiseSpeedMps ?? baseSpeedMps,
+          (progressLeg?.speedProfile.cruiseSpeedMps ?? entry.props.speedMps) * speedMultiplier,
         ),
       )
       const speedAlpha = 1 - Math.exp(-Math.max(0, deltaSeconds) / 0.55)

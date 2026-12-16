@@ -551,11 +551,15 @@ import { resolveGuideRouteTransferArrivalStatus } from '@schema/guideRouteTransf
 import { resolveCharacterGroundOffsetY } from '@schema/characterAutoTourRuntime'
 import {
   GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
+  buildGuideRouteRecoveryCandidates,
   buildGuideRouteJourneySpanWindow,
   planGuideRouteJourney,
   type GuideRouteJourneyActor,
   type GuideRouteJourneyPlan,
 } from '@schema/motion'
+import {
+  advanceGuideRouteRecoveryMonitor,
+} from '@schema/guideRouteRecoveryMonitor'
 import {
   collectGuideRouteDestinations,
   type GuideRouteDestination,
@@ -2504,6 +2508,10 @@ const guideWaypointMenuContextRevision = ref(0)
 type ActiveGuideRouteJourney = {
 	plan: GuideRouteJourneyPlan
 	spanIndex: number
+	recoveryAttempts: number
+	monitorNodeId: string | null
+	monitorAnchorM: number
+	monitorStalledSeconds: number
 }
 let activeGuideRouteJourney: ActiveGuideRouteJourney | null = null
 let guideRouteJourneyActivationTimer: number | null = null
@@ -5162,6 +5170,9 @@ async function activateActiveGuideRouteJourneySpan(spanIndex: number): Promise<v
 		return
 	}
 	journey.spanIndex = spanIndex
+	journey.monitorNodeId = span.actorKind === 'character' ? span.actorNodeId : null
+	journey.monitorAnchorM = 0
+	journey.monitorStalledSeconds = 0
 	if (span.actorKind === 'vehicle') {
 		characterPlayerControlNodeIdOverride.value = null
 		resetCharacterControlInputs()
@@ -5209,6 +5220,97 @@ function handleActiveGuideRouteJourneyTerminal(nodeId: string, reason: string): 
 	guideRouteJourneyActivationRetryCount = 0
 	scheduleActiveGuideRouteJourneySpan(journey, nextSpanIndex)
 	return true
+}
+
+const GUIDE_ROUTE_RECOVERY_MAX_ATTEMPTS = 4
+
+function failActiveGuideRouteJourneyRecovery(
+	journey: ActiveGuideRouteJourney,
+	message: string,
+): void {
+	if (activeGuideRouteJourney !== journey) {
+		return
+	}
+	const span = journey.plan.controlSpans[journey.spanIndex]
+	activeGuideRouteJourney = null
+	if (span?.actorKind === 'character') {
+		takeOverCharacterAutoTourForManualInput(span.actorNodeId, { resetInput: true })
+	}
+	appendWarningMessage(message)
+}
+
+function recoverActiveGuideRouteJourney(journey: ActiveGuideRouteJourney): void {
+	if (activeGuideRouteJourney !== journey) {
+		return
+	}
+	const candidates = buildGuideRouteRecoveryCandidates(journey.plan)
+		.slice(0, GUIDE_ROUTE_RECOVERY_MAX_ATTEMPTS)
+	const candidate = candidates[journey.recoveryAttempts]
+	const finalSpanIndex = journey.plan.controlSpans.length - 1
+	const finalSpan = journey.plan.controlSpans[finalSpanIndex]
+	if (!candidate || !finalSpan || finalSpan.actorKind !== 'character') {
+		failActiveGuideRouteJourneyRecovery(
+			journey,
+			'没有可用的步行导航路线，已恢复手动控制。',
+		)
+		return
+	}
+	journey.recoveryAttempts += 1
+	journey.spanIndex = finalSpanIndex
+	journey.monitorNodeId = finalSpan.actorNodeId
+	journey.monitorAnchorM = 0
+	journey.monitorStalledSeconds = 0
+	if (guideRouteJourneyActivationTimer !== null) {
+		window.clearTimeout(guideRouteJourneyActivationTimer)
+		guideRouteJourneyActivationTimer = null
+	}
+	guideWaypointMenuContextRevision.value += 1
+	pendingVehicleDriveEvent.value = buildGuideAutoTourDriveEvent(finalSpan.actorNodeId)
+	void startAutoTourForActor(finalSpan.actorNodeId, {
+		routeNodeId: journey.plan.targetRouteNodeId,
+		destinationStopId: candidate.travelWindow.destinationStopId,
+		travelWindow: candidate.travelWindow,
+	})
+	if (
+		activeGuideRouteJourney === journey
+		&& !activeCharacterAutoTourNodeIds.has(finalSpan.actorNodeId)
+	) {
+		failActiveGuideRouteJourneyRecovery(
+			journey,
+			'无法启动恢复后的步行导航，已恢复手动控制。',
+		)
+	}
+}
+
+function updateActiveGuideRouteJourneyRecovery(delta: number): void {
+	const journey = activeGuideRouteJourney
+	const span = journey?.plan.controlSpans[journey.spanIndex]
+	if (
+		!journey
+		|| !span
+		|| span.actorKind !== 'character'
+		|| journey.monitorNodeId !== span.actorNodeId
+		|| autoTourPaused.value
+	) {
+		if (journey) {
+			journey.monitorStalledSeconds = 0
+		}
+		return
+	}
+	const progress = characterAutoTourRuntime.getTargetProgress(span.actorNodeId)
+	if (!progress) {
+		journey.monitorStalledSeconds = 0
+		return
+	}
+	const next = advanceGuideRouteRecoveryMonitor({
+		anchorM: journey.monitorAnchorM,
+		stalledSeconds: journey.monitorStalledSeconds,
+	}, progress, delta)
+	journey.monitorAnchorM = next.state.anchorM
+	journey.monitorStalledSeconds = next.state.stalledSeconds
+	if (next.triggered) {
+		recoverActiveGuideRouteJourney(journey)
+	}
 }
 
 function handleActiveGuideRouteJourneyStop(
@@ -10094,6 +10196,7 @@ function updateCharacterPathFollow(delta: number): void {
 			))
 		},
 	}, delta)
+	updateActiveGuideRouteJourneyRecovery(delta)
 }
 
 function resetBehaviorProximity(): void {
@@ -13138,7 +13241,14 @@ async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Pr
 		characterPlayerControlNodeIdOverride.value = null
 		resetCharacterControlInputs()
 	}
-	activeGuideRouteJourney = { plan, spanIndex: 0 }
+	activeGuideRouteJourney = {
+		plan,
+		spanIndex: 0,
+		recoveryAttempts: 0,
+		monitorNodeId: null,
+		monitorAnchorM: 0,
+		monitorStalledSeconds: 0,
+	}
 	await activateActiveGuideRouteJourneySpan(0)
 }
 

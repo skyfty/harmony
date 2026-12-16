@@ -5,6 +5,8 @@ export type CheckinHeartItem = {
   checked: boolean
 }
 
+export type ScenicSpotHeartItem = CheckinHeartItem
+
 function normalizeNodeIds(nodeIds: Iterable<string> | null | undefined): string[] {
   const normalized = new Set<string>()
   if (!nodeIds) {
@@ -31,6 +33,24 @@ export function resolveCheckinHeartItems(
     nodeId,
     checked: completed.has(nodeId),
   }))
+}
+
+export function resolveScenicSpotHeartItems(
+  spots: ReadonlyArray<{ punchNodeId: string }> | null | undefined,
+  punchedNodeIds: Iterable<string> | null | undefined,
+): ScenicSpotHeartItem[] {
+  const completed = new Set(normalizeNodeIds(punchedNodeIds))
+  const seen = new Set<string>()
+  const items: ScenicSpotHeartItem[] = []
+  for (const spot of spots ?? []) {
+    const nodeId = typeof spot?.punchNodeId === 'string' ? spot.punchNodeId.trim() : ''
+    if (!nodeId || seen.has(nodeId)) {
+      continue
+    }
+    seen.add(nodeId)
+    items.push({ nodeId, checked: completed.has(nodeId) })
+  }
+  return items
 }
 
 export function resolveCheckinHeartRowCount(

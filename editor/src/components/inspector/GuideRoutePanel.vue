@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { storeToRefs } from 'pinia'
 import { useSceneStore } from '@/stores/sceneStore'
 import { useAssetCacheStore } from '@/stores/assetCacheStore'
-import type { SceneNodeComponentState } from '@schema/core'
+import type { SceneNode, SceneNodeComponentState } from '@schema/core'
 import {
   BEHAVIOR_COMPONENT_TYPE,
   GUIDE_ROUTE_COMPONENT_TYPE,
@@ -23,9 +23,17 @@ import {
 import {
   getProceduralLandscapeGuideRouteSurfaceState,
 } from '@schema/proceduralLandscape/runtime'
+import {
+  collectGuideRoutePunchAssignments,
+  collectGuideRoutePunchTargets,
+  collectGuideRouteScenicSpots,
+  isGuideRoutePunchTargetNode,
+  type GuideRouteScenicSpotIssue,
+} from '@schema/guideRouteScenicSpots'
 import { collectPerformSequenceOptions } from '@schema/behaviors/sequenceOptions'
 import type { ProjectAsset } from '@/types/project-asset'
 import AssetPickerDialog from '@/components/common/AssetPickerDialog.vue'
+import NodePicker from '@/components/common/NodePicker.vue'
 import { ASSET_DRAG_MIME } from '@/components/editor/constants'
 import { findGuideRoutePathHandle } from '@/utils/guideRouteEditPolicy'
 import {
@@ -53,6 +61,7 @@ const deleteStopDialogVisible = ref(false)
 const pendingDeleteStopId = ref<string | null>(null)
 const snackbarVisible = ref(false)
 const snackbarText = ref('')
+const hiddenStopNameIds = reactive(new Set<string>())
 const fieldDrafts = reactive(new Map<string, string>())
 
 const guideRouteComponent = computed(() => {
@@ -79,6 +88,64 @@ const pendingDeleteStop = computed(() => (
     ? guideRouteProps.value?.stops.find((stop) => stop.id === pendingDeleteStopId.value) ?? null
     : null
 ))
+const scenicSpotCatalog = computed(() => collectGuideRouteScenicSpots(sceneStore.nodes))
+const punchAssignmentOwners = computed(() => {
+  const owners = new Map<string, Set<string>>()
+  for (const assignment of collectGuideRoutePunchAssignments(sceneStore.nodes)) {
+    const ownerKey = `${assignment.routeNodeId}:${assignment.stopId}`
+    const nodeOwners = owners.get(assignment.punchNodeId) ?? new Set<string>()
+    nodeOwners.add(ownerKey)
+    owners.set(assignment.punchNodeId, nodeOwners)
+  }
+  return owners
+})
+const stopIssueByKey = computed(() => {
+  const issues = new Map<string, GuideRouteScenicSpotIssue>()
+  for (const issue of scenicSpotCatalog.value.issues) {
+    issues.set(`${issue.routeNodeId}:${issue.stopId}`, issue)
+  }
+  return issues
+})
+
+function stopPunchIssue(stop: GuideRouteStop): GuideRouteScenicSpotIssue | null {
+  const routeNodeId = selectedNode.value?.id
+  return routeNodeId
+    ? stopIssueByKey.value.get(`${routeNodeId}:${stop.id}`) ?? null
+    : null
+}
+
+function stopPunchStatus(stop: GuideRouteStop): string {
+  const issue = stopPunchIssue(stop)
+  if (issue?.code === 'missing-punch-node') {
+    return '关联的打卡节点已不存在，此站点不会显示红心。'
+  }
+  if (issue?.code === 'missing-punch-capability') {
+    return '关联节点没有可用的打卡行为，此站点不会显示红心。'
+  }
+  if (issue?.code === 'duplicate-punch-association') {
+    return '这个打卡节点还关联了其他站点。请保留一个关联，重复站点不会显示红心。'
+  }
+  const target = collectGuideRoutePunchTargets(sceneStore.nodes)
+    .find((entry) => entry.nodeId === stop.punchNodeId)
+  if (target) {
+    return `已关联打卡节点：${target.nodeName}`
+  }
+  return '未关联打卡点，此站点不会显示在景点红心栏中。'
+}
+
+function isStopPunchNodePickable(stop: GuideRouteStop, node: SceneNode): boolean {
+  if (!isGuideRoutePunchTargetNode(node)) {
+    return false
+  }
+  const routeNodeId = selectedNode.value?.id
+  if (!routeNodeId) {
+    return false
+  }
+  const owners = punchAssignmentOwners.value.get(node.id)
+  return !owners
+    || owners.size === 0
+    || (owners.size === 1 && owners.has(`${routeNodeId}:${stop.id}`))
+}
 
 function fieldDraftKey(owner: readonly (string | number)[], field: string): string {
   return buildGuideRouteInputDraftKey(
@@ -309,6 +376,15 @@ function commitStopName(stop: GuideRouteStop): void {
   }
 }
 
+function setStopNameVisible(stop: GuideRouteStop, visible: boolean): void {
+  if (visible) {
+    hiddenStopNameIds.delete(stop.id)
+    return
+  }
+  commitStopName(stop)
+  hiddenStopNameIds.add(stop.id)
+}
+
 function addPathAnchor(leg: GuidePathRouteLeg): void {
   const previous = leg.anchors[leg.anchors.length - 1] ?? { x: 0, y: 0, z: 0 }
   updatePathAnchors(leg, [
@@ -420,6 +496,7 @@ function confirmDeleteStop(): void {
   for (const field of ['name', 'x', 'y', 'z']) {
     clearFieldInputValue(stopFieldKey(stopId, field))
   }
+  hiddenStopNameIds.delete(stopId)
   if (sceneStore.removeGuideRouteStopWithLinks(nodeId, stopId)) {
     snackbarText.value = '停靠点已删除，图片资产仍保留在资源库。'
     snackbarVisible.value = true
@@ -433,6 +510,11 @@ function setStopBehavior(stop: GuideRouteStop, nodeId: string): void {
       ? { nodeId, sequenceId: options[0].sequenceId }
       : null,
   })
+}
+
+function setStopPunchNode(stop: GuideRouteStop, nodeId: unknown): void {
+  const normalized = typeof nodeId === 'string' ? nodeId.trim() : ''
+  updateStop(stop.id, { punchNodeId: normalized || null })
 }
 
 function updateStopBehavior(stop: GuideRouteStop, patch: Partial<GuideRouteBehaviorRef>): void {
@@ -950,7 +1032,16 @@ function isStopPositionLocked(stop: GuideRouteStop): boolean {
           @drop="handleStopDrop($event, stop)"
         >
           <div class="gr-card-head">
+            <v-checkbox
+              :model-value="!hiddenStopNameIds.has(stop.id)"
+              density="compact"
+              hide-details
+              aria-label="显示或隐藏名称"
+              @update:model-value="(value) => setStopNameVisible(stop, Boolean(value))"
+            />
             <v-text-field
+              v-if="!hiddenStopNameIds.has(stop.id)"
+              class="gr-stop-name-field"
               label="Name"
               density="compact"
               variant="underlined"
@@ -961,6 +1052,7 @@ function isStopPositionLocked(stop: GuideRouteStop): boolean {
               @blur="commitStopName(stop)"
               @keydown.enter.prevent.stop="commitStopName(stop)"
             />
+            <v-spacer v-else />
             <v-btn
               icon
               size="x-small"
@@ -1047,6 +1139,27 @@ function isStopPositionLocked(stop: GuideRouteStop): boolean {
             :disabled="!componentEnabled"
             @update:model-value="(value) => updateStopBehavior(stop, { sequenceId: String(value) })"
           />
+          <div class="gr-stop-punch-picker">
+            <div class="gr-stop-punch-picker__label">
+              关联打卡节点（景点红心）
+            </div>
+            <NodePicker
+              :model-value="stop.punchNodeId?.trim() || null"
+              owner="guide-route-punch-target"
+              placeholder="选择 Punch 节点"
+              pick-hint="选择 Punch 节点"
+              selection-hint="不能选择已被其他站点关联的节点"
+              :disabled="!componentEnabled"
+              :accept-node="(node) => isStopPunchNodePickable(stop, node)"
+              @update:model-value="(value) => setStopPunchNode(stop, value)"
+            />
+          </div>
+          <div
+            class="gr-stop-punch-status"
+            :class="{ 'is-valid': !stopPunchIssue(stop) && Boolean(stop.punchNodeId?.trim()) }"
+          >
+            {{ stopPunchStatus(stop) }}
+          </div>
         </div>
 
         <div class="gr-section-title">Transitions</div>
@@ -1255,6 +1368,29 @@ function isStopPositionLocked(stop: GuideRouteStop): boolean {
   font-size: 0.7rem;
 }
 
+.gr-stop-punch-status {
+  margin-top: 4px;
+  color: #f0b76a;
+  font-size: 0.7rem;
+  line-height: 1.4;
+}
+
+.gr-stop-punch-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+}
+
+.gr-stop-punch-picker__label {
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.72rem;
+}
+
+.gr-stop-punch-status.is-valid {
+  color: rgba(255, 255, 255, 0.62);
+}
+
 .gr-section-title {
   margin: 0.8rem 0 0.45rem;
   font-size: 0.78rem;
@@ -1273,6 +1409,15 @@ function isStopPositionLocked(stop: GuideRouteStop): boolean {
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.025);
+}
+
+.gr-stop-card .gr-card-head :deep(.v-selection-control) {
+  flex: 0 0 auto;
+}
+
+.gr-stop-name-field {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .gr-grid {

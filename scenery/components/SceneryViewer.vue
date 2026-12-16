@@ -157,153 +157,141 @@
         </view>
       </view>
       <view
-        v-if="punchTotalCount > 0"
+        v-if="scenicSpotHearts.length"
         class="viewer-punch-summary"
-        :class="{
-          'is-actionable': punchSummaryActionable,
-          'is-open': punchSummaryActionable && guideWaypointMenuOpen,
-        }"
         :style="punchSummaryStyle"
-        :role="punchSummaryActionable ? 'button' : 'status'"
-        :tabindex="punchSummaryActionable ? 0 : -1"
-        :aria-label="punchSummaryAriaLabel"
-        :aria-expanded="punchSummaryActionable ? guideWaypointMenuOpen : undefined"
-        :aria-controls="punchSummaryActionable ? 'viewer-waypoint-menu-panel' : undefined"
+        role="group"
+        :aria-label="scenicSpotHeartsAriaLabel"
         data-control-skip="guide-waypoints"
-        @tap.stop.prevent="handlePunchSummaryTap"
-        @keydown.enter.prevent="handlePunchSummaryTap"
-        @keydown.space.prevent="handlePunchSummaryTap"
+        @tap="closeGuideWaypointMenu"
       >
         <view
           class="viewer-punch-summary__hearts"
           :style="punchHeartGridStyle"
-          aria-hidden="true"
         >
           <view
-            v-for="item in punchHeartItems"
+            v-for="item in scenicSpotHearts"
             :key="item.nodeId"
-            class="viewer-punch-summary__heart"
-            :class="{ 'is-checked': item.checked }"
+            class="viewer-punch-summary__slot"
           >
-            <image
-              class="viewer-punch-summary__heart-image viewer-punch-summary__heart-image--base"
-              :src="checkinHeartYellowIcon"
-              mode="aspectFit"
-              draggable="false"
-            />
-            <image
-              v-if="item.checked"
-              class="viewer-punch-summary__heart-image viewer-punch-summary__heart-image--checked"
-              :src="checkinHeartRedIcon"
-              mode="aspectFit"
-              draggable="false"
-            />
-          </view>
-        </view>
-      </view>
-      <view
-        v-if="guideWaypointMenuOpen && guideWaypointMenuVisible && !watchExclusiveUiActive"
-        class="viewer-waypoint-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label="选择景点导航目标"
-        data-control-skip="guide-waypoints"
-      >
-        <view
-          class="viewer-waypoint-sheet__backdrop"
-          data-control-skip="guide-waypoints"
-          @tap="closeGuideWaypointMenu"
-          @touchmove.stop.prevent
-        ></view>
-        <view
-          id="viewer-waypoint-menu-panel"
-          class="viewer-waypoint-sheet__panel"
-          data-control-skip="guide-waypoints"
-          @wheel.prevent="handleGuideWaypointWheel"
-          @mousedown="handleGuideWaypointMouseDown"
-          @touchstart="handleGuideWaypointTouchStart"
-          @dragstart.prevent
-          @tap.stop
-        >
-          <view class="viewer-waypoint-sheet__handle" aria-hidden="true"></view>
-          <scroll-view
-            scroll-x
-            direction="horizontal"
-            enable-flex
-            class="viewer-waypoint-sheet__list"
-            :show-scrollbar="false"
-            data-control-skip="guide-waypoints"
-          >
-            <view class="viewer-waypoint-sheet__grid">
-              <view
-                v-for="item in guideWaypointMenuItems"
-                :key="`${item.routeNodeId}:${item.stopId}`"
-                class="viewer-waypoint-sheet__card"
-                :class="{
-                  'is-unavailable': isGuideWaypointMenuItemDisabled(item),
-                  'is-loading': item.loading,
-                }"
-                role="button"
-                :tabindex="isGuideWaypointMenuItemDisabled(item) ? -1 : 0"
-                :aria-disabled="isGuideWaypointMenuItemDisabled(item)"
-                :aria-label="`${item.stopName}，${guideWaypointTravelModeLabel(item)}`"
-                data-control-skip="guide-waypoints"
-                @tap.stop.prevent="handleGuideWaypointSelect(item)"
-                @keydown.enter.prevent="handleGuideWaypointSelect(item)"
-                @keydown.space.prevent="handleGuideWaypointSelect(item)"
-              >
-                <view class="viewer-waypoint-sheet__cover">
-                  <image
-                    v-if="item.imageUrl"
-                    class="viewer-waypoint-sheet__cover-image"
-                    :src="item.imageUrl"
-                    mode="aspectFill"
-                    draggable="false"
-                    @error="handleGuideWaypointImageError(item)"
+            <view
+              class="viewer-punch-summary__heart"
+              :class="{ 'is-checked': item.checked }"
+              role="button"
+              tabindex="0"
+              :aria-label="scenicSpotHeartAriaLabel(item.nodeId, item.checked)"
+              :aria-expanded="selectedGuideSpotNodeId === item.nodeId && guideWaypointMenuOpen"
+              :aria-controls="selectedGuideSpotNodeId === item.nodeId ? 'viewer-guide-spot-popover' : undefined"
+              data-control-skip="guide-waypoints"
+              @tap.stop.prevent="handleScenicSpotHeartTap(item.nodeId)"
+              @keydown.enter.prevent.stop="handleScenicSpotHeartTap(item.nodeId)"
+              @keydown.space.prevent.stop="handleScenicSpotHeartTap(item.nodeId)"
+              @keydown.esc.stop.prevent="closeGuideWaypointMenu"
+            >
+              <image
+                class="viewer-punch-summary__heart-image viewer-punch-summary__heart-image--base"
+                :src="checkinHeartYellowIcon"
+                mode="aspectFit"
+                draggable="false"
+              />
+              <image
+                v-if="item.checked"
+                class="viewer-punch-summary__heart-image viewer-punch-summary__heart-image--checked"
+                :src="checkinHeartRedIcon"
+                mode="aspectFit"
+                draggable="false"
+              />
+            </view>
+            <view
+              v-if="
+                selectedGuideSpotNodeId === item.nodeId
+                && selectedGuideWaypointItem
+                && guideWaypointMenuVisible
+                && !watchExclusiveUiActive
+              "
+              id="viewer-guide-spot-popover"
+              class="viewer-guide-spot-popover"
+              role="dialog"
+              :aria-label="`${selectedGuideWaypointItem.stopName}景点导览`"
+              data-control-skip="guide-waypoints"
+              @tap.stop.prevent
+              @keydown.esc.stop.prevent="closeGuideWaypointMenu"
+            >
+              <view class="viewer-guide-spot-popover__header">
+                <text class="viewer-guide-spot-popover__eyebrow">景点打卡</text>
+                <text
+                  class="viewer-guide-spot-popover__state"
+                  :class="{ 'is-checked': selectedGuideSpotChecked }"
+                >
+                  {{ selectedGuideSpotChecked ? '已点亮' : '待打卡' }}
+                </text>
+              </view>
+              <view class="viewer-guide-spot-popover__cover">
+                <image
+                  v-if="selectedGuideWaypointItem.imageUrl"
+                  class="viewer-guide-spot-popover__cover-image"
+                  :src="selectedGuideWaypointItem.imageUrl"
+                  mode="aspectFill"
+                  draggable="false"
+                  @error="handleGuideWaypointImageError(selectedGuideWaypointItem)"
+                />
+                <view
+                  v-else
+                  class="viewer-guide-spot-popover__cover-placeholder"
+                  :class="{ 'is-loading': selectedGuideWaypointItem.loading }"
+                >
+                  <view
+                    v-if="selectedGuideWaypointItem.loading"
+                    class="viewer-guide-spot-popover__skeleton"
                   />
-                  <view
-                    v-else
-                    class="viewer-waypoint-sheet__cover-placeholder"
-                    :class="{ 'is-loading': item.loading }"
-                  >
-                    <view
-                      v-if="item.loading"
-                      class="viewer-waypoint-sheet__skeleton"
-                    />
-                    <text>{{ item.loading ? '加载中' : '图片不可用' }}</text>
-                  </view>
-                  <view
-                    v-if="!isGuideWaypointMenuItemDisabled(item)"
-                    class="viewer-waypoint-sheet__cover-action"
-                  >
-                    <text>前往</text>
-                  </view>
-                </view>
-                <view class="viewer-waypoint-sheet__card-copy">
-                  <text class="viewer-waypoint-sheet__card-title">
-                    {{ item.stopName }}
-                  </text>
-                  <text class="viewer-waypoint-sheet__card-meta">
+                  <text>
                     {{
-                      item.loading
+                      selectedGuideWaypointItem.loading
                         ? '正在加载缩略图'
-                        : item.thumbnailError
-                          ? `${item.thumbnailError} · ${guideWaypointTravelModeLabel(item)}`
-                          : guideWaypointTravelModeLabel(item)
+                        : selectedGuideWaypointItem.thumbnailError || '暂无缩略图'
                     }}
                   </text>
                 </view>
               </view>
+              <view class="viewer-guide-spot-popover__copy">
+                <text class="viewer-guide-spot-popover__title">
+                  {{ selectedGuideWaypointItem.stopName }}
+                </text>
+                <text class="viewer-guide-spot-popover__meta">
+                  {{ guideSpotTravelLabel(selectedGuideWaypointItem) }}
+                </text>
+              </view>
+              <view
+                class="viewer-guide-spot-popover__action"
+                :class="{ 'is-unavailable': isGuideWaypointMenuItemDisabled(selectedGuideWaypointItem) }"
+                role="button"
+                :tabindex="isGuideWaypointMenuItemDisabled(selectedGuideWaypointItem) ? -1 : 0"
+                :aria-disabled="isGuideWaypointMenuItemDisabled(selectedGuideWaypointItem)"
+                @tap.stop.prevent="handleSelectedGuideWaypointSelect"
+                @keydown.enter.prevent.stop="handleSelectedGuideWaypointSelect"
+                @keydown.space.prevent.stop="handleSelectedGuideWaypointSelect"
+              >
+                <text>
+                  {{ isGuideWaypointMenuItemDisabled(selectedGuideWaypointItem) ? '暂不可前往' : '前往' }}
+                </text>
+              </view>
+              <text
+                v-if="selectedGuideWaypointUnavailableReason"
+                class="viewer-guide-spot-popover__unavailable"
+              >
+                {{ selectedGuideWaypointUnavailableReason }}
+              </text>
             </view>
-            <view
-              v-if="guideWaypointMenuLoading && !guideWaypointMenuItems.some((item) => item.imageUrl)"
-              class="viewer-waypoint-sheet__loading"
-            >
-              正在准备缩略图…
-            </view>
-          </scroll-view>
+          </view>
         </view>
       </view>
+      <view
+        v-if="selectedGuideWaypointItem && guideWaypointMenuVisible && !watchExclusiveUiActive"
+        class="viewer-guide-spot-backdrop"
+        data-control-skip="guide-waypoints"
+        @tap="closeGuideWaypointMenu"
+        @touchmove.stop.prevent
+      ></view>
       <view
         v-if="vehicleDriveIntroVisible"
         class="viewer-vehicle-intro-banner"
@@ -1037,17 +1025,16 @@ import {
   writeWechatWaypointThumbnailFile,
 } from '../common/utils/waypointThumbnailSource';
 import {
-  resolveHorizontalDragScrollLeft,
-  resolveHorizontalScrollDelta,
-} from '../common/utils/horizontalScroll';
-import {
   CHECKIN_HEART_MAX_COLUMNS,
-  resolveCheckinHeartItems,
   resolveCheckinHeartRowCount,
+  resolveScenicSpotHeartItems,
 } from '../common/utils/checkinHeartStrip';
 import {
   resolveGuideWaypointMenuAvailability,
 } from '../common/utils/guideWaypointMenuAvailability';
+import {
+  advanceGuideRouteRecoveryMonitor,
+} from '@harmony/schema/guideRouteRecoveryMonitor';
 import {
   resolveSceneEntryVehicleDriveTarget,
   shouldSuppressVehicleDriveFeedback,
@@ -1341,6 +1328,10 @@ import {
   type GuideRouteDestination,
 } from '@harmony/schema/guideRouteDestinations';
 import {
+  collectGuideRouteScenicSpots,
+  type GuideRouteScenicSpot,
+} from '@harmony/schema/guideRouteScenicSpots';
+import {
   collectGuideRouteActorRequirements,
   ensureGuideRouteDebugActors,
   GUIDE_ROUTE_ACTOR_KIND_USER_DATA_KEY,
@@ -1516,6 +1507,7 @@ import {
 } from '@harmony/schema/motion';
 import {
   GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
+  buildGuideRouteRecoveryCandidates,
   buildGuideRouteJourneySpanWindow,
   planGuideRouteJourney,
   type GuideRouteJourneyActor,
@@ -3396,32 +3388,25 @@ function syncStoredPunchedNodeIdsForScene(preferredSceneId?: string | null): voi
   applyMergedPunchedNodeIds();
 }
 
-const punchCheckedCount = computed(() => {
+const scenicSpotCatalog = computed(() => {
   punchSceneRevision.value;
-  if (!punchTotalCount.value || !punchedNodeIds.value.size) {
-    return 0;
-  }
-
-  let count = 0;
-  punchedNodeIds.value.forEach((nodeId: string) => {
-    if (punchNodeIds.has(nodeId)) {
-      count += 1;
-    }
-  });
-  return count;
+  return collectGuideRouteScenicSpots(previewNodeMap.values(), punchNodeIds);
 });
 
-const punchHeartItems = computed(() => {
+const scenicSpotHearts = computed(() => {
   punchSceneRevision.value;
-  return resolveCheckinHeartItems(punchNodeIds, punchedNodeIds.value);
+  return resolveScenicSpotHeartItems(
+    scenicSpotCatalog.value.spots,
+    punchedNodeIds.value,
+  );
 });
 
 const punchHeartColumnCount = computed(() => (
-  Math.min(punchHeartItems.value.length, CHECKIN_HEART_MAX_COLUMNS)
+  Math.min(scenicSpotHearts.value.length, CHECKIN_HEART_MAX_COLUMNS)
 ));
 
 const punchHeartRowCount = computed(() => (
-  resolveCheckinHeartRowCount(punchHeartItems.value.length)
+  resolveCheckinHeartRowCount(scenicSpotHearts.value.length)
 ));
 
 watch(normalizedInitialPunchedNodeIds, () => {
@@ -5054,10 +5039,16 @@ const guideWaypointMenuOpen = ref(false);
 const guideWaypointMenuLoading = ref(false);
 const guideWaypointMenuItems = ref<GuideWaypointMenuItem[]>([]);
 const guideWaypointMenuContextRevision = ref(0);
+const selectedGuideSpotNodeId = ref<string | null>(null);
 type ActiveGuideRouteJourney = {
   plan: GuideRouteJourneyPlan;
   spanIndex: number;
+  recoveryAttempts: number;
+  monitorNodeId: string | null;
+  monitorAnchorM: number;
+  monitorStalledSeconds: number;
 };
+const VIEWER_GUIDE_AUTO_TOUR_SPEED_MULTIPLIER = 1.5;
 let activeGuideRouteJourney: ActiveGuideRouteJourney | null = null;
 let guideRouteJourneyActivationTimer: ReturnType<typeof setTimeout> | null = null;
 let guideRouteJourneyActivationRetryCount = 0;
@@ -5077,12 +5068,40 @@ const guideWaypointMenuAvailability = computed(() => resolveGuideWaypointMenuAva
   watchExclusiveUiActive: watchExclusiveUiActive.value,
 }));
 const guideWaypointMenuVisible = computed(() => guideWaypointMenuAvailability.value.visible);
-const punchSummaryActionable = computed(() => guideWaypointMenuAvailability.value.actionable);
-const punchSummaryAriaLabel = computed(() => {
-  const progress = `打卡进度，已完成 ${punchCheckedCount.value}/${punchTotalCount.value}`;
-  return punchSummaryActionable.value
-    ? `${progress}，打开景点导航`
-    : progress;
+const selectedGuideScenicSpot = computed<GuideRouteScenicSpot | null>(() => (
+  selectedGuideSpotNodeId.value
+    ? scenicSpotCatalog.value.spots.find(
+        (spot) => spot.punchNodeId === selectedGuideSpotNodeId.value,
+      ) ?? null
+    : null
+));
+const selectedGuideWaypointItem = computed<GuideWaypointMenuItem | null>(() => {
+  const spot = selectedGuideScenicSpot.value;
+  return spot
+    ? guideWaypointMenuItems.value.find(
+        (item) => item.routeNodeId === spot.routeNodeId && item.stopId === spot.stopId,
+      ) ?? null
+    : null;
+});
+const selectedGuideSpotChecked = computed(() => (
+  Boolean(selectedGuideSpotNodeId.value && punchedNodeIds.value.has(selectedGuideSpotNodeId.value))
+));
+const selectedGuideWaypointUnavailableReason = computed(() => {
+  const item = selectedGuideWaypointItem.value;
+  if (!item) {
+    return '';
+  }
+  if (vehicleDrivePromptBusy.value) {
+    return '正在切换导览载具，请稍后再试。';
+  }
+  if (!resolveGuideWaypointActorForDestination(item.travelMode)) {
+    return '当前场景没有可用的角色或车辆完成这段导览。';
+  }
+  return '';
+});
+const scenicSpotHeartsAriaLabel = computed(() => {
+  const lit = scenicSpotHearts.value.filter((item) => item.checked).length;
+  return `景点打卡，已点亮 ${lit}/${scenicSpotHearts.value.length}`;
 });
 const characterPlayerControlNodeIdOverride = ref<string | null>(null);
 type SceneryVehicleDriveEvent = Extract<BehaviorRuntimeEvent, { type: 'vehicle-drive' }>;
@@ -10389,6 +10408,7 @@ function updateCharacterPathFollow(deltaSeconds: number): void {
       ));
     },
   }, deltaSeconds);
+  updateActiveGuideRouteJourneyRecovery(deltaSeconds);
 }
 
 type CouponNodeVisibilityEntry = {
@@ -12033,7 +12053,7 @@ async function resolveGuideWaypointThumbnailUrl(assetId: string): Promise<string
 }
 
 function closeGuideWaypointMenu(): void {
-  captureGuideWaypointScrollLeft()
+  selectedGuideSpotNodeId.value = null;
   guideWaypointMenuOpen.value = false;
 }
 
@@ -12076,365 +12096,68 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
   guideWaypointMenuLoading.value = false;
 }
 
-function handlePunchSummaryTap(): void {
-  if (!punchSummaryActionable.value) {
+function handleScenicSpotHeartTap(nodeId: string): void {
+  if (!guideWaypointMenuVisible.value || watchExclusiveUiActive.value) {
     return;
   }
-  toggleGuideWaypointMenu();
-}
-
-function toggleGuideWaypointMenu(): void {
-  if (!guideWaypointMenuVisible.value) {
+  if (selectedGuideSpotNodeId.value === nodeId && guideWaypointMenuOpen.value) {
+    closeGuideWaypointMenu();
     return;
   }
-  if (guideWaypointMenuOpen.value) {
-    captureGuideWaypointScrollLeft()
-  }
-  guideWaypointMenuOpen.value = !guideWaypointMenuOpen.value;
-  if (guideWaypointMenuOpen.value) {
-    if (activeDrivePadKind === 'vehicle') {
-      endVehiclePad()
-    } else if (activeDrivePadKind === 'character') {
-      endCharacterPad()
-    }
-    closeViewerEnvironmentMenu();
-    scheduleGuideWaypointScrollRestore()
-  }
-}
-
-const GUIDE_WAYPOINT_DRAG_THRESHOLD_PX = 6
-const GUIDE_WAYPOINT_TAP_SUPPRESSION_MS = 400
-const GUIDE_WAYPOINT_MOUSE_INPUT_ID = -3
-const guideWaypointPointerDrag = {
-  pointerId: -1,
-  startX: 0,
-  startY: 0,
-  startScrollLeft: 0,
-  moved: false,
-  scrollable: null as HTMLElement | null,
-};
-let guideWaypointDragInput: 'mouse' | 'touch' | 'pointer' | null = null
-let guideWaypointSavedScrollLeft = 0
-let guideWaypointTapSuppressed = false;
-let guideWaypointTapSuppressionTimer: ReturnType<typeof setTimeout> | null = null;
-
-function resolveGuideWaypointPanelElement(): HTMLElement | null {
-  if (!isBrowserEnvironment) {
-    return null
-  }
-  return document.getElementById('viewer-waypoint-menu-panel')
-}
-
-function resolveGuideWaypointScrollable(root: HTMLElement | null): HTMLElement | null {
-  if (!root || typeof root.querySelectorAll !== 'function') {
-    return null;
-  }
-  const candidates = [
-    root,
-    ...Array.from(root.querySelectorAll<HTMLElement>('.uni-scroll-view, .uni-scroll-view-content')),
-  ];
-  return candidates.find((candidate) => candidate.scrollWidth > candidate.clientWidth + 1)
-    ?? candidates[1]
-    ?? root;
-}
-
-function captureGuideWaypointScrollLeft(): void {
-  const scrollable = resolveGuideWaypointScrollable(resolveGuideWaypointPanelElement())
-  if (scrollable) {
-    guideWaypointSavedScrollLeft = scrollable.scrollLeft
-  }
-}
-
-function scheduleGuideWaypointScrollRestore(): void {
-  if (!isBrowserEnvironment) {
-    return
-  }
-  void nextTick(() => {
-    let attempts = 0
-    const restore = () => {
-      if (!guideWaypointMenuOpen.value) {
-        return
-      }
-      const scrollable = resolveGuideWaypointScrollable(resolveGuideWaypointPanelElement())
-      if (!scrollable) {
-        return
-      }
-      const maxScrollLeft = Math.max(
-        scrollable.scrollWidth - scrollable.clientWidth,
-        0,
+  const spot = scenicSpotCatalog.value.spots.find((entry) => entry.punchNodeId === nodeId);
+  const item = spot
+    ? guideWaypointMenuItems.value.find(
+        (entry) => entry.routeNodeId === spot.routeNodeId && entry.stopId === spot.stopId,
       )
-      if (maxScrollLeft <= 0 && attempts < 8) {
-        attempts += 1
-        window.requestAnimationFrame(restore)
-        return
-      }
-      const target = Math.min(
-        Math.max(guideWaypointSavedScrollLeft, 0),
-        maxScrollLeft,
-      )
-      scrollable.scrollLeft = target
-      if (
-        Math.abs(scrollable.scrollLeft - target) > 1
-        && attempts < 10
-      ) {
-        attempts += 1
-        window.requestAnimationFrame(restore)
-      }
-    }
-    window.requestAnimationFrame(restore)
-  })
-}
-
-function handleGuideWaypointNativeScroll(event: Event): void {
-  const target = event.target
-  const panel = resolveGuideWaypointPanelElement()
-  if (
-    !(target instanceof HTMLElement)
-    || !panel?.contains(target)
-    || !target.classList.contains('uni-scroll-view')
-    || target.scrollWidth <= target.clientWidth + 1
-  ) {
-    return
-  }
-  guideWaypointSavedScrollLeft = target.scrollLeft
-}
-
-function handleGuideWaypointWheel(event: Event): void {
-  const root = resolveGuideWaypointPanelElement();
-  const scrollable = resolveGuideWaypointScrollable(root);
-  if (!scrollable) {
+    : null;
+  if (!item) {
     return;
   }
-  const wheelEvent = event as WheelEvent;
-  const delta = resolveHorizontalScrollDelta({
-    deltaMode: wheelEvent.deltaMode,
-    deltaX: wheelEvent.deltaX,
-    deltaY: wheelEvent.deltaY,
-    viewportWidth: scrollable.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0),
-  });
-  if (!delta) {
+  if (activeDrivePadKind === 'vehicle') {
+    endVehiclePad()
+  } else if (activeDrivePadKind === 'character') {
+    endCharacterPad()
+  }
+  closeViewerEnvironmentMenu();
+  selectedGuideSpotNodeId.value = nodeId;
+  guideWaypointMenuOpen.value = true;
+}
+
+function handleSelectedGuideWaypointSelect(): void {
+  const item = selectedGuideWaypointItem.value;
+  if (!item) {
     return;
   }
-  event.preventDefault();
-  scrollable.scrollLeft += delta;
-  guideWaypointSavedScrollLeft = scrollable.scrollLeft
+  handleGuideWaypointSelect(item);
 }
 
-function suppressGuideWaypointTapAfterDrag(): void {
-  guideWaypointTapSuppressed = true;
-  if (guideWaypointTapSuppressionTimer) {
-    clearTimeout(guideWaypointTapSuppressionTimer);
-  }
-  guideWaypointTapSuppressionTimer = setTimeout(() => {
-    guideWaypointTapSuppressed = false;
-    guideWaypointTapSuppressionTimer = null;
-  }, GUIDE_WAYPOINT_TAP_SUPPRESSION_MS);
+function scenicSpotHeartAriaLabel(nodeId: string, checked: boolean): string {
+  const spot = scenicSpotCatalog.value.spots.find((entry) => entry.punchNodeId === nodeId);
+  const checkedLabel = checked ? '已点亮' : '待打卡';
+  return `${spot?.stopName || '景点'}，${checkedLabel}，查看景点导览`;
 }
 
-function detachGuideWaypointDragListeners(): void {
-  if (!isBrowserEnvironment) {
-    return
+function guideSpotTravelLabel(item: GuideWaypointMenuItem): string {
+  const modeLabel = item.travelMode === 'vehicle'
+    ? '乘车导览'
+    : item.travelMode === 'character'
+      ? '步行导览'
+      : '步行或乘车导览';
+  const targetActorId = resolveGuideWaypointActorForDestination(item.travelMode);
+  if (!targetActorId) {
+    return `${modeLabel} · ${item.routeName}`;
   }
-  window.removeEventListener('mousemove', handleGuideWaypointMouseMove, true)
-  window.removeEventListener('mouseup', handleGuideWaypointMouseEnd, true)
-  window.removeEventListener('touchmove', handleGuideWaypointTouchMove, true)
-  window.removeEventListener('touchend', handleGuideWaypointTouchEnd, true)
-  window.removeEventListener('touchcancel', handleGuideWaypointTouchEnd, true)
+  const targetLabel = resolveNodeById(targetActorId)?.name?.trim() || targetActorId;
+  return targetActorId === guideWaypointMenuActorNodeId.value
+    ? `${modeLabel} · ${item.routeName}`
+    : `${modeLabel} · 将切换到 ${targetLabel}`;
 }
 
-function resetGuideWaypointPointerDrag(suppressTap: boolean): void {
-  const moved = guideWaypointPointerDrag.moved;
-  detachGuideWaypointDragListeners()
-  guideWaypointDragInput = null
-  guideWaypointPointerDrag.pointerId = -1;
-  guideWaypointPointerDrag.moved = false;
-  guideWaypointPointerDrag.scrollable = null;
-  if (suppressTap && moved) {
-    suppressGuideWaypointTapAfterDrag();
+watch(selectedGuideWaypointItem, (item) => {
+  if (!item && guideWaypointMenuOpen.value) {
+    closeGuideWaypointMenu();
   }
-}
-
-function beginGuideWaypointDrag(
-  input: 'mouse' | 'touch' | 'pointer',
-  pointerId: number,
-  clientX: number,
-  clientY: number,
-): boolean {
-  const scrollable = resolveGuideWaypointScrollable(resolveGuideWaypointPanelElement())
-  if (!scrollable) {
-    return false
-  }
-  detachGuideWaypointDragListeners()
-  guideWaypointDragInput = input
-  guideWaypointPointerDrag.pointerId = pointerId
-  guideWaypointPointerDrag.startX = clientX
-  guideWaypointPointerDrag.startY = clientY
-  guideWaypointPointerDrag.startScrollLeft = scrollable.scrollLeft
-  guideWaypointPointerDrag.moved = false
-  guideWaypointPointerDrag.scrollable = scrollable
-  if (!isBrowserEnvironment) {
-    return true
-  }
-  if (input === 'mouse') {
-    window.addEventListener('mousemove', handleGuideWaypointMouseMove, true)
-    window.addEventListener('mouseup', handleGuideWaypointMouseEnd, true)
-  } else if (input === 'touch') {
-    window.addEventListener('touchmove', handleGuideWaypointTouchMove, {
-      capture: true,
-      passive: false,
-    })
-    window.addEventListener('touchend', handleGuideWaypointTouchEnd, true)
-    window.addEventListener('touchcancel', handleGuideWaypointTouchEnd, true)
-  }
-  return true
-}
-
-function moveGuideWaypointDrag(
-  clientX: number,
-  clientY: number,
-  event?: Event,
-): void {
-  const drag = guideWaypointPointerDrag
-  if (drag.pointerId < 0 || !drag.scrollable) {
-    return;
-  }
-  const deltaX = clientX - drag.startX;
-  const deltaY = clientY - drag.startY;
-  if (!drag.moved) {
-    if (Math.hypot(deltaX, deltaY) < GUIDE_WAYPOINT_DRAG_THRESHOLD_PX) {
-      return;
-    }
-    if (Math.abs(deltaX) <= Math.abs(deltaY)) {
-      resetGuideWaypointPointerDrag(false);
-      return;
-    }
-    drag.moved = true;
-  }
-  if (event?.cancelable) {
-    event.preventDefault()
-  }
-  drag.scrollable.scrollLeft = resolveHorizontalDragScrollLeft({
-    startScrollLeft: drag.startScrollLeft,
-    startX: drag.startX,
-    currentX: clientX,
-    maxScrollLeft: drag.scrollable.scrollWidth - drag.scrollable.clientWidth,
-  });
-  guideWaypointSavedScrollLeft = drag.scrollable.scrollLeft
-}
-
-function handleGuideWaypointMouseDown(event: MouseEvent): void {
-  if (!guideWaypointMenuOpen.value || event.button !== 0) {
-    return
-  }
-  beginGuideWaypointDrag(
-    'mouse',
-    GUIDE_WAYPOINT_MOUSE_INPUT_ID,
-    event.clientX,
-    event.clientY,
-  )
-}
-
-function handleGuideWaypointMouseMove(event: MouseEvent): void {
-  if (guideWaypointDragInput !== 'mouse') {
-    return
-  }
-  moveGuideWaypointDrag(event.clientX, event.clientY, event)
-}
-
-function handleGuideWaypointMouseEnd(): void {
-  if (guideWaypointDragInput !== 'mouse') {
-    return
-  }
-  resetGuideWaypointPointerDrag(true)
-}
-
-function resolveGuideWaypointTouch(
-  event: TouchEvent,
-  pointerId: number,
-): Touch | null {
-  return Array.from(event.changedTouches ?? [])
-    .find((touch) => touch.identifier === pointerId)
-    ?? Array.from(event.touches ?? [])
-      .find((touch) => touch.identifier === pointerId)
-    ?? null
-}
-
-function handleGuideWaypointTouchStart(event: TouchEvent): void {
-  if (!guideWaypointMenuOpen.value) {
-    return
-  }
-  const touch = event.changedTouches?.[0] ?? null
-  if (!touch) {
-    return
-  }
-  beginGuideWaypointDrag(
-    'touch',
-    touch.identifier,
-    touch.clientX,
-    touch.clientY,
-  )
-}
-
-function handleGuideWaypointTouchMove(event: TouchEvent): void {
-  if (guideWaypointDragInput !== 'touch') {
-    return
-  }
-  const touch = resolveGuideWaypointTouch(
-    event,
-    guideWaypointPointerDrag.pointerId,
-  )
-  if (!touch) {
-    return
-  }
-  moveGuideWaypointDrag(touch.clientX, touch.clientY, event)
-}
-
-function handleGuideWaypointTouchEnd(event: TouchEvent): void {
-  if (guideWaypointDragInput !== 'touch') {
-    return
-  }
-  if (
-    resolveGuideWaypointTouch(event, guideWaypointPointerDrag.pointerId)
-    || event.type === 'touchcancel'
-  ) {
-    resetGuideWaypointPointerDrag(true)
-  }
-}
-
-function handleGuideWaypointNativePointerDown(event: PointerEvent): void {
-  if (!guideWaypointMenuOpen.value || event.button !== 0) {
-    return
-  }
-  const panel = resolveGuideWaypointPanelElement()
-  if (!panel || !(event.target instanceof Node) || !panel.contains(event.target)) {
-    return
-  }
-  beginGuideWaypointDrag(
-    'pointer',
-    event.pointerId,
-    event.clientX,
-    event.clientY,
-  )
-}
-
-function handleGuideWaypointNativePointerMove(event: PointerEvent): void {
-  if (
-    guideWaypointDragInput !== 'pointer'
-    || event.pointerId !== guideWaypointPointerDrag.pointerId
-  ) {
-    return
-  }
-  moveGuideWaypointDrag(event.clientX, event.clientY, event)
-}
-
-function handleGuideWaypointNativePointerEnd(event: PointerEvent): void {
-  if (
-    guideWaypointDragInput === 'pointer'
-    && event.pointerId === guideWaypointPointerDrag.pointerId
-  ) {
-    resetGuideWaypointPointerDrag(true)
-  }
-}
+});
 
 function isGuideWaypointMenuItemDisabled(item: GuideWaypointMenuItem): boolean {
   return isGuideWaypointDestinationDisabled({
@@ -12444,9 +12167,6 @@ function isGuideWaypointMenuItemDisabled(item: GuideWaypointMenuItem): boolean {
 }
 
 function handleGuideWaypointSelect(item: GuideWaypointMenuItem): void {
-  if (guideWaypointTapSuppressed) {
-    return;
-  }
   if (isGuideWaypointMenuItemDisabled(item)) {
     return;
   }
@@ -12556,6 +12276,9 @@ function activateActiveGuideRouteJourneySpan(spanIndex: number): void {
     return;
   }
   journey.spanIndex = spanIndex;
+  journey.monitorNodeId = span.actorKind === 'character' ? span.actorNodeId : null;
+  journey.monitorAnchorM = 0;
+  journey.monitorStalledSeconds = 0;
   if (span.actorKind === 'vehicle') {
     characterPlayerControlNodeIdOverride.value = null;
     resetCharacterControlInputs();
@@ -12566,6 +12289,7 @@ function activateActiveGuideRouteJourneySpan(spanIndex: number): void {
     routeNodeId: journey.plan.targetRouteNodeId,
     destinationStopId: travelWindow.destinationStopId,
     travelWindow,
+    speedMultiplier: VIEWER_GUIDE_AUTO_TOUR_SPEED_MULTIPLIER,
   }, pendingVehicleDriveEvent.value);
 }
 
@@ -12605,6 +12329,99 @@ function handleActiveGuideRouteJourneyTerminal(nodeId: string, reason: string): 
   return true;
 }
 
+const GUIDE_ROUTE_RECOVERY_MAX_ATTEMPTS = 4
+
+function failActiveGuideRouteJourneyRecovery(
+  journey: ActiveGuideRouteJourney,
+  message: string,
+): void {
+  if (activeGuideRouteJourney !== journey) {
+    return
+  }
+  const span = journey.plan.controlSpans[journey.spanIndex]
+  activeGuideRouteJourney = null
+  if (span?.actorKind === 'character') {
+    stopCharacterAutoTourAndResumePlayerControl(span.actorNodeId, { preserveInput: false })
+  }
+  uni.showToast({ title: message, icon: 'none' })
+}
+
+function recoverActiveGuideRouteJourney(journey: ActiveGuideRouteJourney): void {
+  if (activeGuideRouteJourney !== journey) {
+    return
+  }
+  const candidates = buildGuideRouteRecoveryCandidates(journey.plan)
+    .slice(0, GUIDE_ROUTE_RECOVERY_MAX_ATTEMPTS)
+  const candidateIndex = journey.recoveryAttempts
+  const candidate = candidates[candidateIndex]
+  const finalSpanIndex = journey.plan.controlSpans.length - 1
+  const finalSpan = journey.plan.controlSpans[finalSpanIndex]
+  if (!candidate || !finalSpan || finalSpan.actorKind !== 'character') {
+    failActiveGuideRouteJourneyRecovery(
+      journey,
+      '没有可用的步行导航路线，已恢复手动控制',
+    )
+    return
+  }
+  journey.recoveryAttempts += 1
+  journey.spanIndex = finalSpanIndex
+  journey.monitorNodeId = finalSpan.actorNodeId
+  journey.monitorAnchorM = 0
+  journey.monitorStalledSeconds = 0
+  if (guideRouteJourneyActivationTimer !== null) {
+    clearTimeout(guideRouteJourneyActivationTimer)
+    guideRouteJourneyActivationTimer = null
+  }
+  guideWaypointMenuContextRevision.value += 1
+  uni.showToast({ title: '正在定位到目标附近的导航路线', icon: 'none' })
+  startGuideWaypointAutoTour(finalSpan.actorNodeId, {
+    routeNodeId: journey.plan.targetRouteNodeId,
+    destinationStopId: candidate.travelWindow.destinationStopId,
+    travelWindow: candidate.travelWindow,
+    speedMultiplier: VIEWER_GUIDE_AUTO_TOUR_SPEED_MULTIPLIER,
+  })
+  if (
+    activeGuideRouteJourney === journey
+    && !activeCharacterAutoTourNodeIds.has(finalSpan.actorNodeId)
+  ) {
+    failActiveGuideRouteJourneyRecovery(
+      journey,
+      '无法启动恢复后的步行导航，已恢复手动控制',
+    )
+  }
+}
+
+function updateActiveGuideRouteJourneyRecovery(deltaSeconds: number): void {
+  const journey = activeGuideRouteJourney
+  const span = journey?.plan.controlSpans[journey.spanIndex]
+  if (
+    !journey
+    || !span
+    || span.actorKind !== 'character'
+    || journey.monitorNodeId !== span.actorNodeId
+    || autoTourPaused.value
+  ) {
+    if (journey) {
+      journey.monitorStalledSeconds = 0
+    }
+    return
+  }
+  const progress = characterAutoTourRuntime.getTargetProgress(span.actorNodeId)
+  if (!progress) {
+    journey.monitorStalledSeconds = 0
+    return
+  }
+  const next = advanceGuideRouteRecoveryMonitor({
+    anchorM: journey.monitorAnchorM,
+    stalledSeconds: journey.monitorStalledSeconds,
+  }, progress, deltaSeconds)
+  journey.monitorAnchorM = next.state.anchorM
+  journey.monitorStalledSeconds = next.state.stalledSeconds
+  if (next.triggered) {
+    recoverActiveGuideRouteJourney(journey)
+  }
+}
+
 function handleActiveGuideRouteJourneyStop(
   nodeId: string,
   stop: { definition: { id: string } },
@@ -12635,21 +12452,6 @@ function handleActiveGuideRouteJourneyStop(
     }
   });
   return true;
-}
-
-function guideWaypointTravelModeLabel(item: GuideWaypointMenuItem): string {
-  const currentActorId = guideWaypointMenuActorNodeId.value;
-  const targetActorId = resolveGuideWaypointActorForDestination(item.travelMode);
-  if (!targetActorId) {
-    return '没有兼容的 Auto Tour 载体';
-  }
-  const targetLabel = resolveNodeById(targetActorId)?.name?.trim() || targetActorId;
-  if (targetActorId === currentActorId) {
-    return `${item.routeName} · 点击前往`;
-  }
-  return item.travelMode === 'character'
-    ? `${item.routeName} · 驾车至换乘点后步行`
-    : `${item.routeName} · 将切换到 ${targetLabel}`;
 }
 
 const autoTourRuntime = createAutoTourRuntime({
@@ -26798,7 +26600,14 @@ function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): void {
     characterPlayerControlNodeIdOverride.value = null;
     resetCharacterControlInputs();
   }
-  activeGuideRouteJourney = { plan, spanIndex: 0 };
+  activeGuideRouteJourney = {
+    plan,
+    spanIndex: 0,
+    recoveryAttempts: 0,
+    monitorNodeId: null,
+    monitorAnchorM: 0,
+    monitorStalledSeconds: 0,
+  };
   activateActiveGuideRouteJourneySpan(0);
 }
 
@@ -30979,14 +30788,6 @@ onMounted(() => {
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('mousedown', handleWindowAutoTourTakeoverMouseDown, true)
     window.addEventListener('pointerdown', handleWindowAutoTourTakeoverPointerDown, true)
-    window.addEventListener('pointerdown', handleGuideWaypointNativePointerDown, true)
-    window.addEventListener('pointermove', handleGuideWaypointNativePointerMove, {
-      capture: true,
-      passive: false,
-    })
-    window.addEventListener('pointerup', handleGuideWaypointNativePointerEnd, true)
-    window.addEventListener('pointercancel', handleGuideWaypointNativePointerEnd, true)
-    window.addEventListener('scroll', handleGuideWaypointNativeScroll, true)
   }
 
   if (hasAnyPropInput()) {
@@ -31139,13 +30940,7 @@ onUnmounted(() => {
     window.removeEventListener('blur', handleWindowBlur);
     window.removeEventListener('mousedown', handleWindowAutoTourTakeoverMouseDown, true)
     window.removeEventListener('pointerdown', handleWindowAutoTourTakeoverPointerDown, true)
-    window.removeEventListener('pointerdown', handleGuideWaypointNativePointerDown, true)
-    window.removeEventListener('pointermove', handleGuideWaypointNativePointerMove, true)
-    window.removeEventListener('pointerup', handleGuideWaypointNativePointerEnd, true)
-    window.removeEventListener('pointercancel', handleGuideWaypointNativePointerEnd, true)
-    window.removeEventListener('scroll', handleGuideWaypointNativeScroll, true)
   }
-  detachGuideWaypointDragListeners()
   cleanupRuntime();
 });
 
@@ -31527,21 +31322,215 @@ onUnmounted(() => {
   transition: transform 0.14s ease;
 }
 
-.viewer-punch-summary.is-actionable {
+.viewer-guide-spot-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1459;
+  background: transparent;
+  pointer-events: auto;
+}
+
+.viewer-punch-summary__slot {
+  position: relative;
+  width: 96rpx;
+  height: 96rpx;
+}
+
+.viewer-punch-summary__heart {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.viewer-punch-summary__heart:focus-visible {
+  outline: 4rpx solid #f5a623;
+  outline-offset: 2rpx;
+  border-radius: 24rpx;
+}
+
+.viewer-guide-spot-popover {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 2400;
+  display: flex;
+  flex-direction: column;
+  width: 520rpx;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  padding: 20rpx;
+  overflow: auto;
+  border: 1rpx solid rgba(255, 255, 255, 0.88);
+  border-radius: 30rpx;
+  background: #ffffff;
+  box-shadow:
+    0 18rpx 54rpx rgba(19, 45, 71, 0.24),
+    0 4rpx 14rpx rgba(19, 45, 71, 0.12);
+  color: #17324d;
+  box-sizing: border-box;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  animation: viewer-guide-spot-pop-in 0.16s ease-out both;
+}
+
+.viewer-guide-spot-popover__header,
+.viewer-guide-spot-popover__copy {
+  display: flex;
+  box-sizing: border-box;
+}
+
+.viewer-guide-spot-popover__header {
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-bottom: 14rpx;
+}
+
+.viewer-guide-spot-popover__eyebrow {
+  color: #60758a;
+  font-size: 22rpx;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.viewer-guide-spot-popover__state {
+  flex: none;
+  padding: 5rpx 14rpx;
+  border-radius: 999rpx;
+  background: #fff3cf;
+  color: #8b6000;
+  font-size: 22rpx;
+  font-weight: 700;
+}
+
+.viewer-guide-spot-popover__state.is-checked {
+  background: #ffe4e1;
+  color: #b42732;
+}
+
+.viewer-guide-spot-popover__cover {
+  position: relative;
+  width: 100%;
+  height: 232rpx;
+  overflow: hidden;
+  border-radius: 22rpx;
+  background: linear-gradient(145deg, #edf5fc, #dfeaf5);
+}
+
+.viewer-guide-spot-popover__cover-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.viewer-guide-spot-popover__cover-placeholder {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  gap: 12rpx;
+  color: #657b90;
+  font-size: 23rpx;
+  text-align: center;
+}
+
+.viewer-guide-spot-popover__cover-placeholder.is-loading {
+  color: #4f6980;
+}
+
+.viewer-guide-spot-popover__cover-placeholder text {
+  position: relative;
+  z-index: 1;
+}
+
+.viewer-guide-spot-popover__skeleton {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    rgba(255, 255, 255, 0) 32%,
+    rgba(255, 255, 255, 0.72) 48%,
+    rgba(255, 255, 255, 0) 64%
+  );
+  animation: viewer-guide-spot-skeleton 1.25s ease-in-out infinite;
+}
+
+.viewer-guide-spot-popover__copy {
+  flex-direction: column;
+  gap: 6rpx;
+  padding: 16rpx 4rpx 14rpx;
+}
+
+.viewer-guide-spot-popover__title {
+  overflow: hidden;
+  color: #17324d;
+  font-size: 34rpx;
+  font-weight: 800;
+  line-height: 1.28;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-guide-spot-popover__meta {
+  overflow: hidden;
+  color: #667c90;
+  font-size: 24rpx;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-guide-spot-popover__action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 80rpx;
+  border-radius: 22rpx;
+  background: linear-gradient(135deg, #ef4652, #d92f3d);
+  box-shadow: 0 8rpx 18rpx rgba(217, 47, 61, 0.24);
+  color: #ffffff;
+  font-size: 30rpx;
+  font-weight: 800;
   cursor: pointer;
 }
 
-.viewer-punch-summary.is-actionable:active {
+.viewer-guide-spot-popover__action:active {
   transform: scale(0.985);
 }
 
-.viewer-punch-summary.is-open {
-  background: transparent;
+.viewer-guide-spot-popover__action.is-unavailable {
+  background: #cbd5df;
+  box-shadow: none;
+  color: #5f7182;
+  cursor: default;
 }
 
-.viewer-punch-summary:focus-visible {
-  outline: 3rpx solid rgba(255, 193, 22, 0.86);
-  outline-offset: 3rpx;
+.viewer-guide-spot-popover__unavailable {
+  margin-top: 12rpx;
+  color: #8a4e31;
+  font-size: 23rpx;
+  line-height: 1.45;
+  text-align: center;
+}
+
+@keyframes viewer-guide-spot-pop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes viewer-guide-spot-skeleton {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
 }
 
 .viewer-vehicle-intro-banner {

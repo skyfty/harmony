@@ -11,6 +11,15 @@ export type GuideRouteTourTargetOptions = {
   routeNodeId: string
   destinationStopId: string
   travelWindow?: GuideRouteTravelWindow
+  /** Runtime-only presentation speed scale; authored route limits are scaled with it. */
+  speedMultiplier?: number
+}
+
+export function resolveGuideRouteSpeedMultiplier(
+  target: GuideRouteTourTargetOptions | null | undefined,
+): number {
+  const value = Number(target?.speedMultiplier)
+  return Number.isFinite(value) ? Math.min(4, Math.max(0.25, value)) : 1
 }
 
 export type GuideRouteTravelWindow = {

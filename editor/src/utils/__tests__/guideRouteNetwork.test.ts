@@ -10,6 +10,7 @@ import {
 } from '@schema/components'
 import {
   GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
+  buildGuideRouteRecoveryCandidates,
   buildGuideRouteJourneySpanWindow,
   planGuideRouteJourney,
 } from '@schema/motion'
@@ -178,6 +179,21 @@ describe('Guide Route branch-tree planning', () => {
       secondSpan!.route.points[0]!,
     )).toBeLessThan(1e-5)
     expect(secondSpan?.destinationStopId).toBe('stop2')
+  })
+
+  it('builds target-side recovery routes from nearest to farthest for a walking finish', () => {
+    const plan = planTree('vehicle')
+    const candidates = plan ? buildGuideRouteRecoveryCandidates(plan) : []
+
+    expect(candidates.length).toBeGreaterThan(1)
+    expect(candidates[0]?.approachDistanceM).toBeCloseTo(0.75)
+    expect(candidates[0]?.travelWindow.destinationStopId).toBe('stop2')
+    expect(candidates[0]?.travelWindow.route.stops.map((stop) => stop.definition.id))
+      .toEqual(['stop2'])
+    expect(candidates[0]!.approachDistanceM).toBeLessThan(candidates[1]!.approachDistanceM)
+    const points = candidates[0]!.travelWindow.route.points
+    const end = points[points.length - 1]
+    expect(end?.distanceTo(new THREE.Vector3(50, 0, 100))).toBeLessThan(0.01)
   })
 
   it('keeps a short initial vehicle span instead of skipping to the handoff', () => {

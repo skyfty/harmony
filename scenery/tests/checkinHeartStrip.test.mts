@@ -5,6 +5,7 @@ import {
   CHECKIN_HEART_MAX_COLUMNS,
   resolveCheckinHeartItems,
   resolveCheckinHeartRowCount,
+  resolveScenicSpotHeartItems,
 } from '../common/utils/checkinHeartStrip.ts'
 
 test('check-in hearts preserve scene order and unique node ids', () => {
@@ -40,4 +41,28 @@ test('check-in heart rows wrap every requested point', () => {
   assert.equal(resolveCheckinHeartRowCount(CHECKIN_HEART_MAX_COLUMNS), 1)
   assert.equal(resolveCheckinHeartRowCount(CHECKIN_HEART_MAX_COLUMNS + 1), 2)
   assert.equal(resolveCheckinHeartRowCount(13), 3)
+})
+
+test('scenic spot hearts follow the guide catalog and only light matching check-ins', () => {
+  assert.deepEqual(
+    resolveScenicSpotHeartItems(
+      [{ punchNodeId: 'spot-b' }, { punchNodeId: 'spot-a' }],
+      ['spot-a', 'foreign'],
+    ),
+    [
+      { nodeId: 'spot-b', checked: false },
+      { nodeId: 'spot-a', checked: true },
+    ],
+  )
+})
+
+test('scenic spot hearts ignore unlinked or repeated catalog entries', () => {
+  assert.deepEqual(
+    resolveScenicSpotHeartItems(
+      [{ punchNodeId: '  ' }, { punchNodeId: 'spot-a' }, { punchNodeId: 'spot-a' }],
+      null,
+    ),
+    [{ nodeId: 'spot-a', checked: false }],
+  )
+  assert.deepEqual(resolveScenicSpotHeartItems(null, ['spot-a']), [])
 })

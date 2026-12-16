@@ -23,6 +23,7 @@ import {
 } from './guideRouteRuntime'
 import {
   buildGuideRouteTravelWindow,
+  resolveGuideRouteSpeedMultiplier,
   type GuideRouteTourTargetOptions,
   type GuideRouteTravelWindow,
 } from './guideRouteTourTarget'
@@ -1173,7 +1174,7 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
           )
         }
       }
-      const targetSpeedMps = Math.max(
+      const targetSpeedMps = resolveGuideRouteSpeedMultiplier(state.routeTarget) * Math.max(
         0,
         Math.min(
           tourProps.speedMps,

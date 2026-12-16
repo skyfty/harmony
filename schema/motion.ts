@@ -5,6 +5,7 @@ export { buildGuideRouteTravelWindow } from './guideRouteTourTarget'
 export type { GuideRouteTourTargetOptions, GuideRouteTravelWindow } from './guideRouteTourTarget'
 export {
   GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
+  buildGuideRouteRecoveryCandidates,
   buildGuideRouteJourneySpanWindow,
   planGuideRouteJourney,
 } from './guideRouteNetwork'
@@ -14,6 +15,7 @@ export type {
   GuideRouteJourneyHandoff,
   GuideRouteJourneyPlan,
   GuideRouteJourneySegment,
+  GuideRouteRecoveryCandidate,
   PlanGuideRouteJourneyOptions,
 } from './guideRouteNetwork'
 export {
@@ -35,6 +37,7 @@ export { CharacterAutoTourRuntimeManager } from './characterAutoTourRuntime'
 export type {
   CharacterAutoTourInputState,
   CharacterAutoTourRouteSnapResult,
+  CharacterAutoTourTargetProgress,
   CharacterAutoTourRuntimeEntry,
   CharacterAutoTourRuntimeHost,
 } from './characterAutoTourRuntime'
