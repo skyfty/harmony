@@ -1011,7 +1011,11 @@ import {
 import {
   createScenePerformanceProbe,
 } from '../common/utils/scenePerformanceProbe';
-import { resolveVehicleHeadingUpdate } from '../common/utils/vehicleHeadingDisplay';
+import {
+  resolveContinuousHeadingDegrees,
+  resolveSceneCompassHeadingDegrees,
+  resolveVehicleHeadingUpdate,
+} from '../common/utils/vehicleHeadingDisplay';
 import {
   applyImportedMeshRenderPolicy,
 } from '@harmony/schema/importedMeshRenderPolicy';
@@ -4847,7 +4851,10 @@ function commitVehicleHeadingDegrees(nextHeading: number): void {
   if (decision.reason === 'throttled') {
     return;
   }
-  vehicleHeadingDegrees.value = decision.normalizedHeading;
+  vehicleHeadingDegrees.value = resolveContinuousHeadingDegrees(
+    vehicleHeadingDegrees.value,
+    decision.normalizedHeading,
+  );
   vehicleHeadingLastCommitAtMs = nowMs;
 }
 const vehicleCompassStyle = computed(() => ({
@@ -25126,7 +25133,7 @@ function resolveNorthDirectionAngleDegrees(direction: EnvironmentNorthDirection 
   }
 }
 
-function updateVehicleSpeedFromVehicle(): void {
+function updateVehicleSpeedFromVehicle(): number | null {
   const manualNodeId = vehicleDriveActive.value ? vehicleDriveNodeId.value : null;
   const autoTourNodeId = !manualNodeId
     ? activeAutoTourNodeIds.values().next().value ?? null
@@ -25197,15 +25204,13 @@ function updateVehicleSpeedFromVehicle(): void {
     }
 
     commitVehicleSpeedDisplay(telemetry.linearSpeedMps, nowMs);
-    commitVehicleHeadingDegrees(telemetry.headingYawDeg - resolveNorthDirectionAngleDegrees(activeEnvironmentSettings.northDirection));
-    return;
+    return telemetry.headingYawDeg;
   }
 
   if (!driveObject) {
     const transformSpeed = vehicleDriveController.getCurrentSpeed();
     commitVehicleSpeedDisplay(transformSpeed, nowMs);
-    commitVehicleHeadingDegrees(0);
-    return;
+    return null;
   }
 
   driveObject.updateWorldMatrix(true, false);
@@ -25227,8 +25232,9 @@ function updateVehicleSpeedFromVehicle(): void {
   driveObject.getWorldQuaternion(vehicleCompassQuaternion);
   const sampledTelemetry = telemetryNodeId ? controlledNodeMotionRuntime.get(telemetryNodeId) : null;
   if (sampledTelemetry) {
-    commitVehicleHeadingDegrees(sampledTelemetry.headingYawDeg - resolveNorthDirectionAngleDegrees(activeEnvironmentSettings.northDirection));
+    return sampledTelemetry.headingYawDeg;
   }
+  return null;
 }
 
 function updateControlledCharacterMotionTelemetry(nowMs: number): void {
@@ -25251,24 +25257,25 @@ function updateControlledCharacterMotionTelemetry(nowMs: number): void {
   );
 }
 
-function updateSceneCompassHeading(): void {
-  if (vehicleDriveUi.value.visible || activeAutoTourNodeIds.size > 0) {
-    return;
-  }
+function updateSceneCompassHeading(vehicleHeadingDegrees: number | null): void {
+  let characterHeadingDegrees: number | null = null;
   if (characterControlUi.value.visible) {
     const telemetryNodeId = resolveControlledCharacterMotionNodeId();
     const telemetry = telemetryNodeId ? controlledNodeMotionRuntime.get(telemetryNodeId) : null;
     // The yaw is integrated once, immediately before the physics input is
     // synchronized. Do not resolve it again here or the turn would be applied
     // twice during the same render frame.
-    const headingDegrees = telemetry
+    characterHeadingDegrees = telemetry
       ? telemetry.headingYawDeg
       : THREE.MathUtils.radToDeg(characterInputYaw);
-    const northDirectionAngleDegrees = resolveNorthDirectionAngleDegrees(activeEnvironmentSettings.northDirection);
-    commitVehicleHeadingDegrees(headingDegrees - northDirectionAngleDegrees);
-    return;
   }
-  commitVehicleHeadingDegrees(0);
+  commitVehicleHeadingDegrees(resolveSceneCompassHeadingDegrees({
+    vehicleSubjectActive: vehicleDriveUi.value.visible || activeAutoTourNodeIds.size > 0,
+    vehicleHeadingDegrees,
+    characterControlActive: characterControlUi.value.visible,
+    characterHeadingDegrees,
+    northDirectionAngleDegrees: resolveNorthDirectionAngleDegrees(activeEnvironmentSettings.northDirection),
+  }));
 }
 
 const INITIAL_VEHICLE_ROAD_SNAP_MIN_RADIUS_METERS = 8;
@@ -29945,6 +29952,7 @@ function startRenderLoop(
           updateCharacterPhysicsBridgeVisuals(deltaSeconds);
           enforcePhysicsCharacterOrientationOverrides();
           markPerformanceStage('characterVisualInterpolation');
+          let vehicleCompassHeadingDegrees: number | null = null;
           // Also run while a non-zero speed is still displayed, so removing the last
           // vehicle still drives the readout back to 0.
           if (
@@ -29953,10 +29961,10 @@ function startRenderLoop(
             || activeAutoTourNodeIds.size > 0
             || vehicleSpeedDisplayMps.value !== 0
           ) {
-            updateVehicleSpeedFromVehicle();
+            vehicleCompassHeadingDegrees = updateVehicleSpeedFromVehicle();
           }
           updateControlledCharacterMotionTelemetry(getVehicleSpeedDisplayNowMs());
-          updateSceneCompassHeading();
+          updateSceneCompassHeading(vehicleCompassHeadingDegrees);
           updateVehicleWheelVisuals(deltaSeconds);
           syncRemoteMultiuserPeerVisibility(camera);
           updateRemoteMultiuserPeers(deltaSeconds);

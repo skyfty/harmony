@@ -85,6 +85,9 @@ const TEMP_STEP_WORLD_POSITION = new THREE.Vector3()
 const TEMP_STEP_LOCAL_POSITION = new THREE.Vector3()
 const TEMP_SUPPORT_ORIGIN = new THREE.Vector3()
 const STEP_TRAVERSAL_VERTICAL_TOLERANCE = 0.08
+const COLLISION_PASS_MIN_DEPTH_REDUCTION = 1e-4
+const COLLISION_PASS_MIN_DEPTH_REDUCTION_RATIO = 0.1
+const COLLISION_PASS_NORMAL_CHANGE_DOT = 0.98
 const SUPPORT_FOOTPRINT_SAMPLE_SCALE = 0.75
 const SUPPORT_FOOTPRINT_OFFSETS = [
   [1, 0],
@@ -195,6 +198,67 @@ function resolveStepSupport(
     }
   }
   return bestSupport
+}
+
+type CollisionPassContact = {
+  meshId: number
+  depth: number
+  normal: THREE.Vector3
+}
+
+function captureCollisionPassContacts(
+  hits: ReadonlyArray<{
+    mesh: THREE.Mesh
+    depth: number
+    normal: THREE.Vector3
+  }>,
+): CollisionPassContact[] {
+  return hits.map((hit) => ({
+    meshId: hit.mesh.id,
+    depth: hit.depth,
+    normal: hit.normal.clone(),
+  }))
+}
+
+function didCollisionPassMakeProgress(
+  previous: ReadonlyArray<CollisionPassContact>,
+  current: ReadonlyArray<{
+    mesh: THREE.Mesh
+    depth: number
+    normal: THREE.Vector3
+  }>,
+): boolean {
+  if (previous.length !== current.length) {
+    return true
+  }
+  const previousByMeshId = new Map<number, CollisionPassContact>()
+  let previousTotalDepth = 0
+  for (const contact of previous) {
+    previousByMeshId.set(contact.meshId, contact)
+    previousTotalDepth += contact.depth
+  }
+  let currentTotalDepth = 0
+  for (const contact of current) {
+    const previousContact = previousByMeshId.get(contact.mesh.id)
+    if (!previousContact) {
+      return true
+    }
+    previousByMeshId.delete(contact.mesh.id)
+    currentTotalDepth += contact.depth
+    // A changed face normal means the correction reached a different part of
+    // a curved or segmented collider, so another query can still be useful.
+    if (previousContact.normal.dot(contact.normal) < COLLISION_PASS_NORMAL_CHANGE_DOT) {
+      return true
+    }
+  }
+  if (previousByMeshId.size > 0) {
+    return true
+  }
+  const requiredReduction = Math.max(
+    COLLISION_PASS_MIN_DEPTH_REDUCTION,
+    previousTotalDepth * COLLISION_PASS_MIN_DEPTH_REDUCTION_RATIO,
+  )
+  return currentTotalDepth < previousTotalDepth - requiredReduction
 }
 
 function resolveInitialYaw(object: THREE.Object3D, props: CharacterControllerComponentProps): number {
@@ -460,13 +524,12 @@ export function updateNonPhysicsCharacter(
     let blockedByDeepContact = false
     let pinchingPlanes: THREE.Vector3[] = []
     const encounteredContacts: Array<{ mesh: THREE.Mesh; normal: THREE.Vector3 }> = []
-    // One frame can correct several overlapping contact surfaces. Eight
-    // deterministic passes cover those corrections; a wedged passage exits
-    // above as soon as its opposing contacts are identified. Keeping a large
-    // convergence bound here makes arithmetic-only residual contacts repeat
-    // expensive BVH and ground probes for the rest of the frame.
-    const maximumCollisionPasses = 8
+    // A display interaction needs stable contact sliding, not a full iterative
+    // physics solver. Two deterministic passes resolve overlapping contacts
+    // while keeping the worst-case BVH work bounded per frame.
+    const maximumCollisionPasses = 2
     const collisionPassLimit = maximumCollisionPasses
+    let previousPassContacts: CollisionPassContact[] | null = null
     for (let collisionPass = 0; collisionPass < maximumCollisionPasses; collisionPass += 1) {
       let hits = collisionWorld.resolveCapsule(state.object, state.capsule)
       collisionCount += hits.length
@@ -485,6 +548,15 @@ export function updateNonPhysicsCharacter(
         break
       }
       hits = meaningfulHits
+      const correctableHits = hits.filter((hit) => !(
+        supportGround
+        && hit.mesh === supportGround.object
+      ))
+      if (!correctableHits.length) {
+        // The selected walkable support is intentionally not corrected here.
+        // With no other contact, another BVH query cannot change the capsule.
+        break
+      }
       const hasBoundaryContact = hits.some(
         (hit) => hit.mesh.userData?.boundaryWallCollisionProxy === true,
       )
@@ -516,10 +588,26 @@ export function updateNonPhysicsCharacter(
         // more BVH queries here only burns the entire frame budget.
         break
       }
+      if (
+        previousPassContacts
+        && !didCollisionPassMakeProgress(previousPassContacts, correctableHits)
+      ) {
+        // The previous correction did not materially reduce the same contact set.
+        // Querying the same large wall render mesh up to the hard pass limit
+        // only repeats BVH work and can keep pushing the capsule away from a
+        // numerically persistent surface. Keep the velocity constraint, but
+        // let the next frame handle any remaining residual overlap.
+        correctableHits.forEach((hit) => {
+          if (state.velocity.dot(hit.normal) < 0) {
+            state.velocity.addScaledVector(hit.normal, -state.velocity.dot(hit.normal))
+          }
+        })
+        break
+      }
       // Mesh/insertion order is not a physical priority. Resolve ordinary
       // obstacles first and keep Boundary Walls last as the authored final
       // limit; within each group, mesh ids make the iteration deterministic.
-      const orderedHits = [...hits].sort((left, right) => {
+      const orderedHits = [...correctableHits].sort((left, right) => {
         const leftBoundary = left.mesh.userData?.boundaryWallCollisionProxy === true ? 1 : 0
         const rightBoundary = right.mesh.userData?.boundaryWallCollisionProxy === true ? 1 : 0
         return leftBoundary - rightBoundary || left.mesh.id - right.mesh.id
@@ -646,6 +734,7 @@ export function updateNonPhysicsCharacter(
       if (collisionPass + 1 >= collisionPassLimit) {
         break
       }
+      previousPassContacts = captureCollisionPassContacts(correctableHits)
       // Re-query after every correction, including ordinary colliders. Two
       // overlapping obstacles can push the capsule into a third one; stopping
       // after the look-ahead case would leave those residual contacts to be

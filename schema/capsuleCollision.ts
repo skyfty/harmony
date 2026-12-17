@@ -772,19 +772,6 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
           }
         })
       }
-      let sampledGround: GroundProbe | null = null
-      const sampledHeight = sampleHeightsAround(origin)
-      if (
-        sampledHeight
-        && sampledHeight.normal.y >= minimumGroundNormalY
-      ) {
-        sampledGround = {
-          point: new THREE.Vector3(origin.x, sampledHeight.height, origin.z),
-          normal: sampledHeight.normal,
-          distance: Math.max(0, origin.y - sampledHeight.height),
-          object: new THREE.Object3D(),
-        }
-      }
       raycaster.set(origin, rayDirection)
       raycaster.far = Math.max(0, maxDistance)
       const groundQueryBounds = new THREE.Box3(
@@ -849,13 +836,27 @@ export function createCapsuleCollisionWorld(): CapsuleCollisionWorld {
       if (fallbackGround && (!meshGround || fallbackGround.distance < meshGround.distance)) {
         meshGround = fallbackGround
       }
-      const selectedGround = !meshGround
-        ? sampledGround
-        : !sampledGround || meshGround.point.y > sampledGround.point.y
-          ? meshGround
-          : sampledGround
+      if (meshGround) {
+        // A walkable floor, stair, platform, or road is the authoritative
+        // surface at this location. Do not also sample terrain underneath a
+        // building or evaluate a procedural landscape height inside a floor.
+        lastProbeGroundMs = nowMs() - startedAtMs
+        return meshGround
+      }
+      const sampledHeight = sampleHeightsAround(origin)
       lastProbeGroundMs = nowMs() - startedAtMs
-      return selectedGround
+      if (
+        !sampledHeight
+        || sampledHeight.normal.y < minimumGroundNormalY
+      ) {
+        return null
+      }
+      return {
+        point: new THREE.Vector3(origin.x, sampledHeight.height, origin.z),
+        normal: sampledHeight.normal,
+        distance: Math.max(0, origin.y - sampledHeight.height),
+        object: new THREE.Object3D(),
+      }
     },
   }
 }

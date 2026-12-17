@@ -14,6 +14,14 @@ export interface VehicleHeadingUpdateDecision {
   reason: VehicleHeadingUpdateReason
 }
 
+export interface SceneCompassHeadingInput {
+  vehicleSubjectActive: boolean
+  vehicleHeadingDegrees?: number | null
+  characterControlActive: boolean
+  characterHeadingDegrees?: number | null
+  northDirectionAngleDegrees?: number | null
+}
+
 function normalizeHeadingDegrees(value: number): number {
   if (!Number.isFinite(value)) {
     return 0
@@ -26,6 +34,30 @@ function isHeadingCloseDegrees(current: number, next: number, epsilon: number): 
   const normalizedNext = normalizeHeadingDegrees(next)
   const delta = Math.abs(normalizedCurrent - normalizedNext)
   return Math.min(delta, 360 - delta) <= epsilon
+}
+
+/**
+ * Keeps a visual heading continuous across the 0/360 boundary.
+ *
+ * CSS rotates between the numeric values it receives. Passing normalized
+ * values makes 359 -> 0 look like a -359 degree turn, so the pointer spins
+ * backwards around the dial. Accumulating the shortest signed delta instead
+ * makes the same turn 359 -> 360 and keeps the CSS transition on that arc.
+ */
+export function resolveContinuousHeadingDegrees(
+  currentDisplayHeadingDegrees: number,
+  nextHeadingDegrees: number,
+): number {
+  const currentHeading = Number.isFinite(currentDisplayHeadingDegrees)
+    ? currentDisplayHeadingDegrees
+    : 0
+  let delta = normalizeHeadingDegrees(nextHeadingDegrees) - normalizeHeadingDegrees(currentHeading)
+  if (delta > 180) {
+    delta -= 360
+  } else if (delta < -180) {
+    delta += 360
+  }
+  return currentHeading + delta
 }
 
 export function resolveVehicleHeadingUpdate(
@@ -46,4 +78,32 @@ export function resolveVehicleHeadingUpdate(
     return { normalizedHeading, reason: 'throttled' }
   }
   return { normalizedHeading, reason: 'changed' }
+}
+
+/**
+ * Resolves the single heading written to the compass on a frame.
+ *
+ * A controllable vehicle runtime can exist in a scene without that vehicle
+ * being the active subject. Its missing telemetry must not replace the
+ * heading of a character that the user is currently controlling.
+ */
+export function resolveSceneCompassHeadingDegrees(
+  input: SceneCompassHeadingInput,
+): number {
+  let headingDegrees = 0
+  if (input.vehicleSubjectActive) {
+    headingDegrees = Number.isFinite(input.vehicleHeadingDegrees ?? NaN)
+      ? input.vehicleHeadingDegrees as number
+      : 0
+  } else if (
+    input.characterControlActive
+    && Number.isFinite(input.characterHeadingDegrees ?? NaN)
+  ) {
+    headingDegrees = input.characterHeadingDegrees as number
+  }
+
+  const northDirectionAngleDegrees = Number.isFinite(input.northDirectionAngleDegrees ?? NaN)
+    ? input.northDirectionAngleDegrees as number
+    : 0
+  return normalizeHeadingDegrees(headingDegrees - northDirectionAngleDegrees)
 }

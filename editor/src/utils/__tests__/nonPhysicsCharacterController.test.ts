@@ -544,9 +544,13 @@ describe('non-physics player controller', () => {
     expect(probe?.distance).toBeCloseTo(1, 8)
   })
 
-  it('prefers a raised Floor mesh over the lower sampled ground', () => {
+  it('uses a raised Floor mesh without evaluating the ground-height sampler', () => {
     const world = createCapsuleCollisionWorld()
-    world.setGroundHeightSampler(() => -20)
+    let sampleCalls = 0
+    world.setGroundHeightSampler(() => {
+      sampleCalls += 1
+      return -20
+    })
     const floor = new THREE.Mesh(
       new THREE.BoxGeometry(10, 0.1, 10),
       new THREE.MeshBasicMaterial(),
@@ -560,6 +564,72 @@ describe('non-physics player controller', () => {
     expect(probe).not.toBeNull()
     expect(probe?.point.y).toBeCloseTo(2.5, 5)
     expect(probe?.distance).toBeCloseTo(0.9, 5)
+    expect(sampleCalls).toBe(0)
+  })
+
+  it('keeps a walkable Floor authoritative when the terrain sampler is higher', () => {
+    const world = createCapsuleCollisionWorld()
+    let sampleCalls = 0
+    world.setGroundHeightSampler(() => {
+      sampleCalls += 1
+      return 20
+    })
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 0.1, 10),
+      new THREE.MeshBasicMaterial(),
+    )
+    floor.position.set(0, 2.45, 0)
+    floor.updateMatrixWorld(true)
+    world.addMesh(floor)
+
+    const probe = world.probeGround(new THREE.Vector3(0, 3.4, 0), 1.2)
+
+    expect(probe?.point.y).toBeCloseTo(2.5, 5)
+    expect(probe?.distance).toBeCloseTo(0.9, 5)
+    expect(sampleCalls).toBe(0)
+  })
+
+  it('uses the height sampler when nearby geometry has no walkable surface', () => {
+    const world = createCapsuleCollisionWorld()
+    let sampleCalls = 0
+    world.setGroundHeightSampler(() => {
+      sampleCalls += 1
+      return 1
+    })
+    const wall = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    )
+    wall.position.y = 2
+    wall.updateMatrixWorld(true)
+    world.addMesh(wall)
+
+    const probe = world.probeGround(new THREE.Vector3(0, 4, 0), 4)
+
+    expect(probe?.point.y).toBeCloseTo(1, 5)
+    expect(sampleCalls).toBe(5)
+  })
+
+  it('falls back to the height sampler when a floor is beyond the probe range', () => {
+    const world = createCapsuleCollisionWorld()
+    let sampleCalls = 0
+    world.setGroundHeightSampler(() => {
+      sampleCalls += 1
+      return 2.5
+    })
+    const outOfRangeFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 0.1, 10),
+      new THREE.MeshBasicMaterial(),
+    )
+    outOfRangeFloor.position.set(0, -0.05, 0)
+    outOfRangeFloor.updateMatrixWorld(true)
+    world.addMesh(outOfRangeFloor)
+
+    const probe = world.probeGround(new THREE.Vector3(0, 3, 0), 1)
+
+    expect(probe?.point.y).toBeCloseTo(2.5, 5)
+    expect(probe?.distance).toBeCloseTo(0.5, 5)
+    expect(sampleCalls).toBe(5)
   })
 
   it('finds walkable ground when stair geometry has reversed triangle winding', () => {
@@ -768,6 +838,68 @@ describe('non-physics player controller', () => {
     expect(secondStats.groundSamples).toBe(0)
     expect(secondStats.groundCacheHits).toBe(1)
     expect(sampleCalls).toBe(5)
+  })
+
+  it('uses terrain sampling outside a floor and stops once the floor supports the character', () => {
+    const fixture = createCharacterFixture()
+    const world = createCapsuleCollisionWorld()
+    let sampleCalls = 0
+    world.setGroundHeightSampler(() => {
+      sampleCalls += 1
+      return 2.5
+    })
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 0.1, 8),
+      new THREE.MeshBasicMaterial(),
+    )
+    floor.position.set(0, 2.45, 0)
+    floor.updateMatrixWorld(true)
+    world.addMesh(floor)
+    fixture.collisionWorld = world
+    fixture.object.position.set(0, 3.35, 0)
+    fixture.object.updateMatrixWorld(true)
+    fixture.camera.position.set(-6, 7.35, 0)
+    fixture.camera.lookAt(0, 3.35, 0)
+    fixture.camera.updateMatrixWorld(true)
+    const input = (moveZ: number) => ({
+      moveX: 0,
+      moveZ,
+      turn: 0,
+      jump: false,
+      gait: 'walk' as const,
+      crouch: false,
+      interact: false,
+      camera: fixture.camera,
+    })
+    const expectOnFloor = () => {
+      expect(fixture.state.grounded).toBe(true)
+      expect(fixture.object.position.y).toBeCloseTo(3.35, 5)
+    }
+
+    for (let frame = 0; frame < 30; frame += 1) {
+      updateNonPhysicsCharacter(fixture.state, input(1), world, 1 / 60)
+      expectOnFloor()
+    }
+    expect(sampleCalls).toBe(0)
+
+    for (let frame = 0; frame < 65; frame += 1) {
+      updateNonPhysicsCharacter(fixture.state, input(1), world, 1 / 60)
+      expectOnFloor()
+    }
+    expect(fixture.object.position.x).toBeGreaterThan(2)
+    expect(sampleCalls).toBeGreaterThan(0)
+
+    for (let frame = 0; frame < 85; frame += 1) {
+      updateNonPhysicsCharacter(fixture.state, input(-1), world, 1 / 60)
+      expectOnFloor()
+    }
+    expect(fixture.object.position.x).toBeLessThan(1.5)
+    const samplesAfterReturningInside = sampleCalls
+    for (let frame = 0; frame < 20; frame += 1) {
+      updateNonPhysicsCharacter(fixture.state, input(0), world, 1 / 60)
+      expectOnFloor()
+    }
+    expect(sampleCalls).toBe(samplesAfterReturningInside)
   })
 
   it('consumes a grounded jump once and reports the transition', () => {
@@ -1557,7 +1689,7 @@ describe('non-physics player controller', () => {
     expect(Math.hypot(fixture.state.velocity.x, fixture.state.velocity.z)).toBeLessThan(1e-6)
   })
 
-  it('caps collision queries when a single wall keeps reporting residual contact', () => {
+  it('stops querying a single wall when repeated corrections make no progress', () => {
     const fixture = createCharacterFixture()
     const wall = new THREE.Mesh(
       new THREE.BoxGeometry(1, 1, 1),
@@ -1593,7 +1725,94 @@ describe('non-physics player controller', () => {
       1 / 60,
     )
 
-    expect(collisionQueries).toBe(8)
+    expect(collisionQueries).toBe(2)
+  })
+
+  it('keeps refining converging contacts up to the per-frame budget', () => {
+    const fixture = createCharacterFixture()
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    wall.userData[CLOSED_CONVEX_CAPSULE_COLLISION_PROXY_USER_DATA_KEY] = true
+    const depths = [0.01, 0.008, 0.006, 0.004, 0.002, 0]
+    let collisionQueries = 0
+    fixture.collisionWorld.resolveCapsule = () => {
+      const depth = depths[Math.min(collisionQueries, depths.length - 1)]!
+      collisionQueries += 1
+      return depth > 0
+        ? [{
+            normal: new THREE.Vector3(-1, 0, 0),
+            depth,
+            mesh: wall,
+          }]
+        : []
+    }
+    fixture.camera.position.set(-5, 0.85, 0)
+    fixture.camera.lookAt(5, 0.85, 0)
+    fixture.camera.updateMatrixWorld(true)
+
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 1,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+
+    expect(collisionQueries).toBe(2)
+  })
+
+  it('stops querying when the only contact is the selected walkable support', () => {
+    const fixture = createCharacterFixture()
+    const ground = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    fixture.collisionWorld.probeGround = (origin): GroundProbe => ({
+      point: new THREE.Vector3(origin.x, 0, origin.z),
+      normal: new THREE.Vector3(0, 1, 0),
+      distance: origin.y,
+      object: ground,
+    })
+    let collisionQueries = 0
+    fixture.collisionWorld.resolveCapsule = () => {
+      collisionQueries += 1
+      return [{
+        normal: new THREE.Vector3(0, 1, 0),
+        depth: 0.02,
+        mesh: ground,
+      }]
+    }
+    fixture.camera.position.set(-5, 0.85, 0)
+    fixture.camera.lookAt(5, 0.85, 0)
+    fixture.camera.updateMatrixWorld(true)
+
+    updateNonPhysicsCharacter(
+      fixture.state,
+      {
+        moveX: 0,
+        moveZ: 1,
+        turn: 0,
+        jump: false,
+        gait: 'walk',
+        crouch: false,
+        interact: false,
+        camera: fixture.camera,
+      },
+      fixture.collisionWorld,
+      1 / 60,
+    )
+
+    expect(collisionQueries).toBe(1)
   })
 
   it('does not re-query after a numerically zero wall penetration', () => {
