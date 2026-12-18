@@ -497,4 +497,47 @@ describe('Guide Route stop and branch store actions', () => {
     expect(branchProps.branchOrigin).toBeNull()
     expect(store.selectedGuideRouteStop).toBeNull()
   })
+
+  it('selects a completed branch without leaving its parent Stop active', () => {
+    const store = useSceneStore()
+    const parent = createRoute(store)
+    const parentProps = parent.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    const sourceLeg = parentProps.legs[0]
+    if (sourceLeg?.kind !== 'path') {
+      throw new Error('expected path leg')
+    }
+    const sourceStop = store.addGuideRouteStopAtPathAnchor(parent.id, {
+      legId: sourceLeg.id,
+      anchorId: sourceLeg.anchors[1]!.id!,
+    })!.stopId
+    const parentBefore = JSON.stringify(
+      store.nodes
+        .find((node) => node.id === parent.id)
+        ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props,
+    )
+    store.setSelectedGuideRouteStop(parent.id, sourceStop)
+    store.setSelectedGuideRouteWaypoint(parent.id, 1)
+
+    const branch = store.createGuideRouteBranchFromStop({
+      parentRouteNodeId: parent.id,
+      stopId: sourceStop,
+      points: [
+        { x: 10, y: 10, z: 0 },
+        { x: 10, y: 10, z: 8 },
+      ],
+    })!
+    const parentAfter = store.nodes
+      .find((node) => node.id === parent.id)
+      ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    const branchProps = branch.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+
+    expect(store.selectedNodeId).toBe(branch.id)
+    expect(store.selectedGuideRouteStop).toBeNull()
+    expect(store.selectedGuideRouteWaypoint).toBeNull()
+    expect(JSON.stringify(parentAfter)).toBe(parentBefore)
+    expect(branchProps.branchOrigin).toEqual({
+      routeNodeId: parent.id,
+      stopId: sourceStop,
+    })
+  })
 })

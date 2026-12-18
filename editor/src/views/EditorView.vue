@@ -1571,6 +1571,10 @@ async function handlePreview() {
   currentUrl.hash = '#/preview'
   const previewWindow = window.open(currentUrl.toString(), 'harmony-scene-preview', 'noopener')
   previewWindow?.focus?.()
+  // Opening Preview must publish the exact in-memory scene that was just
+  // saved. The preview tab may otherwise bootstrap from an older persisted
+  // snapshot before it starts receiving live scene-revision broadcasts.
+  await broadcastCurrentScenePreview()
 }
 
 let pendingSceneSave: Promise<boolean> | null = null
@@ -1741,6 +1745,38 @@ watch(
 
     const snapshot = sceneStore.createSceneDocumentSnapshot()
     void broadcastScenePreview(snapshot, isStale)
+  },
+  { flush: 'post' },
+)
+
+let livePreviewBroadcastTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleLivePreviewBroadcast(): void {
+  if (livePreviewBroadcastTimer !== null) {
+    clearTimeout(livePreviewBroadcastTimer)
+  }
+  livePreviewBroadcastTimer = setTimeout(() => {
+    livePreviewBroadcastTimer = null
+    const sceneId = sceneStore.currentSceneId
+    if (!sceneId || !sceneStore.isSceneReady) {
+      return
+    }
+    const taskId = ++latestScenePreviewBroadcastTaskId
+    const isStale = () => (
+      taskId !== latestScenePreviewBroadcastTaskId
+      || sceneStore.currentSceneId !== sceneId
+    )
+    const snapshot = sceneStore.createSceneDocumentSnapshot()
+    void broadcastScenePreview(snapshot, isStale)
+  }, 250)
+}
+
+watch(
+  () => sceneStore.sceneRevision,
+  (revision, previousRevision) => {
+    if (previousRevision !== undefined && revision !== previousRevision) {
+      scheduleLivePreviewBroadcast()
+    }
   },
   { flush: 'post' },
 )

@@ -41,6 +41,23 @@ export type GuideRouteBranchOrigin = {
   stopId: string
 }
 
+export type GuideRouteStopConnectionKind = 'physical' | 'teleport'
+
+export type GuideRouteConnectionEndpoint =
+  | { kind: 'stop'; routeNodeId: string; stopId: string }
+  | { kind: 'path-anchor'; routeNodeId: string; legId: string; anchorId: string }
+
+/**
+ * A bidirectional transfer owned by the source route. Connections are kept on
+ * the route so moving, deleting and undoing a route is one scene transaction.
+ */
+export type GuideRouteStopConnection = {
+  id: string
+  kind: GuideRouteStopConnectionKind
+  from: GuideRouteConnectionEndpoint
+  to: GuideRouteConnectionEndpoint
+}
+
 type GuideRouteLegBase = {
   id: string
   travelMode: GuideRouteTravelMode
@@ -106,6 +123,8 @@ export interface GuideRouteComponentProps {
   legs: GuideRouteLeg[]
   stops: GuideRouteStop[]
   transitions: GuideRouteTransition[]
+  /** Optional in authored literals; normalization always produces an array. */
+  stopConnections?: GuideRouteStopConnection[]
   /** Set for routes maintained automatically from a procedural landscape road. */
   origin: GuideRouteRoadOrigin | null
   /** Set when this route was branched from a stop on another route. */
@@ -339,11 +358,66 @@ export function clampGuideRouteComponentProps(
   const transitions = rawTransitions
     .map((transition, index) => normalizeTransition(transition, index, legIds))
     .filter((transition): transition is GuideRouteTransition => transition !== null)
+  const seenConnectionIds = new Set<string>()
+  const stopConnections = (Array.isArray(props?.stopConnections) ? props.stopConnections : [])
+    .map((connection): GuideRouteStopConnection | null => {
+      const id = typeof connection?.id === 'string' ? connection.id.trim() : ''
+      const kind = connection?.kind === 'teleport' ? 'teleport' : connection?.kind === 'physical' ? 'physical' : null
+      const normalizeEndpoint = (value: unknown) => {
+        const raw = value as Partial<GuideRouteConnectionEndpoint> & {
+          routeNodeId?: unknown
+          stopId?: unknown
+          legId?: unknown
+          anchorId?: unknown
+        } | null
+        const routeNodeId = typeof raw?.routeNodeId === 'string' ? raw.routeNodeId.trim() : ''
+        if (!routeNodeId) {
+          return null
+        }
+        if (raw?.kind === 'path-anchor' && typeof raw.legId === 'string' && typeof raw.anchorId === 'string') {
+          return raw.legId.trim() && raw.anchorId.trim()
+            ? { kind: 'path-anchor' as const, routeNodeId, legId: raw.legId.trim(), anchorId: raw.anchorId.trim() }
+            : null
+        }
+        const stopId = typeof raw?.stopId === 'string' ? raw.stopId.trim() : ''
+        return stopId ? { kind: 'stop' as const, routeNodeId, stopId } : null
+      }
+      const legacy = connection as unknown as {
+        fromStopId?: unknown
+        toRouteNodeId?: unknown
+        toStopId?: unknown
+      }
+      // Stop-only connections written by the first editor version are just
+      // Stop endpoints in the unified model; no scene migration is required.
+      const from = normalizeEndpoint(connection.from)
+        ?? (typeof legacy?.fromStopId === 'string'
+          ? { kind: 'stop' as const, routeNodeId: '@owner', stopId: legacy.fromStopId.trim() }
+          : null)
+      const to = normalizeEndpoint(connection.to)
+        ?? (typeof legacy?.toRouteNodeId === 'string' && typeof legacy?.toStopId === 'string'
+          ? { kind: 'stop' as const, routeNodeId: legacy.toRouteNodeId.trim(), stopId: legacy.toStopId.trim() }
+          : null)
+      if (
+        !id
+        || !kind
+        || !from
+        || !from.routeNodeId
+        || !to?.routeNodeId
+        || !to
+        || seenConnectionIds.has(id)
+      ) {
+        return null
+      }
+      seenConnectionIds.add(id)
+      return { id, kind, from, to }
+    })
+    .filter((connection): connection is GuideRouteStopConnection => connection !== null)
   return {
     loop: props?.loop === true,
     legs,
     stops,
     transitions,
+    stopConnections,
     origin: normalizeRoadOrigin(props?.origin),
     branchOrigin: normalizeBranchOrigin(props?.branchOrigin),
   }
@@ -376,6 +450,11 @@ export function cloneGuideRouteComponentProps(
     transitions: props.transitions.map((transition) => ({
       ...transition,
       behavior: { ...transition.behavior },
+    })),
+    stopConnections: (props.stopConnections ?? []).map((connection) => ({
+      ...connection,
+      from: { ...connection.from },
+      to: { ...connection.to },
     })),
     origin: props.origin ? { ...props.origin } : null,
     branchOrigin: props.branchOrigin ? { ...props.branchOrigin } : null,

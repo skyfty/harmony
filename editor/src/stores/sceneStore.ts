@@ -371,6 +371,9 @@ import type {
   GuideRouteLeg,
   GuideRouteRoadOrigin,
   GuideRouteStop,
+  GuideRouteStopConnection,
+  GuideRouteStopConnectionKind,
+  GuideRouteConnectionEndpoint,
   GuideRouteTransition,
   GuideboardComponentProps,
   NominateComponentProps,
@@ -503,6 +506,7 @@ import {
   appendGuideRoutePathExtension,
   copyGuideRoutePoint,
   createGuideRouteBranchProps,
+  createGuideRouteEntityId,
   createGuideRoutePathAnchor,
   insertGuideRoutePathStop,
   moveGuideRoutePathAnchor,
@@ -20285,6 +20289,36 @@ export const useSceneStore = defineStore('scene', {
         if (!updated) {
           return false
         }
+        for (const candidate of this.nodes) {
+          const candidateComponent = candidate.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
+            | SceneNodeComponentState<GuideRouteComponentProps>
+            | undefined
+          if (!candidateComponent?.id) {
+            continue
+          }
+          const candidateProps = clampGuideRouteComponentProps(candidateComponent.props)
+          const connections = candidateProps.stopConnections ?? []
+          const nextConnections = connections.filter((connection) => !(
+            (connection.from.kind === 'path-anchor'
+              && connection.from.routeNodeId === nodeId
+              && connection.from.legId === options.legId
+              && connection.from.anchorId === options.anchorId)
+            || (connection.to.kind === 'path-anchor'
+              && connection.to.routeNodeId === nodeId
+              && connection.to.legId === options.legId
+              && connection.to.anchorId === options.anchorId)
+          ))
+          if (nextConnections.length !== connections.length) {
+            this.updateNodeComponentProps(
+              candidate.id,
+              candidateComponent.id,
+              {
+                ...candidateProps,
+                stopConnections: nextConnections,
+              } as unknown as Partial<Record<string, unknown>>,
+            )
+          }
+        }
         this.refreshGuideRoutePathDisplay(nodeId)
         const remainingHandles = resolveGuideRoutePathHandles(result.props)
         if (remainingHandles.length > 0) {
@@ -20487,10 +20521,31 @@ export const useSceneStore = defineStore('scene', {
           const branchComponent = node.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
             | SceneNodeComponentState<GuideRouteComponentProps>
             | undefined
-          const branchOrigin = branchComponent?.props?.branchOrigin
+          if (!branchComponent?.id) {
+            continue
+          }
+          const scannedProps = clampGuideRouteComponentProps(branchComponent.props)
+          const nextStopConnections = (scannedProps.stopConnections ?? []).filter((connection) => !(
+            (connection.from.kind === 'stop'
+              && connection.from.routeNodeId === nodeId
+              && connection.from.stopId === stopId)
+            || (connection.to.kind === 'stop'
+              && connection.to.routeNodeId === nodeId
+              && connection.to.stopId === stopId)
+          ))
+          if (nextStopConnections.length !== (scannedProps.stopConnections ?? []).length) {
+            this.updateNodeComponentProps(
+              node.id,
+              branchComponent.id,
+              {
+                ...scannedProps,
+                stopConnections: nextStopConnections,
+              } as unknown as Partial<Record<string, unknown>>,
+            )
+          }
+          const branchOrigin = scannedProps.branchOrigin
           if (
-            !branchComponent?.id
-            || branchOrigin?.routeNodeId !== nodeId
+            branchOrigin?.routeNodeId !== nodeId
             || branchOrigin.stopId !== stopId
           ) {
             continue
@@ -20584,9 +20639,162 @@ export const useSceneStore = defineStore('scene', {
       })
       if (created) {
         this.selectNode(created.id)
-        this.setSelectedGuideRouteStop(parent.id, stop.id)
+        // The branch is now the active route. Keeping the parent Stop selected
+        // would leave a Stop/route mismatch and let later viewport gestures
+        // accidentally continue from the source route.
+        this.clearSelectedGuideRouteStop()
+        this.clearSelectedGuideRouteWaypoint()
       }
       return created
+    },
+
+    createGuideRouteStopConnection(options: {
+      from?: GuideRouteConnectionEndpoint
+      to?: GuideRouteConnectionEndpoint
+      fromRouteNodeId?: string
+      fromStopId?: string
+      toRouteNodeId?: string
+      toStopId?: string
+      kind: GuideRouteStopConnectionKind
+    }): GuideRouteStopConnection | null {
+      if (options.kind !== 'physical' && options.kind !== 'teleport') {
+        return null
+      }
+      const fromEndpoint = options.from ?? (
+        options.fromRouteNodeId && options.fromStopId
+          ? { kind: 'stop' as const, routeNodeId: options.fromRouteNodeId, stopId: options.fromStopId }
+          : null
+      )
+      const toEndpoint = options.to ?? (
+        options.toRouteNodeId && options.toStopId
+          ? { kind: 'stop' as const, routeNodeId: options.toRouteNodeId, stopId: options.toStopId }
+          : null
+      )
+      if (!fromEndpoint || !toEndpoint) {
+        return null
+      }
+      const endpointKey = (endpoint: GuideRouteConnectionEndpoint) => endpoint.kind === 'stop'
+        ? `stop\0${endpoint.routeNodeId}\0${endpoint.stopId}`
+        : `anchor\0${endpoint.routeNodeId}\0${endpoint.legId}\0${endpoint.anchorId}`
+      const fromKey = endpointKey(fromEndpoint)
+      const toKey = endpointKey(toEndpoint)
+      if (fromKey === toKey) {
+        return null
+      }
+      const resolveProps = (nodeId: string) => {
+        const node = findNodeById(this.nodes, nodeId)
+        const component = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
+          | SceneNodeComponentState<GuideRouteComponentProps>
+          | undefined
+        return component?.id
+          ? { componentId: component.id, props: clampGuideRouteComponentProps(component.props) }
+          : null
+      }
+      const endpointExists = (
+        props: GuideRouteComponentProps,
+        endpoint: GuideRouteConnectionEndpoint,
+      ) => endpoint.kind === 'stop'
+        ? props.stops.some((stop) => stop.id === endpoint.stopId)
+        : props.legs.some((leg) => (
+            leg.kind === 'path'
+            && leg.id === endpoint.legId
+            && leg.anchors.some((anchor) => anchor.id === endpoint.anchorId)
+          ))
+      const source = resolveProps(fromEndpoint.routeNodeId)
+      const target = resolveProps(toEndpoint.routeNodeId)
+      if (
+        !source
+        || !target
+        || !endpointExists(source.props, fromEndpoint)
+        || !endpointExists(target.props, toEndpoint)
+      ) {
+        return null
+      }
+      const endpoints = [fromKey, toKey].sort()
+      for (const node of this.nodes) {
+        const component = node.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
+          | SceneNodeComponentState<GuideRouteComponentProps>
+          | undefined
+        if (!component) {
+          continue
+        }
+        const props = clampGuideRouteComponentProps(component.props)
+        if ((props.stopConnections ?? []).some((connection) => {
+          if (connection.kind !== options.kind) {
+            return false
+          }
+          const existing = [
+            endpointKey(connection.from.routeNodeId === '@owner'
+              ? { ...connection.from, routeNodeId: node.id } as GuideRouteConnectionEndpoint
+              : connection.from),
+            endpointKey(connection.to),
+          ].sort()
+          return existing[0] === endpoints[0] && existing[1] === endpoints[1]
+        })) {
+          return null
+        }
+      }
+      const connection: GuideRouteStopConnection = {
+        id: createGuideRouteEntityId('connection'),
+        kind: options.kind,
+        from: { ...fromEndpoint },
+        to: { ...toEndpoint },
+      }
+      this.captureHistorySnapshot()
+      this.beginHistoryCaptureSuppression()
+      try {
+        const updated = this.updateNodeComponentProps(
+          fromEndpoint.routeNodeId,
+          source.componentId,
+          {
+            ...source.props,
+            stopConnections: [...(source.props.stopConnections ?? []), connection],
+          } as unknown as Partial<Record<string, unknown>>,
+        )
+        if (!updated) {
+          return null
+        }
+        this.requestSceneAutoSave({ mode: 'structural' })
+        return connection
+      } finally {
+        this.endHistoryCaptureSuppression()
+      }
+    },
+
+    removeGuideRouteStopConnection(connectionId: string): boolean {
+      for (const node of this.nodes) {
+        const component = node.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
+          | SceneNodeComponentState<GuideRouteComponentProps>
+          | undefined
+        if (!component?.id) {
+          continue
+        }
+        const props = clampGuideRouteComponentProps(component.props)
+        const connections = props.stopConnections ?? []
+        const nextConnections = connections.filter((connection) => connection.id !== connectionId)
+        if (nextConnections.length === connections.length) {
+          continue
+        }
+        this.captureHistorySnapshot()
+        this.beginHistoryCaptureSuppression()
+        try {
+          const updated = this.updateNodeComponentProps(
+            node.id,
+            component.id,
+            {
+              ...props,
+              stopConnections: nextConnections,
+            } as unknown as Partial<Record<string, unknown>>,
+          )
+          if (updated) {
+            this.requestSceneAutoSave({ mode: 'structural' })
+          }
+          return updated
+        } finally {
+          this.endHistoryCaptureSuppression()
+        }
+      }
+      return false
     },
 
     refreshGuideRoutePathDisplay(nodeId: string): boolean {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, type ComponentPublicInstance } from 'vue'
 import * as THREE from 'three'
+import { resolveCharacterGuideSteeringInput } from '@schema/characterGuideLocomotion'
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js'
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js'
 import Stats from 'three/examples/jsm/libs/stats.module.js'
@@ -553,7 +554,6 @@ import {
   GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
   buildGuideRouteRecoveryCandidates,
   buildGuideRouteJourneySpanWindow,
-  planGuideRouteJourney,
   type GuideRouteJourneyActor,
   type GuideRouteJourneyPlan,
 } from '@schema/motion'
@@ -686,6 +686,14 @@ import {
 	evaluateGuideRoute,
 	resolveGuideRoutePrimaryProviderNodeId,
 } from '@schema/guideRouteRuntime'
+import {
+  evaluateGuideRouteStopNetwork,
+  planGuideRouteStopNetworkJourney,
+} from '@schema/guideRouteStopNetworkRuntime'
+import type {
+  GuideRouteNetworkJourneyPlan,
+  GuideRouteStopRef,
+} from '@schema/guideRouteTopology'
 import { createScenePreviewPerfController } from '@schema/overlay'
 import {
 	canNodeUseRuntimeModelInstancing,
@@ -854,6 +862,7 @@ const physicsCollisionDebugLegend = [
 ] as const
 const isInstancedCullingVisualizationVisible = ref(false)
 const isRendererDebugVisible = ref(false)
+const isGuideRouteDebugVisible = ref(false)
 const isInstancingDebugVisible = ref(false)
 const isGroundChunkStatsVisible = ref(false)
 const isRuntimeBudgetPanelVisible = ref(false)
@@ -2514,6 +2523,23 @@ type ActiveGuideRouteJourney = {
 	monitorStalledSeconds: number
 }
 let activeGuideRouteJourney: ActiveGuideRouteJourney | null = null
+type ActiveGuideRouteNetworkJourney = {
+	plan: GuideRouteNetworkJourneyPlan
+	actorNodeId: string
+	traveler: GuideRouteJourneyActor['kind']
+	stepIndex: number
+	routeJourney: ActiveGuideRouteJourney | null
+	cancelStraightMovement: (() => void) | null
+}
+let activeGuideRouteNetworkJourney: ActiveGuideRouteNetworkJourney | null = null
+let guideCharacterDriveInput: {
+	nodeId: string
+	moveX: number
+	moveZ: number
+	turn: number
+	gait: 'analog'
+} | null = null
+let guideCharacterDriveGroundY: number | null = null
 let guideRouteJourneyActivationTimer: number | null = null
 let guideRouteJourneyActivationRetryCount = 0
 const guideWaypointMenuActorNodeId = computed<string | null>(() => (
@@ -2844,6 +2870,9 @@ type ResolvedAssetUrl = { url: string; mimeType?: string | null; dispose?: () =>
 let renderer: THREE.WebGLRenderer | null = null
 let neutralHouseRigEnvironment: NeutralPbrEnvironment | null = null
 let scene: THREE.Scene | null = null
+let guideNetworkDebugOverlay: THREE.Group | null = null
+let guideNetworkDebugActorMarker: THREE.Mesh | null = null
+let guideRouteAllDebugOverlay: THREE.Group | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let listener: THREE.AudioListener | null = null
 let rootGroup: THREE.Group | null = null
@@ -5143,6 +5172,1008 @@ function collectGuideRouteJourneyActors(): GuideRouteJourneyActor[] {
 	return actors
 }
 
+function resolveGuideRouteNetworkStopPosition(stop: GuideRouteStopRef): THREE.Vector3 | null {
+	const evaluated = evaluateGuideRouteStopNetwork({
+		iterNodes: () => previewNodeMap.values(),
+		nodeObjectMap,
+	})
+	const route = evaluated.routes.find((entry) => entry.nodeId === stop.routeNodeId)
+	const resolved = route?.stops.find((entry) => entry.stopId === stop.stopId)
+	return resolved
+		? new THREE.Vector3(resolved.position.x, resolved.position.y, resolved.position.z)
+		: null
+}
+
+function syncGuideRouteNetworkActorPose(
+	actorNodeId: string,
+	position: THREE.Vector3,
+	quaternion: THREE.Quaternion,
+): void {
+	applyMoveToSubjectWorldPose(actorNodeId, position, quaternion)
+	const node = resolveNodeById(actorNodeId)
+	const object = nodeObjectMap.get(actorNodeId)
+	if (node && object) {
+		syncSceneNodeLocalTransformFromObject(node, object)
+		syncInstancedTransform(object, true)
+	}
+}
+
+function isGuideRouteNetworkStraightPathBlocked(
+	actorNodeId: string,
+	start: THREE.Vector3,
+	destination: THREE.Vector3,
+	clearanceM: number,
+): boolean {
+	const direction = destination.clone().sub(start)
+	const distanceM = direction.length()
+	if (distanceM <= clearanceM * 2) {
+		return false
+	}
+	// Probe a capsule-sized slice above the ground. This is a collision query,
+	// not physics integration; a hit terminates the straight movement.
+	const origin = start.clone()
+	origin.y += clearanceM
+	const target = destination.clone()
+	target.y += clearanceM
+	const probeDirection = target.sub(origin)
+	const probeLength = probeDirection.length()
+	probeDirection.normalize()
+	const probe = new THREE.Raycaster(origin, probeDirection, clearanceM, Math.max(0, probeLength - clearanceM))
+	for (const node of previewNodeMap.values()) {
+		const components = node.components as Record<string, { enabled?: boolean } | undefined> | undefined
+		const floorHasHeight = (
+			node.dynamicMesh?.type === 'Floor'
+			&& Math.abs(Number(node.dynamicMesh.thickness) || 0) > 1e-4
+		)
+		const hasCollisionObject = (
+			components?.[COLLIDER_MESH_COMPONENT_TYPE]?.enabled !== false
+			&& Boolean(components?.[COLLIDER_MESH_COMPONENT_TYPE])
+		) || (
+			components?.[RIGIDBODY_COMPONENT_TYPE]?.enabled !== false
+			&& Boolean(components?.[RIGIDBODY_COMPONENT_TYPE])
+		) || node.dynamicMesh?.type === 'Wall'
+			|| floorHasHeight
+		if (
+			node.id === actorNodeId
+			|| node.id === 'harmony:ground'
+			|| node.editorFlags?.editorOnly
+			|| node.dynamicMesh?.type === 'GuideRoute'
+			|| node.dynamicMesh?.type === 'Ground'
+			|| (node.dynamicMesh?.type === 'Floor' && !floorHasHeight)
+			|| !hasCollisionObject
+		) {
+			continue
+		}
+		const targetObject = nodeObjectMap.get(node.id)
+		if (!targetObject || !targetObject.visible) {
+			continue
+		}
+		targetObject.updateWorldMatrix(true, true)
+		if (probe.intersectObject(targetObject, true).length > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+function driveGuideRouteNetworkNonPhysicsActor(
+	journey: ActiveGuideRouteNetworkJourney,
+	points: THREE.Vector3[],
+	onComplete: () => void,
+): void {
+	const actorNodeId = journey.actorNodeId
+	const cumulative = [0]
+	for (let index = 1; index < points.length; index += 1) {
+		cumulative.push(cumulative[cumulative.length - 1]! + points[index]!.distanceTo(points[index - 1]!))
+	}
+	const totalLength = cumulative[cumulative.length - 1] ?? 0
+	if (totalLength <= 0.03) {
+		onComplete()
+		return
+	}
+	const sampleAt = (distance: number) => {
+		const targetDistance = Math.max(0, Math.min(totalLength, distance))
+		let index = 0
+		while (index + 2 < cumulative.length && cumulative[index + 1]! < targetDistance) index += 1
+		const span = Math.max(1e-6, cumulative[index + 1]! - cumulative[index]!)
+		const alpha = Math.max(0, Math.min(1, (targetDistance - cumulative[index]!) / span))
+		return points[index]!.clone().lerp(points[index + 1]!, alpha)
+	}
+	let progressM = 0
+	let frameId = 0
+	let cancelled = false
+	let settleFrames = 0
+	const settlePosition = new THREE.Vector3()
+	let lastDebugAt = 0
+	const clear = () => {
+		if (guideCharacterDriveInput?.nodeId === actorNodeId) {
+			guideCharacterDriveInput = null
+			guideCharacterDriveGroundY = null
+		}
+	}
+	journey.cancelStraightMovement = () => {
+		cancelled = true
+		window.cancelAnimationFrame(frameId)
+		clear()
+	}
+	const tick = () => {
+		if (cancelled || activeGuideRouteNetworkJourney !== journey) return
+		const pose = getMoveToSubjectCurrentPose(actorNodeId)
+		if (!pose) {
+			clear()
+			finishGuideRouteNetworkJourney(journey, 'failed')
+			return
+		}
+		// Project onto the authored polyline. Progress is monotonic so a sharp
+		// turn cannot pull the follower back toward the previous segment.
+		let projectedDistance = progressM
+		let bestDistanceSq = Number.POSITIVE_INFINITY
+		for (let index = 0; index + 1 < points.length; index += 1) {
+			if (cumulative[index + 1]! < progressM - 0.35) continue
+			const start = points[index]!
+			const end = points[index + 1]!
+			const sx = end.x - start.x
+			const sz = end.z - start.z
+			const lengthSq = sx * sx + sz * sz
+			if (lengthSq <= 1e-8) continue
+			const alpha = Math.max(0, Math.min(1, ((pose.position.x - start.x) * sx + (pose.position.z - start.z) * sz) / lengthSq))
+			const px = start.x + sx * alpha
+			const pz = start.z + sz * alpha
+			const distanceSq = (pose.position.x - px) ** 2 + (pose.position.z - pz) ** 2
+			if (distanceSq < bestDistanceSq) {
+				bestDistanceSq = distanceSq
+				projectedDistance = cumulative[index]! + Math.sqrt(lengthSq) * alpha
+			}
+		}
+		progressM = Math.max(progressM, Math.min(totalLength, projectedDistance))
+		const remainingM = Math.max(0, totalLength - progressM)
+		const lookDistance = Math.min(totalLength, progressM + 0.9)
+		const lookTarget = sampleAt(lookDistance)
+		guideCharacterDriveGroundY = lookTarget.y
+		guideNetworkDebugActorMarker?.position.copy(pose.position)
+		if (remainingM <= 0.45) {
+			guideCharacterDriveInput = {
+				nodeId: actorNodeId,
+				moveX: 0,
+				moveZ: 0,
+				turn: 0,
+				gait: 'analog',
+			}
+			if (settleFrames === 0) settlePosition.copy(pose.position)
+			const settled = pose.position.distanceToSquared(settlePosition) <= 0.0004
+			settleFrames = settled ? settleFrames + 1 : 1
+			if (!settled) settlePosition.copy(pose.position)
+			if (settleFrames >= 8 && remainingM <= 0.35) {
+				clear()
+				journey.cancelStraightMovement = null
+				onComplete()
+				return
+			}
+		} else {
+			settleFrames = 0
+			const desiredX = lookTarget.x - pose.position.x
+			const desiredZ = lookTarget.z - pose.position.z
+			const magnitude = Math.max(1e-6, Math.hypot(desiredX, desiredZ))
+			const cameraFrame = { forwardX: 0, forwardZ: 1, rightX: 1, rightZ: 0 }
+			resolveCharacterCameraMoveFrame(cameraFrame)
+			const worldX = desiredX / magnitude
+			const worldZ = desiredZ / magnitude
+			const moveX = worldX * cameraFrame.rightX + worldZ * cameraFrame.rightZ
+			const moveZ = worldX * cameraFrame.forwardX + worldZ * cameraFrame.forwardZ
+			const inputMagnitude = Math.max(1e-6, Math.hypot(moveX, moveZ))
+			guideCharacterDriveInput = {
+				nodeId: actorNodeId,
+				moveX: moveX / inputMagnitude,
+				moveZ: moveZ / inputMagnitude,
+				turn: 0,
+				gait: 'analog',
+			}
+		}
+		const now = performance.now()
+		if (now - lastDebugAt >= 250) {
+			lastDebugAt = now
+			console.debug('[GuideMove] ' + JSON.stringify({
+				nodeId: actorNodeId,
+				mode: 'polyline-progress',
+				progressM,
+				remainingM,
+				lookTarget: lookTarget.toArray(),
+				position: pose.position.toArray(),
+				input: guideCharacterDriveInput,
+			}))
+		}
+		frameId = window.requestAnimationFrame(tick)
+	}
+	frameId = window.requestAnimationFrame(tick)
+}
+
+function driveGuideRouteNetworkActorWithInputs(
+	journey: ActiveGuideRouteNetworkJourney,
+	points: THREE.Vector3[],
+	onComplete: () => void,
+): void {
+	if (nonPhysicsCharacterStates.has(journey.actorNodeId)) {
+		driveGuideRouteNetworkNonPhysicsActor(journey, points, onComplete)
+		return
+	}
+	void isGuideRouteNetworkStraightPathBlocked
+	const waypoints = points.map((point) => point.clone())
+	const actorNodeId = journey.actorNodeId
+	let waypointIndex = 0
+	let frameId = 0
+	let cancelled = false
+	let finalApproach = false
+	let settleFrames = 0
+	let lastMoveDebugAt = 0
+	const lastMoveDebugPosition = new THREE.Vector3()
+	let hasMoveDebugPosition = false
+	const settlePosition = new THREE.Vector3()
+	const clearInput = () => {
+		if (guideCharacterDriveInput?.nodeId === actorNodeId) {
+			guideCharacterDriveInput = null
+			guideCharacterDriveGroundY = null
+		}
+	}
+	journey.cancelStraightMovement = () => {
+		cancelled = true
+		window.cancelAnimationFrame(frameId)
+		clearInput()
+	}
+	const tick = () => {
+		if (cancelled || activeGuideRouteNetworkJourney !== journey) {
+			return
+		}
+		const pose = getMoveToSubjectCurrentPose(actorNodeId)
+		const binding = resolveMoveToSubjectBinding(actorNodeId)
+		const target = waypoints[waypointIndex]
+		if (!pose || !target) {
+			clearInput()
+			journey.cancelStraightMovement = null
+			finishGuideRouteNetworkJourney(journey, 'failed')
+			return
+		}
+		guideNetworkDebugActorMarker?.position.copy(pose.position)
+		guideCharacterDriveGroundY = target.y
+		const dx = target.x - pose.position.x
+		const dz = target.z - pose.position.z
+		const planarDistance = Math.hypot(dx, dz)
+		if (planarDistance <= 0.28 && waypointIndex + 1 < waypoints.length) {
+			waypointIndex += 1
+			finalApproach = false
+			settleFrames = 0
+			frameId = window.requestAnimationFrame(tick)
+			return
+		}
+		if (waypointIndex + 1 >= waypoints.length && planarDistance <= 0.55) {
+			finalApproach = true
+		}
+		const forwardAxis = resolveMoveToSubjectForwardAxis(actorNodeId, binding?.bindingKind ?? null)
+		const forward = resolveMoveToWorldForwardFromQuaternion(
+			pose.quaternion,
+			forwardAxis,
+			new THREE.Vector3(),
+		)
+		forward.y = 0
+		if (forward.lengthSq() <= 1e-8) {
+			forward.set(0, 0, 1)
+		} else {
+			forward.normalize()
+		}
+		characterDesiredInputYaw = null
+		let intent
+		if (nonPhysicsCharacterStates.has(actorNodeId)) {
+			if (finalApproach) {
+				intent = { moveX: 0, moveZ: 0, turn: 0, gait: 'analog' as const, jump: false, crouch: false, interact: false }
+			} else {
+				let lookX = target.x
+				let lookZ = target.z
+				let remainingLookahead = 1.2
+				let previousX = pose.position.x
+				let previousZ = pose.position.z
+				for (let lookIndex = waypointIndex; lookIndex < waypoints.length; lookIndex += 1) {
+					const lookPoint = waypoints[lookIndex]!
+					const segmentX = lookPoint.x - previousX
+					const segmentZ = lookPoint.z - previousZ
+					const segmentLength = Math.hypot(segmentX, segmentZ)
+					if (segmentLength >= remainingLookahead && segmentLength > 1e-6) {
+						lookX = previousX + segmentX / segmentLength * remainingLookahead
+						lookZ = previousZ + segmentZ / segmentLength * remainingLookahead
+						break
+					}
+					remainingLookahead = Math.max(0, remainingLookahead - segmentLength)
+					lookX = lookPoint.x
+					lookZ = lookPoint.z
+					previousX = lookPoint.x
+					previousZ = lookPoint.z
+				}
+				const lookDx = lookX - pose.position.x
+				const lookDz = lookZ - pose.position.z
+				const lookDistance = Math.max(1e-6, Math.hypot(lookDx, lookDz))
+				const desiredX = lookDx / lookDistance
+				const desiredZ = lookDz / lookDistance
+				const cameraFrame = { forwardX: 0, forwardZ: 1, rightX: 1, rightZ: 0 }
+				resolveCharacterCameraMoveFrame(cameraFrame)
+				const moveX = desiredX * cameraFrame.rightX + desiredZ * cameraFrame.rightZ
+				const moveZ = desiredX * cameraFrame.forwardX + desiredZ * cameraFrame.forwardZ
+				const magnitude = Math.hypot(moveX, moveZ)
+				intent = {
+					moveX: magnitude > 1e-6 ? moveX / magnitude : 0,
+					moveZ: magnitude > 1e-6 ? moveZ / magnitude : 0,
+					turn: 0,
+					gait: 'analog' as const,
+					jump: false,
+					crouch: false,
+					interact: false,
+				}
+			}
+		} else {
+			intent = resolveCharacterGuideSteeringInput({
+				position: pose.position,
+				forwardX: forward.x,
+				forwardZ: forward.z,
+				targetX: target.x,
+				targetZ: target.z,
+				stop: finalApproach,
+			})
+		}
+		guideCharacterDriveInput = { nodeId: actorNodeId, ...intent }
+		const now = performance.now()
+		if (now - lastMoveDebugAt >= 250) {
+			lastMoveDebugAt = now
+			const moved = hasMoveDebugPosition ? pose.position.distanceTo(lastMoveDebugPosition) : 0
+			hasMoveDebugPosition = true
+			lastMoveDebugPosition.copy(pose.position)
+			const resolvedInput = resolveScenePreviewCharacterAnimationInput(actorNodeId)
+			console.debug('[GuideMove] ' + JSON.stringify({
+				actorNodeId,
+				waypointIndex,
+				target: target.toArray(),
+				position: pose.position.toArray(),
+				forward: forward.toArray(),
+				dx,
+				dz,
+				intent,
+				resolvedInput: {
+					moveX: resolvedInput.moveX,
+					moveZ: resolvedInput.moveZ,
+					turn: resolvedInput.turn,
+					gait: resolvedInput.gait,
+					locallyControlled: resolvedInput.locallyControlled,
+				},
+				movedSinceLast: moved,
+				finalApproach,
+			}))
+		}
+		if (finalApproach) {
+			if (settleFrames === 0) {
+				settlePosition.copy(pose.position)
+			}
+			const settled = pose.position.distanceToSquared(settlePosition) <= 0.0004
+			settleFrames = settled ? settleFrames + 1 : 1
+			if (!settled) {
+				settlePosition.copy(pose.position)
+			}
+			if (waypointIndex + 1 >= waypoints.length && settleFrames >= 8 && planarDistance <= 0.45) {
+				clearInput()
+				journey.cancelStraightMovement = null
+				onComplete()
+				return
+			}
+		}
+		frameId = window.requestAnimationFrame(tick)
+	}
+	frameId = window.requestAnimationFrame(tick)
+}
+
+function clearGuideRouteNetworkDebugPath(): void {
+	guideNetworkDebugActorMarker = null
+	if (!guideNetworkDebugOverlay) {
+		return
+	}
+	guideNetworkDebugOverlay.removeFromParent()
+	guideNetworkDebugOverlay.traverse((entry) => {
+		const drawable = entry as THREE.Mesh
+		drawable.geometry?.dispose?.()
+		const material = drawable.material as THREE.Material | THREE.Material[] | undefined
+		if (Array.isArray(material)) material.forEach((item) => item.dispose())
+		else material?.dispose?.()
+	})
+	guideNetworkDebugOverlay = null
+}
+
+function clearGuideRouteAllDebugOverlay(): void {
+	if (!guideRouteAllDebugOverlay) return
+	guideRouteAllDebugOverlay.removeFromParent()
+	guideRouteAllDebugOverlay.traverse((entry) => {
+		const drawable = entry as THREE.Mesh
+		drawable.geometry?.dispose?.()
+		const material = drawable.material as THREE.Material | THREE.Material[] | undefined
+		if (Array.isArray(material)) material.forEach((item) => item.dispose())
+		else material?.dispose?.()
+	})
+	guideRouteAllDebugOverlay = null
+}
+
+function rebuildGuideRouteAllDebugOverlay(): void {
+	clearGuideRouteAllDebugOverlay()
+	if (!isGuideRouteDebugVisible.value || !scene) return
+	const evaluated = evaluateGuideRouteStopNetwork({
+		iterNodes: () => previewNodeMap.values(),
+		nodeObjectMap,
+	})
+	const group = new THREE.Group()
+	group.name = '__AllGuideRoutesDebug'
+	const addTube = (from: THREE.Vector3, to: THREE.Vector3, color: number, radius: number) => {
+		const direction = to.clone().sub(from)
+		const length = direction.length()
+		if (length <= 1e-4) return
+		const mesh = new THREE.Mesh(
+			new THREE.CylinderGeometry(radius, radius, length, 6),
+			new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false, toneMapped: false }),
+		)
+		mesh.position.copy(from).add(to).multiplyScalar(0.5)
+		mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize())
+		mesh.renderOrder = 19000
+		mesh.frustumCulled = false
+		mesh.raycast = () => {}
+		group.add(mesh)
+	}
+	const pointMap = new Map<string, THREE.Vector3>()
+	for (const route of evaluated.routes) {
+		const samples = route.samples.map((sample) => new THREE.Vector3(sample.position.x, sample.position.y, sample.position.z))
+		for (let index = 0; index + 1 < samples.length; index += 1) {
+			addTube(samples[index]!, samples[index + 1]!, 0x22b8ff, 0.055)
+		}
+		for (const point of route.stops) {
+			const position = new THREE.Vector3(point.position.x, point.position.y, point.position.z)
+			pointMap.set(`${route.nodeId}\0${point.stopId}`, position)
+			const marker = new THREE.Mesh(
+				new THREE.SphereGeometry(point.kind === 'path-anchor' ? 0.1 : 0.14, 8, 6),
+				new THREE.MeshBasicMaterial({
+					color: point.kind === 'path-anchor' ? 0x50e3ff : 0xffd54f,
+					depthTest: false,
+					depthWrite: false,
+					toneMapped: false,
+				}),
+			)
+			marker.position.copy(position)
+			marker.renderOrder = 19001
+			marker.frustumCulled = false
+			marker.raycast = () => {}
+			group.add(marker)
+		}
+	}
+	for (const link of evaluated.links) {
+		const from = pointMap.get(`${link.from.routeNodeId}\0${link.from.stopId}`)
+		const to = pointMap.get(`${link.to.routeNodeId}\0${link.to.stopId}`)
+		if (!from || !to) continue
+		if (link.kind === 'physical') {
+			addTube(from, to, 0x36ef9a, 0.07)
+		} else {
+			const direction = to.clone().sub(from)
+			const length = direction.length()
+			direction.normalize()
+			for (let offset = 0; offset < length; offset += 1.2) {
+				addTube(
+					from.clone().addScaledVector(direction, offset),
+					from.clone().addScaledVector(direction, Math.min(length, offset + 0.7)),
+					0xffa726,
+					0.07,
+				)
+			}
+		}
+	}
+	guideRouteAllDebugOverlay = group
+	scene.add(group)
+}
+
+watch(isGuideRouteDebugVisible, rebuildGuideRouteAllDebugOverlay)
+
+function showGuideRouteNetworkDebugPath(
+	plan: GuideRouteNetworkJourneyPlan,
+	startPosition: THREE.Vector3,
+): void {
+	clearGuideRouteNetworkDebugPath()
+	if (!scene) {
+		return
+	}
+	const group = new THREE.Group()
+	group.name = '__GuideNetworkDebugPath'
+	const addTube = (from: THREE.Vector3, to: THREE.Vector3, color: number, radius = 0.07) => {
+		const direction = to.clone().sub(from)
+		const length = direction.length()
+		if (length <= 1e-4) return
+		const material = new THREE.MeshBasicMaterial({
+			color,
+			depthTest: true,
+			depthWrite: false,
+			transparent: true,
+			opacity: 0.9,
+			toneMapped: false,
+		})
+		const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 6), material)
+		mesh.position.copy(from).add(to).multiplyScalar(0.5)
+		mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize())
+		mesh.renderOrder = 20000
+		mesh.frustumCulled = false
+		mesh.raycast = () => {}
+		group.add(mesh)
+	}
+	const addPolyline = (points: THREE.Vector3[], color: number) => {
+		for (let index = 0; index + 1 < points.length; index += 1) {
+			addTube(points[index]!, points[index + 1]!, color)
+		}
+		for (const point of points) {
+			const dot = new THREE.Mesh(
+				new THREE.SphereGeometry(0.11, 8, 6),
+				new THREE.MeshBasicMaterial({ color, depthTest: true, depthWrite: false, toneMapped: false }),
+			)
+			dot.position.copy(point)
+			dot.renderOrder = 20001
+			dot.frustumCulled = false
+			dot.raycast = () => {}
+			group.add(dot)
+		}
+	}
+	let cursor = startPosition.clone()
+	if (plan.entry.approachRequired) {
+		const entry = new THREE.Vector3(plan.entry.position.x, plan.entry.position.y, plan.entry.position.z)
+		addPolyline([cursor.clone(), entry], 0xffd54f)
+		cursor = entry
+	}
+	for (const step of plan.steps) {
+		if (step.kind === 'route') {
+			const points = buildGuideRouteNetworkRoutePoints(step.routeNodeId, step.startDistanceM, step.endDistanceM, step.direction)
+			if (points?.length) {
+				addPolyline(points, 0x29c7ff)
+				cursor = points[points.length - 1]!.clone()
+			}
+			continue
+		}
+		const target = resolveGuideRouteNetworkStopPosition(step.to)
+		if (!target) continue
+		if (step.kind === 'physical-link') {
+			addPolyline([cursor.clone(), target], 0x38ef9a)
+		} else {
+			const direction = target.clone().sub(cursor)
+			const length = direction.length()
+			direction.normalize()
+			for (let offset = 0; offset < length; offset += 1.2) {
+				addTube(
+					cursor.clone().addScaledVector(direction, offset),
+					cursor.clone().addScaledVector(direction, Math.min(length, offset + 0.7)),
+					0xffa726,
+					0.09,
+				)
+			}
+		}
+		cursor = target.clone()
+	}
+	const marker = new THREE.Mesh(
+		new THREE.SphereGeometry(0.045, 10, 6),
+		new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: true, depthWrite: false, toneMapped: false }),
+	)
+	marker.renderOrder = 20002
+	marker.frustumCulled = false
+	marker.raycast = () => {}
+	marker.position.copy(startPosition)
+	group.add(marker)
+	guideNetworkDebugActorMarker = marker
+	guideNetworkDebugOverlay = group
+	scene.add(group)
+}
+
+function moveGuideRouteNetworkActorStraight(
+	journey: ActiveGuideRouteNetworkJourney,
+	destination: THREE.Vector3,
+	onComplete: () => void,
+): void {
+	driveGuideRouteNetworkActorWithInputs(journey, [destination], onComplete)
+	return
+	/*
+	const object = nodeObjectMap.get(journey.actorNodeId)
+	if (!object) {
+		activeGuideRouteNetworkJourney = null
+		appendWarningMessage('无法找到导览对象。')
+		return
+	}
+	const start = object.getWorldPosition(new THREE.Vector3())
+	const startQuaternion = object.getWorldQuaternion(new THREE.Quaternion())
+	const direction = destination.clone().sub(start)
+	const distance = direction.length()
+	if (distance <= 0.01) {
+		onComplete()
+		return
+	}
+	if (isGuideRouteNetworkStraightPathBlocked(
+		journey.actorNodeId,
+		start,
+		destination,
+		journey.traveler === 'vehicle' ? 0.35 : 0.2,
+	)) {
+		console.debug('[GuideMove] blocked-before-start ' + JSON.stringify({ start: start.toArray(), destination: destination.toArray() }))
+		finishGuideRouteNetworkJourney(journey, 'blocked')
+		return
+	}
+	const yaw = Math.atan2(direction.x, direction.z)
+	const endQuaternion = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
+	const actorNode = resolveNodeById(journey.actorNodeId)
+	const autoTourProps = actorNode ? resolveAutoTourComponent(actorNode)?.props : null
+	const requestedSpeed = Number((autoTourProps as { speedMps?: unknown } | null)?.speedMps)
+	const speedMps = Number.isFinite(requestedSpeed) && requestedSpeed > 0
+		? requestedSpeed
+		: journey.traveler === 'vehicle' ? 8 : 3
+	const durationMs = Math.max(100, distance / speedMps * 1000)
+	const startedAt = performance.now()
+	let frameId = 0
+	let cancelled = false
+	journey.cancelStraightMovement = () => {
+		cancelled = true
+		window.cancelAnimationFrame(frameId)
+	}
+	const tick = (now: number) => {
+		if (cancelled || activeGuideRouteNetworkJourney !== journey) {
+			return
+		}
+		const progress = Math.min(1, Math.max(0, (now - startedAt) / durationMs))
+		const position = start.clone().lerp(destination, progress)
+		const quaternion = startQuaternion.clone().slerp(endQuaternion, progress)
+		syncGuideRouteNetworkActorPose(journey.actorNodeId, position, quaternion)
+		if (progress >= 1) {
+			console.debug('[GuideMove] straight-complete ' + destination.toArray().join(','))
+			journey.cancelStraightMovement = null
+			onComplete()
+			return
+		}
+		frameId = window.requestAnimationFrame(tick)
+	}
+	frameId = window.requestAnimationFrame(tick)
+	*/
+}
+
+function buildGuideRouteNetworkRoutePoints(
+	routeNodeId: string,
+	startDistanceM: number,
+	endDistanceM: number,
+	direction: -1 | 1,
+): THREE.Vector3[] | null {
+	const route = evaluateGuideRouteStopNetwork({
+		iterNodes: () => previewNodeMap.values(),
+		nodeObjectMap,
+	}).routes.find((entry) => entry.nodeId === routeNodeId)
+	if (!route?.samples.length) {
+		return null
+	}
+	const samples = route.samples.slice().sort((left, right) => left.routeDistanceM - right.routeDistanceM)
+	const total = Math.max(0, route.totalLengthM)
+	const at = (distance: number) => {
+		const target = Math.max(0, Math.min(total, distance))
+		let before = samples[0]!
+		let after = samples[samples.length - 1]!
+		for (let index = 0; index + 1 < samples.length; index += 1) {
+			const current = samples[index]!
+			const next = samples[index + 1]!
+			if (target >= current.routeDistanceM && target <= next.routeDistanceM) {
+				before = current
+				after = next
+				break
+			}
+		}
+		const span = after.routeDistanceM - before.routeDistanceM
+		const alpha = span > 1e-6 ? (target - before.routeDistanceM) / span : 0
+		return new THREE.Vector3(
+			before.position.x + (after.position.x - before.position.x) * alpha,
+			before.position.y + (after.position.y - before.position.y) * alpha,
+			before.position.z + (after.position.z - before.position.z) * alpha,
+		)
+	}
+	const points: THREE.Vector3[] = [at(startDistanceM)]
+	const appendRange = (from: number, to: number) => {
+		const low = Math.min(from, to)
+		const high = Math.max(from, to)
+		let interior = samples.filter((sample) => sample.routeDistanceM > low + 1e-5 && sample.routeDistanceM < high - 1e-5)
+		if (to < from) {
+			interior = interior.reverse()
+		}
+		for (const sample of interior) {
+			const point = new THREE.Vector3(sample.position.x, sample.position.y, sample.position.z)
+			if (points[points.length - 1]!.distanceToSquared(point) > 1e-8) {
+				points.push(point)
+			}
+		}
+		const end = at(to)
+		if (points[points.length - 1]!.distanceToSquared(end) > 1e-8) {
+			points.push(end)
+		}
+	}
+	if (direction > 0) {
+		if (endDistanceM >= startDistanceM) {
+			appendRange(startDistanceM, endDistanceM)
+		} else {
+			appendRange(startDistanceM, total)
+			appendRange(0, endDistanceM)
+		}
+	} else if (endDistanceM <= startDistanceM) {
+		appendRange(startDistanceM, endDistanceM)
+	} else {
+		appendRange(startDistanceM, 0)
+		appendRange(total, endDistanceM)
+	}
+	// A Stop and a path anchor may intentionally describe the same physical
+	// point while remaining distinct connection targets. The route edge between
+	// them is a valid zero-length transition: keep its single-point polyline so
+	// preflight accepts it and the executor switches nodes without moving.
+	return points.length >= 1 ? points : null
+}
+
+function moveGuideRouteNetworkActorAlongRoute(
+	journey: ActiveGuideRouteNetworkJourney,
+	points: THREE.Vector3[],
+	onComplete: () => void,
+): void {
+	void moveGuideRouteNetworkActorAlongRouteLegacy
+	driveGuideRouteNetworkActorWithInputs(journey, points, onComplete)
+}
+
+function moveGuideRouteNetworkActorAlongRouteLegacy(
+	journey: ActiveGuideRouteNetworkJourney,
+	points: THREE.Vector3[],
+	onComplete: () => void,
+): void {
+	const cumulative = [0]
+	for (let index = 1; index < points.length; index += 1) {
+		cumulative.push(cumulative[cumulative.length - 1]! + points[index]!.distanceTo(points[index - 1]!))
+	}
+	const total = cumulative[cumulative.length - 1] ?? 0
+	if (total <= 0.01) {
+		onComplete()
+		return
+	}
+	const actorNode = resolveNodeById(journey.actorNodeId)
+	const autoTourProps = actorNode ? resolveAutoTourComponent(actorNode)?.props : null
+	const requestedSpeed = Number((autoTourProps as { speedMps?: unknown } | null)?.speedMps)
+	const speedMps = Number.isFinite(requestedSpeed) && requestedSpeed > 0
+		? requestedSpeed
+		: journey.traveler === 'vehicle' ? 8 : 3
+	const durationMs = Math.max(100, total / speedMps * 1000)
+	const startedAt = performance.now()
+	let frameId = 0
+	let cancelled = false
+	journey.cancelStraightMovement = () => {
+		cancelled = true
+		window.cancelAnimationFrame(frameId)
+	}
+	const tick = (now: number) => {
+		if (cancelled || activeGuideRouteNetworkJourney !== journey) {
+			return
+		}
+		const progress = Math.min(1, Math.max(0, (now - startedAt) / durationMs))
+		const distance = total * progress
+		let index = 0
+		while (index + 2 < cumulative.length && cumulative[index + 1]! < distance) {
+			index += 1
+		}
+		const span = Math.max(1e-6, cumulative[index + 1]! - cumulative[index]!)
+		const alpha = Math.max(0, Math.min(1, (distance - cumulative[index]!) / span))
+		const position = points[index]!.clone().lerp(points[index + 1]!, alpha)
+		const forward = points[index + 1]!.clone().sub(points[index]!)
+		const quaternion = new THREE.Quaternion()
+		if (forward.x * forward.x + forward.z * forward.z > 1e-8) {
+			quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(forward.x, forward.z))
+		} else {
+			quaternion.copy(nodeObjectMap.get(journey.actorNodeId)?.getWorldQuaternion(new THREE.Quaternion()) ?? new THREE.Quaternion())
+		}
+		syncGuideRouteNetworkActorPose(journey.actorNodeId, position, quaternion)
+		if (progress >= 1) {
+			journey.cancelStraightMovement = null
+			onComplete()
+			return
+		}
+		frameId = window.requestAnimationFrame(tick)
+	}
+	frameId = window.requestAnimationFrame(tick)
+}
+
+function finishGuideRouteNetworkJourney(
+	journey: ActiveGuideRouteNetworkJourney,
+	reason: 'arrived' | 'fallback' | 'blocked' | 'failed',
+): void {
+	if (activeGuideRouteNetworkJourney !== journey) {
+		return
+	}
+	journey.cancelStraightMovement?.()
+	activeGuideRouteNetworkJourney = null
+	if (activeGuideRouteJourney?.plan.targetStopId) {
+		activeGuideRouteJourney = null
+	}
+	Array.from(activeCharacterAutoTourNodeIds).forEach((nodeId) => {
+		characterAutoTourRuntime.deactivate(nodeId)
+	})
+	activeCharacterAutoTourNodeIds.clear()
+	Array.from(activeAutoTourNodeIds).forEach((activeNodeId) => {
+		stopTourAndUnfollow(autoTourRuntime, activeNodeId, () => undefined)
+	})
+	activeAutoTourNodeIds.clear()
+	if (reason === 'fallback') {
+		appendWarningMessage('目标不可达，自动导览已停到可达范围内距离目标最近的 Stop。')
+	} else if (reason === 'blocked') {
+		appendWarningMessage('直线行进遇到实际碰撞障碍，自动导览已停止。')
+	} else if (reason === 'failed') {
+		appendWarningMessage('Guide Route 连接网络无法继续导览。')
+	}
+}
+
+function executeGuideRouteNetworkStep(journey: ActiveGuideRouteNetworkJourney): void {
+	if (activeGuideRouteNetworkJourney !== journey) {
+		return
+	}
+	const step = journey.plan.steps[journey.stepIndex]
+	if (!step) {
+		finishGuideRouteNetworkJourney(
+			journey,
+			journey.plan.outcome === 'reached-nearest-stop' ? 'fallback' : 'arrived',
+		)
+		return
+	}
+	if (step.kind === 'teleport-link') {
+		const destination = resolveGuideRouteNetworkStopPosition(step.to)
+		const object = nodeObjectMap.get(journey.actorNodeId)
+		if (!destination || !object) {
+			finishGuideRouteNetworkJourney(journey, 'failed')
+			return
+		}
+		const teleportState = nonPhysicsCharacterStates.get(journey.actorNodeId)
+		const halfHeight = teleportState
+			? teleportState.capsule.segment.distance() * 0.5 + teleportState.capsule.radius
+			: 0
+		const rootDestination = destination.clone()
+		rootDestination.y += halfHeight
+		const quaternion = object.getWorldQuaternion(new THREE.Quaternion())
+		syncGuideRouteNetworkActorPose(journey.actorNodeId, rootDestination, quaternion)
+		if (teleportState) {
+			teleportState.velocity.set(0, 0, 0)
+			teleportState.moveDirection.set(0, 0, 0)
+			teleportState.grounded = true
+			teleportState.lastGroundProbePointY = destination.y
+			const forwardAxis = resolveMoveToSubjectForwardAxis(journey.actorNodeId, resolveMoveToSubjectBinding(journey.actorNodeId)?.bindingKind ?? null)
+			const forward = resolveMoveToWorldForwardFromQuaternion(quaternion, forwardAxis, new THREE.Vector3())
+			if (forward.x * forward.x + forward.z * forward.z > 1e-8) {
+				teleportState.yaw = Math.atan2(forward.x, forward.z)
+			}
+		}
+		guideNetworkDebugActorMarker?.position.copy(rootDestination)
+		// A teleport is a discontinuity, not locomotion. Drop pre-teleport
+		// camera/motion history and snap the follow rig to the new pose in this
+		// frame; letting the normal smoothing chase across the jump causes a
+		// violent camera swing.
+		resetMoveToCharacterMotionTelemetry(journey.actorNodeId, object)
+		resetCharacterFollowCameraState()
+		if (camera && characterCameraMode.value === 'follow') {
+			updateCharacterFollowCamera(0, camera, true)
+		}
+		journey.stepIndex += 1
+		queueMicrotask(() => executeGuideRouteNetworkStep(journey))
+		return
+	}
+	if (step.kind === 'physical-link') {
+		const destination = resolveGuideRouteNetworkStopPosition(step.to)
+		if (!destination) {
+			finishGuideRouteNetworkJourney(journey, 'failed')
+			return
+		}
+		moveGuideRouteNetworkActorStraight(journey, destination, () => {
+			if (activeGuideRouteNetworkJourney !== journey) {
+				return
+			}
+			journey.stepIndex += 1
+			executeGuideRouteNetworkStep(journey)
+		})
+		return
+	}
+
+	let endStepIndex = journey.stepIndex
+	let endDistanceM = step.endDistanceM
+	while (endStepIndex + 1 < journey.plan.steps.length) {
+		const next = journey.plan.steps[endStepIndex + 1]
+		if (
+			next?.kind !== 'route'
+			|| next.routeNodeId !== step.routeNodeId
+			|| next.direction !== step.direction
+			|| next.viaBranch !== step.viaBranch
+			|| Math.abs(next.startDistanceM - endDistanceM) > 1e-4
+		) {
+			break
+		}
+		endStepIndex += 1
+		endDistanceM = next.endDistanceM
+	}
+	const points = buildGuideRouteNetworkRoutePoints(
+		step.routeNodeId,
+		step.startDistanceM,
+		endDistanceM,
+		step.direction,
+	)
+	if (!points) {
+		finishGuideRouteNetworkJourney(journey, 'failed')
+		return
+	}
+	moveGuideRouteNetworkActorAlongRoute(journey, points, () => {
+		if (activeGuideRouteNetworkJourney !== journey) {
+			return
+		}
+		journey.stepIndex = endStepIndex + 1
+		executeGuideRouteNetworkStep(journey)
+	})
+}
+
+function beginGuideRouteNetworkJourney(
+	plan: GuideRouteNetworkJourneyPlan,
+	actorNodeId: string,
+	traveler: GuideRouteJourneyActor['kind'],
+): void {
+	for (const step of plan.steps) {
+		if (step.kind === 'route') {
+			const points = buildGuideRouteNetworkRoutePoints(
+				step.routeNodeId,
+				step.startDistanceM,
+				step.endDistanceM,
+				step.direction,
+			)
+			if (!points) {
+				const evaluatedForDebug = evaluateGuideRouteStopNetwork({
+					iterNodes: () => previewNodeMap.values(),
+					nodeObjectMap,
+				})
+				console.debug('[GuidePreflight] route unavailable ' + JSON.stringify({
+					step,
+					steps: plan.steps,
+					routes: evaluatedForDebug.routes.map((route) => ({
+						nodeId: route.nodeId,
+						samples: route.samples.length,
+						totalLengthM: route.totalLengthM,
+					})),
+				}))
+				appendWarningMessage('导览计划不完整：路线段无法生成，未开始移动。')
+				return
+			}
+		} else if (
+			!resolveGuideRouteNetworkStopPosition(step.from)
+			|| !resolveGuideRouteNetworkStopPosition(step.to)
+		) {
+			appendWarningMessage('导览计划不完整：连接端点不存在，未开始移动。')
+			return
+		}
+	}
+	const journey: ActiveGuideRouteNetworkJourney = {
+		plan,
+		actorNodeId,
+		traveler,
+		stepIndex: 0,
+		routeJourney: null,
+		cancelStraightMovement: null,
+	}
+	activeGuideRouteNetworkJourney = journey
+	const debugStart = nodeObjectMap.get(actorNodeId)?.getWorldPosition(new THREE.Vector3())
+	if (debugStart) {
+		showGuideRouteNetworkDebugPath(plan, debugStart)
+	}
+	if (traveler === 'character') {
+		characterPlayerControlNodeIdOverride.value = actorNodeId
+		characterDesiredInputYaw = null
+		characterKeyState.run = false
+		resetCharacterControlInputs()
+	}
+	if (!plan.entry.approachRequired) {
+		executeGuideRouteNetworkStep(journey)
+		return
+	}
+	moveGuideRouteNetworkActorStraight(
+		journey,
+		new THREE.Vector3(plan.entry.position.x, plan.entry.position.y, plan.entry.position.z),
+		() => executeGuideRouteNetworkStep(journey),
+	)
+}
+
 async function activateActiveGuideRouteJourneySpan(spanIndex: number): Promise<void> {
 	const journey = activeGuideRouteJourney
 	const span = journey?.plan.controlSpans[spanIndex]
@@ -5285,6 +6316,12 @@ function recoverActiveGuideRouteJourney(journey: ActiveGuideRouteJourney): void 
 function updateActiveGuideRouteJourneyRecovery(delta: number): void {
 	const journey = activeGuideRouteJourney
 	const span = journey?.plan.controlSpans[journey.spanIndex]
+	// Stop-network phases are already fixed and explicitly composed. The
+	// legacy recovery monitor can replace them with a different route and take
+	// manual control, so it must not interfere with network journeys.
+	if (journey && activeGuideRouteNetworkJourney) {
+		return
+	}
 	if (
 		!journey
 		|| !span
@@ -5325,6 +6362,19 @@ function handleActiveGuideRouteJourneyStop(
 	const span = journey.plan.controlSpans[journey.spanIndex]
 	if (!span || span.actorNodeId !== nodeId) {
 		return false
+	}
+	const networkJourney = activeGuideRouteNetworkJourney
+	if (
+		networkJourney?.routeJourney === journey
+		&& context.isTourTarget
+		&& stop.definition.id === journey.plan.targetStopId
+		&& journey.spanIndex === journey.plan.controlSpans.length - 1
+	) {
+		activeGuideRouteJourney = null
+		networkJourney.routeJourney = null
+		networkJourney.stepIndex += 1
+		queueMicrotask(() => executeGuideRouteNetworkStep(networkJourney))
+		return true
 	}
 	if (stop.definition.id === journey.plan.targetStopId && journey.spanIndex === journey.plan.controlSpans.length - 1) {
 		activeGuideRouteJourney = null
@@ -9763,6 +10813,19 @@ function resolveScenePreviewCharacterAnimationInput(nodeId: string): {
 			gait: 'analog',
 		}
 	}
+	if (guideCharacterDriveInput?.nodeId === nodeId) {
+		return {
+			moveX: guideCharacterDriveInput.moveX,
+			moveZ: guideCharacterDriveInput.moveZ,
+			turn: guideCharacterDriveInput.turn,
+			jump: false,
+			crouch: false,
+			interact: false,
+			yaw: null,
+			locallyControlled: true,
+			gait: 'analog',
+		}
+	}
 	const pathFollowInput = characterAutoTourRuntime.getInput(nodeId)
 	if (
 		pathFollowInput
@@ -10026,6 +11089,22 @@ function updateCharacterAuthorityInputFromKeys(): void {
 	const inputY = keyboardY + gamepadInput.y + pointerPadInput.y
 	const resolvedInput = resolveCharacterCameraRelativeInput(inputX, inputY, frame)
 	const hasMovement = resolvedInput.magnitude > CHARACTER_EFFECTIVE_MOVEMENT_THRESHOLD
+	if (hasMovement && guideCharacterDriveInput) {
+		activeGuideRouteNetworkJourney?.cancelStraightMovement?.()
+		activeGuideRouteNetworkJourney = null
+		guideCharacterDriveInput = null
+	}
+	if (guideCharacterDriveInput && !hasMovement) {
+		characterDesiredInputYaw = null
+		characterAuthorityInput.moveX = guideCharacterDriveInput.moveX
+		characterAuthorityInput.moveZ = guideCharacterDriveInput.moveZ
+		characterAuthorityInput.turn = guideCharacterDriveInput.turn
+		characterAuthorityInput.jump = false
+		characterAuthorityInput.crouch = false
+		characterAuthorityInput.interact = false
+		characterAuthorityInput.gait = 'analog'
+		return
+	}
 	if (hasMovement) {
 		characterDesiredInputYaw = Math.atan2(resolvedInput.worldX, resolvedInput.worldZ)
 		characterAuthorityInput.moveX = resolvedInput.moveX
@@ -10527,6 +11606,12 @@ function updateBehaviorCollisions(): void {
 		const wasInside = state?.subjectKey === subjectKey && state.inside
 		behaviorCollisionState.set(nodeId, { subjectKey, inside })
 		if (!inside || wasInside) {
+			return
+		}
+		// Guide-network movement is intentionally isolated from gameplay
+		// trigger scripts. Enter/leave state above is still maintained so no
+		// stale event is emitted when manual control resumes later.
+		if (activeGuideRouteNetworkJourney?.actorNodeId === subject.nodeId) {
 			return
 		}
 
@@ -13202,6 +14287,8 @@ async function startAutoTourForActor(
 }
 
 async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Promise<void> {
+	activeGuideRouteNetworkJourney?.cancelStraightMovement?.()
+	activeGuideRouteNetworkJourney = null
 	activeGuideRouteJourney = null
 	guideRouteJourneyActivationRetryCount = 0
 	const actorNodeId = resolveGuideWaypointActorForDestination(item.travelMode)
@@ -13215,41 +14302,43 @@ async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Pr
 		appendWarningMessage('当前控制节点没有可用的世界坐标。')
 		return
 	}
-	const plan = planGuideRouteJourney({
+	const startActor = actors.find((actor) => actor.nodeId === actorNodeId)
+	if (!startActor) {
+		return
+	}
+	const plan = planGuideRouteStopNetworkJourney({
 		iterNodes: () => previewNodeMap.values(),
 		nodeObjectMap,
-		targetRouteNodeId: item.routeNodeId,
-		destinationStopId: item.stopId,
-		startActorNodeId: actorNodeId,
-		startPosition,
-		actors,
+	}, {
+		target: { routeNodeId: item.routeNodeId, stopId: item.stopId },
+		traveler: startActor.kind,
+		position: startPosition,
 	})
 	if (!plan) {
 		appendWarningMessage('无法在当前类型条件下规划到目标停靠点。')
 		return
 	}
-	if (plan.targetReached) {
+	if (
+		plan.outcome === 'reached-target'
+		&& !plan.entry.approachRequired
+		&& plan.entry.distanceToRouteM <= 0.05
+		&& plan.steps.length === 0
+	) {
 		appendWarningMessage('控制节点已经在目标导航点。')
 		return
 	}
-	const currentActorId = guideWaypointMenuActorNodeId.value
-	const firstActorNodeId = plan.controlSpans[0]?.actorNodeId ?? actorNodeId
-	if (currentActorId && currentActorId !== firstActorNodeId) {
-		if (vehicleDriveState.active && vehicleDriveState.nodeId === currentActorId) {
-			stopVehicleDriveMode({ resolution: { type: 'continue' } })
-		}
-		characterPlayerControlNodeIdOverride.value = null
-		resetCharacterControlInputs()
+	Array.from(activeCharacterAutoTourNodeIds).forEach((nodeId) => {
+		characterAutoTourRuntime.deactivate(nodeId)
+	})
+	activeCharacterAutoTourNodeIds.clear()
+	Array.from(activeAutoTourNodeIds).forEach((activeNodeId) => {
+		stopTourAndUnfollow(autoTourRuntime, activeNodeId, () => undefined)
+	})
+	activeAutoTourNodeIds.clear()
+	if (vehicleDriveState.active) {
+		stopVehicleDriveMode({ resolution: { type: 'continue' } })
 	}
-	activeGuideRouteJourney = {
-		plan,
-		spanIndex: 0,
-		recoveryAttempts: 0,
-		monitorNodeId: null,
-		monitorAnchorM: 0,
-		monitorStalledSeconds: 0,
-	}
-	await activateActiveGuideRouteJourneySpan(0)
+	beginGuideRouteNetworkJourney(plan, actorNodeId, startActor.kind)
 }
 
 function pauseAutoTourForManualHandoffRetry(): void {
@@ -18332,6 +19421,25 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 			nonPhysicsCollisionWorld,
 			deltaSeconds,
 		)
+		if (
+			guideCharacterDriveInput?.nodeId === nodeId
+			&& guideCharacterDriveGroundY !== null
+		) {
+			// Automatic walking keeps the exact controller capsule clearance
+			// above the route surface. It never lets the non-physics gravity
+			// correction sink the actor into a floor when a support mesh is
+			// temporarily unavailable.
+			const halfHeight = state.capsule.segment.distance() * 0.5 + state.capsule.radius
+			const worldPosition = state.object.getWorldPosition(new THREE.Vector3())
+			worldPosition.y = guideCharacterDriveGroundY + halfHeight
+			if (state.object.parent) {
+				state.object.position.copy(state.object.parent.worldToLocal(worldPosition))
+			} else {
+				state.object.position.copy(worldPosition)
+			}
+			state.velocity.y = 0
+			state.grounded = true
+		}
 		state.object.updateMatrixWorld(true)
 		syncInstancedTransform(state.object)
 		if (captureTrace && beforePosition) {
@@ -20351,8 +21459,60 @@ function applySnapshot(snapshot: ScenePreviewSnapshot) {
 	scenePreviewDriveBindingsReady.value = false
 	statusMessage.value = 'Syncing scene data...'
 	void buildPreviewRuntimeDocument(snapshot.document)
-		.then((runtimeDocument) => updateScene(runtimeDocument))
+		.then((runtimeDocument) => {
+			const collectRouteAnchors = (document: SceneJsonExportDocument) => {
+				const result: Array<{ id: string; anchors: unknown[] }> = []
+				const visit = (nodes: unknown): void => {
+					if (!Array.isArray(nodes)) return
+					for (const value of nodes as Array<Record<string, any>>) {
+						const props = value?.components?.guideRoute?.props
+						if (props) {
+							result.push({
+								id: value.id,
+								anchors: (props.legs ?? []).flatMap((leg: any) => leg.kind === 'path' ? (leg.anchors ?? []).map((a: any) => ({ id: a.id, x: a.x, y: a.y, z: a.z })) : []),
+							})
+						}
+						if (Array.isArray(value?.children)) visit(value.children)
+					}
+				}
+				visit(document.nodes)
+				return result
+			}
+			console.info('[PreviewSync][Preview] runtime-document ' + JSON.stringify({
+				revision: snapshot.revision,
+				snapshot: collectRouteAnchors(snapshot.document),
+				runtime: collectRouteAnchors(runtimeDocument),
+			}))
+			return updateScene(runtimeDocument)
+		})
 		.then(() => {
+			if (isGuideRouteDebugVisible.value) {
+				rebuildGuideRouteAllDebugOverlay()
+			}
+			const previewDebugActors = Array.from(previewNodeMap.values())
+				.filter((node) => node.name?.includes('女人'))
+				.map((node) => ({
+					id: node.id,
+					nodePosition: node.position,
+					worldPosition: nodeObjectMap.get(node.id)?.getWorldPosition(new THREE.Vector3()).toArray() ?? null,
+				}))
+			const previewDebugRoutes = evaluateGuideRouteStopNetwork({
+				iterNodes: () => previewNodeMap.values(),
+				nodeObjectMap,
+			})
+			console.info('[PreviewSync][Preview] applied ' + JSON.stringify({
+				revision: snapshot.revision,
+				sceneId: snapshot.document.id,
+				actors: previewDebugActors,
+				routes: previewDebugRoutes.routes.map((route) => ({
+					id: route.nodeId,
+					points: route.stops.map((point) => ({
+						id: point.stopId,
+						kind: point.kind ?? 'stop',
+						position: point.position,
+					})),
+				})),
+			}))
 			lastUpdateTime.value = snapshot.timestamp
 			statusMessage.value = ''
 		})
@@ -21253,6 +22413,16 @@ watch(watchExclusiveUiActive, (active) => {
 								class="scene-preview__debug-checkbox"
 								label="Ground streaming stats"
 								v-model="isGroundChunkStatsVisible"
+								hide-details
+								density="compact"
+								color="warning"
+							/>
+						</v-list-item>
+						<v-list-item>
+							<v-checkbox
+								class="scene-preview__debug-checkbox"
+								label="Guide Routes"
+								v-model="isGuideRouteDebugVisible"
 								hide-details
 								density="compact"
 								color="warning"

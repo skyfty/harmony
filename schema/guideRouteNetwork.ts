@@ -82,6 +82,22 @@ export type PlanGuideRouteJourneyOptions = {
   startActorNodeId: string
   startPosition: THREE.Vector3
   actors: GuideRouteJourneyActor[]
+  /** Executes to a route point (path anchor) rather than requiring a Stop. */
+  targetRouteDistanceM?: number
+  /** New Stop-network plans disable the legacy branch-origin topology. */
+  includeLegacyBranches?: boolean
+  /** Stop-network routing owns actor selection, so one segment never changes it. */
+  allowActorSwitching?: boolean
+  /**
+   * Constrains the first route segment. The Stop-network planner already chose
+   * the direction, so the route-follow executor must not choose the opposite
+   * side of a loop or another nearby route.
+   */
+  routeDirectionHint?: {
+    routeNodeId: string
+    direction: -1 | 1
+    startDistanceM: number
+  }
 }
 
 type RouteSource = {
@@ -387,21 +403,16 @@ function sliceLegGeometry(
 function buildNetwork(
   target: RouteSource,
   sources: RouteSource[],
-  destinationStopId: string,
+  targetStop: CompiledGuideStop,
+  includeLegacyBranches: boolean,
 ): NetworkGraph | null {
-  const targetStop = target.evaluation.stops.find(
-    (stop) => stop.definition.id === destinationStopId,
-  )
-  if (!targetStop) {
-    return null
-  }
   const graph: NetworkGraph = {
     vertices: new Map(),
     edges: new Map(),
     targetVertexId: vertexKey(target.node.id, targetStop.routeDistance),
   }
   const childStopsByParent = new Map<string, Array<{ child: RouteSource; stopId: string }>>()
-  for (const source of sources) {
+  for (const source of includeLegacyBranches ? sources : []) {
     const origin = source.props.branchOrigin
     if (!origin) {
       continue
@@ -470,6 +481,14 @@ function buildNetwork(
       })
     }
 
+    // A Stop can sit exactly on the route end (or on a leg boundary) where
+    // adjacent segments have no remaining geometry to create its vertex.
+    // Register the target explicitly so the final zero-length approach to a
+    // terminal Stop remains searchable.
+    if (source.node.id === target.node.id) {
+      addVertex(graph, graph.targetVertexId, targetStop.projectedPoint)
+    }
+
     if (source.evaluation.loop) {
       const firstLeg = source.evaluation.legs[0]
       const lastLeg = source.evaluation.legs[source.evaluation.legs.length - 1]
@@ -508,7 +527,7 @@ function buildNetwork(
     }
   }
 
-  for (const source of sources) {
+  for (const source of includeLegacyBranches ? sources : []) {
     const origin = source.props.branchOrigin
     if (!origin) {
       continue
@@ -625,8 +644,10 @@ function searchFromEntry(
   offset: number,
   startActorKind: GuideRouteActorKind,
   availableKinds: Set<GuideRouteActorKind>,
+  allowActorSwitching: boolean,
+  routeDirectionHint?: PlanGuideRouteJourneyOptions['routeDirectionHint'],
 ): SearchState | null {
-  const links = [
+  const rawLinks = [
     offset > EPSILON
       ? { vertexId: edge.from, distance: offset, fromOffset: offset, toOffset: 0 }
       : null,
@@ -634,6 +655,19 @@ function searchFromEntry(
       ? { vertexId: edge.to, distance: edge.length - offset, fromOffset: offset, toOffset: edge.length }
       : null,
   ].filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+  const links = rawLinks.filter((entry) => (
+    !routeDirectionHint
+    || (
+      edge.routeNodeId === routeDirectionHint.routeNodeId
+      && (
+        (entry.toOffset > entry.fromOffset && routeDirectionHint.direction > 0)
+        || (entry.toOffset < entry.fromOffset && routeDirectionHint.direction < 0)
+      )
+    )
+  ))
+  if (routeDirectionHint && !links.length) {
+    return null
+  }
   if (!links.length) {
     links.push({
       vertexId: edge.from,
@@ -681,6 +715,8 @@ function searchFromEntry(
   pushStart(startActorKind, 0)
   const other = otherActorKind(startActorKind)
   if (
+    allowActorSwitching
+    &&
     !guideRouteModeSupportsActor(edge.mode, startActorKind)
     && availableKinds.has(other)
   ) {
@@ -703,7 +739,7 @@ function searchFromEntry(
       continue
     }
     const opposite = otherActorKind(state.actorKind)
-    if (availableKinds.has(opposite)) {
+    if (allowActorSwitching && availableKinds.has(opposite)) {
       const switched: SearchState = {
         ...state,
         actorKind: opposite,
@@ -959,13 +995,46 @@ export function planGuideRouteJourney(
   if (!resolved) {
     return null
   }
-  const targetStop = resolved.target.evaluation.stops.find(
+  let targetStop = resolved.target.evaluation.stops.find(
     (stop) => stop.definition.id === options.destinationStopId,
   )
+  if (!targetStop && typeof options.targetRouteDistanceM === 'number') {
+    const targetDistance = Math.max(
+      0,
+      Math.min(resolved.target.evaluation.totalLength, options.targetRouteDistanceM),
+    )
+    const sample = sampleRoute(resolved.target.evaluation, targetDistance)
+    const leg = findLegAtDistance(resolved.target.evaluation, targetDistance)
+    if (sample && leg) {
+      targetStop = {
+        routeNodeId: resolved.target.node.id,
+        definition: {
+          id: options.destinationStopId,
+          name: '',
+          thumbnailAssetId: null,
+          anchor: { x: sample.point.x, y: sample.point.y, z: sample.point.z },
+          legId: leg.definition.id,
+          behavior: null,
+          controlAnchorId: null,
+        },
+        legId: leg.definition.id,
+        legDistance: Math.max(0, targetDistance - leg.routeStartDistance),
+        routeDistance: targetDistance,
+        projectedPoint: sample.point.clone(),
+        projectionDistance: 0,
+        behavior: null,
+      }
+    }
+  }
   if (!targetStop) {
     return null
   }
-  const graph = buildNetwork(resolved.target, resolved.sources, options.destinationStopId)
+  const graph = buildNetwork(
+    resolved.target,
+    resolved.sources,
+    targetStop,
+    options.includeLegacyBranches !== false,
+  )
   if (!graph) {
     return null
   }
@@ -1019,6 +1088,26 @@ export function planGuideRouteJourney(
 
   const candidates: EntryCandidate[] = []
   for (const edge of graph.edges.values()) {
+    if (options.routeDirectionHint) {
+      const hint = options.routeDirectionHint
+      if (
+        edge.kind !== 'route'
+        || edge.routeNodeId !== hint.routeNodeId
+        || (
+          edge.sourceStartDistance <= edge.sourceEndDistance
+            ? (
+                hint.startDistanceM < edge.sourceStartDistance - EPSILON
+                || hint.startDistanceM > edge.sourceEndDistance + EPSILON
+              )
+            : (
+                hint.startDistanceM < edge.sourceStartDistance - EPSILON
+                && hint.startDistanceM > edge.sourceEndDistance + EPSILON
+              )
+        )
+      ) {
+        continue
+      }
+    }
     const projection = projectToEdge(edge, options.startPosition)
     if (!Number.isFinite(projection.distanceSq)) {
       continue
@@ -1029,6 +1118,8 @@ export function planGuideRouteJourney(
       projection.offset,
       startActor.kind,
       availableKinds,
+      options.allowActorSwitching !== false,
+      options.routeDirectionHint,
     )
     if (!state) {
       continue

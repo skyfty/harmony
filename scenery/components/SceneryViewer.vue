@@ -1518,10 +1518,17 @@ import {
   GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
   buildGuideRouteRecoveryCandidates,
   buildGuideRouteJourneySpanWindow,
-  planGuideRouteJourney,
   type GuideRouteJourneyActor,
   type GuideRouteJourneyPlan,
 } from '@harmony/schema/motion';
+import {
+  evaluateGuideRouteStopNetwork,
+  planGuideRouteStopNetworkJourney,
+} from '@harmony/schema/guideRouteStopNetworkRuntime'
+import { resolveCharacterGuideSteeringInput } from '@harmony/schema/characterGuideLocomotion'
+import type {
+  GuideRouteNetworkJourneyPlan,
+} from '@harmony/schema/guideRouteTopology'
 import type {
   CameraFollowPlacement,
   CameraFollowState,
@@ -5067,6 +5074,20 @@ type ActiveGuideRouteJourney = {
 };
 const VIEWER_GUIDE_AUTO_TOUR_SPEED_MULTIPLIER = 1.5;
 let activeGuideRouteJourney: ActiveGuideRouteJourney | null = null;
+type ViewerGuideNetworkDriveInput = {
+  nodeId: string;
+  moveX: number;
+  moveZ: number;
+  turn: number;
+};
+type ActiveViewerGuideNetworkJourney = {
+  plan: GuideRouteNetworkJourneyPlan;
+  actorNodeId: string;
+  stepIndex: number;
+  cancel: (() => void) | null;
+};
+let viewerGuideNetworkDriveInput: ViewerGuideNetworkDriveInput | null = null;
+let activeViewerGuideNetworkJourney: ActiveViewerGuideNetworkJourney | null = null;
 let guideRouteJourneyActivationTimer: ReturnType<typeof setTimeout> | null = null;
 let guideRouteJourneyActivationRetryCount = 0;
 const guideWaypointMenuActorNodeId = computed(() => {
@@ -10087,6 +10108,29 @@ function resolveSceneryCharacterAnimationInput(nodeId: string): {
       locallyControlled: true,
     };
   }
+  if (
+    viewerGuideNetworkDriveInput?.nodeId === nodeId
+    && controlledNodeId === nodeId
+    && (Math.abs(characterAuthorityInput.moveX) > 0.05
+      || Math.abs(characterAuthorityInput.moveZ) > 0.05
+      || Math.abs(characterAuthorityInput.turn) > 0.05)
+  ) {
+    activeViewerGuideNetworkJourney?.cancel?.();
+    activeViewerGuideNetworkJourney = null;
+    viewerGuideNetworkDriveInput = null;
+  }
+  if (viewerGuideNetworkDriveInput?.nodeId === nodeId) {
+    return {
+      moveX: viewerGuideNetworkDriveInput.moveX,
+      moveZ: viewerGuideNetworkDriveInput.moveZ,
+      turn: viewerGuideNetworkDriveInput.turn,
+      jump: false,
+      gait: 'analog',
+      crouch: false,
+      interact: false,
+      locallyControlled: true,
+    };
+  }
   const pathFollowInput = characterAutoTourRuntime.getInput(nodeId);
   if (
     pathFollowInput
@@ -12315,6 +12359,176 @@ function collectGuideRouteJourneyActors(): GuideRouteJourneyActor[] {
     });
   }
   return actors;
+}
+
+function resolveViewerGuideNetworkPoint(pointId: string, routeNodeId?: string): THREE.Vector3 | null {
+  const evaluated = evaluateGuideRouteStopNetwork({
+    iterNodes: () => previewNodeMap.values(),
+    nodeObjectMap,
+  });
+  for (const route of evaluated.routes) {
+    if (routeNodeId && route.nodeId !== routeNodeId) continue;
+    const point = route.stops.find((entry) => entry.stopId === pointId);
+    if (point) return new THREE.Vector3(point.position.x, point.position.y, point.position.z);
+  }
+  return null;
+}
+
+function buildViewerGuideNetworkRoutePoints(
+  routeNodeId: string,
+  startDistanceM: number,
+  endDistanceM: number,
+  direction: -1 | 1,
+): THREE.Vector3[] | null {
+  const route = evaluateGuideRouteStopNetwork({
+    iterNodes: () => previewNodeMap.values(),
+    nodeObjectMap,
+  }).routes.find((entry) => entry.nodeId === routeNodeId);
+  if (!route?.samples.length) return null;
+  const samples = route.samples.slice().sort((a, b) => a.routeDistanceM - b.routeDistanceM);
+  const total = Math.max(0, route.totalLengthM);
+  const at = (distance: number) => {
+    const target = Math.max(0, Math.min(total, distance));
+    let before = samples[0]!; let after = samples[samples.length - 1]!;
+    for (let i = 0; i + 1 < samples.length; i += 1) {
+      if (target >= samples[i]!.routeDistanceM && target <= samples[i + 1]!.routeDistanceM) {
+        before = samples[i]!; after = samples[i + 1]!; break;
+      }
+    }
+    const span = after.routeDistanceM - before.routeDistanceM;
+    const alpha = span > 1e-6 ? (target - before.routeDistanceM) / span : 0;
+    return new THREE.Vector3(
+      before.position.x + (after.position.x - before.position.x) * alpha,
+      before.position.y + (after.position.y - before.position.y) * alpha,
+      before.position.z + (after.position.z - before.position.z) * alpha,
+    );
+  };
+  const points: THREE.Vector3[] = [at(startDistanceM)];
+  const append = (from: number, to: number) => {
+    const low = Math.min(from, to); const high = Math.max(from, to);
+    let interior = samples.filter((sample) => sample.routeDistanceM > low + 1e-5 && sample.routeDistanceM < high - 1e-5);
+    if (to < from) interior = interior.reverse();
+    for (const sample of interior) {
+      const point = new THREE.Vector3(sample.position.x, sample.position.y, sample.position.z);
+      if (points[points.length - 1]!.distanceToSquared(point) > 1e-8) points.push(point);
+    }
+    const end = at(to);
+    if (points[points.length - 1]!.distanceToSquared(end) > 1e-8) points.push(end);
+  };
+  if (direction > 0) {
+    if (endDistanceM >= startDistanceM) append(startDistanceM, endDistanceM);
+    else { append(startDistanceM, total); append(0, endDistanceM); }
+  } else if (endDistanceM <= startDistanceM) append(startDistanceM, endDistanceM);
+  else { append(startDistanceM, 0); append(total, endDistanceM); }
+  return points.length >= 1 ? points : null;
+}
+
+function driveViewerGuideNetworkActor(
+  journey: ActiveViewerGuideNetworkJourney,
+  points: THREE.Vector3[],
+  onComplete: () => void,
+): void {
+  const waypoints = points.map((point) => point.clone());
+  let index = 0;
+  let frame = 0;
+  let cancelled = false;
+  let settling = false;
+  let settleFrames = 0;
+  const settlePosition = new THREE.Vector3();
+  const clear = () => { if (viewerGuideNetworkDriveInput?.nodeId === journey.actorNodeId) viewerGuideNetworkDriveInput = null; };
+  journey.cancel = () => { cancelled = true; cancelAnimationFrame(frame); clear(); };
+  const tick = () => {
+    if (cancelled || activeViewerGuideNetworkJourney !== journey) return;
+    const pose = getMoveToSubjectCurrentPose(journey.actorNodeId);
+    const target = waypoints[index];
+    if (!pose || !target) { clear(); activeViewerGuideNetworkJourney = null; uni.showToast({ title: 'Guide Route 导览无法继续', icon: 'none' }); return; }
+    const dx = target.x - pose.position.x; const dz = target.z - pose.position.z;
+    const planarDistance = Math.hypot(dx, dz);
+    if (planarDistance <= 0.28 && index + 1 < waypoints.length) {
+      index += 1;
+      frame = requestAnimationFrame(tick); return;
+    }
+    if (planarDistance <= 0.55) settling = true;
+    const binding = resolveMoveToSubjectBinding(journey.actorNodeId);
+    const forward = resolveMoveToWorldForwardFromQuaternion(
+      pose.quaternion,
+      resolveMoveToSubjectForwardAxis(journey.actorNodeId, binding?.bindingKind ?? null),
+      new THREE.Vector3(),
+    );
+    forward.y = 0;
+    if (forward.lengthSq() <= 1e-8) forward.set(0, 0, 1); else forward.normalize();
+    const intent = resolveCharacterGuideSteeringInput({
+      position: pose.position,
+      forwardX: forward.x,
+      forwardZ: forward.z,
+      targetX: target.x,
+      targetZ: target.z,
+      stop: settling,
+    });
+    viewerGuideNetworkDriveInput = {
+      nodeId: journey.actorNodeId,
+      moveX: intent.moveX,
+      moveZ: intent.moveZ,
+      turn: intent.turn,
+    };
+    if (settling) {
+      if (settleFrames === 0) settlePosition.copy(pose.position);
+      const settled = pose.position.distanceToSquared(settlePosition) <= 0.0004;
+      settleFrames = settled ? settleFrames + 1 : 1;
+      if (!settled) settlePosition.copy(pose.position);
+      if (index + 1 >= waypoints.length && settleFrames >= 8 && planarDistance <= 0.45) {
+        clear(); journey.cancel = null; onComplete(); return;
+      }
+    }
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+}
+
+function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney): void {
+  if (activeViewerGuideNetworkJourney !== journey) return;
+  const step = journey.plan.steps[journey.stepIndex];
+  if (!step) {
+    activeViewerGuideNetworkJourney = null;
+    viewerGuideNetworkDriveInput = null;
+    if (journey.plan.outcome === 'reached-nearest-stop') uni.showToast({ title: '目标不可达，已前往最近 Stop', icon: 'none' });
+    return;
+  }
+  const advance = () => { journey.stepIndex += 1; executeViewerGuideNetworkStep(journey); };
+  if (step.kind === 'teleport-link') {
+    const destination = resolveViewerGuideNetworkPoint(step.to.stopId, step.to.routeNodeId);
+    const object = nodeObjectMap.get(journey.actorNodeId);
+    if (!destination || !object) { activeViewerGuideNetworkJourney = null; return; }
+    const state = nonPhysicsCharacterStates.get(journey.actorNodeId);
+    const rootDestination = destination.clone();
+    if (state) rootDestination.y += state.capsule.segment.distance() * 0.5 + state.capsule.radius;
+    applyMoveToSubjectWorldPose(journey.actorNodeId, rootDestination, object.getWorldQuaternion(new THREE.Quaternion()));
+    if (state) {
+      state.velocity.set(0, 0, 0);
+      state.moveDirection.set(0, 0, 0);
+      state.grounded = true;
+      state.lastGroundProbePointY = destination.y;
+    }
+    queueMicrotask(advance); return;
+  }
+  if (step.kind === 'physical-link') {
+    const destination = resolveViewerGuideNetworkPoint(step.to.stopId, step.to.routeNodeId);
+    if (!destination) { activeViewerGuideNetworkJourney = null; return; }
+    driveViewerGuideNetworkActor(journey, [destination], advance); return;
+  }
+  const points = buildViewerGuideNetworkRoutePoints(step.routeNodeId, step.startDistanceM, step.endDistanceM, step.direction);
+  if (!points) { activeViewerGuideNetworkJourney = null; return; }
+  driveViewerGuideNetworkActor(journey, points, advance);
+}
+
+function beginViewerGuideNetworkJourney(plan: GuideRouteNetworkJourneyPlan, actorNodeId: string): void {
+  activeViewerGuideNetworkJourney?.cancel?.();
+  const journey: ActiveViewerGuideNetworkJourney = { plan, actorNodeId, stepIndex: 0, cancel: null };
+  activeViewerGuideNetworkJourney = journey;
+  characterPlayerControlNodeIdOverride.value = actorNodeId;
+  const start = () => executeViewerGuideNetworkStep(journey);
+  if (!plan.entry.approachRequired) { start(); return; }
+  driveViewerGuideNetworkActor(journey, [new THREE.Vector3(plan.entry.position.x, plan.entry.position.y, plan.entry.position.z)], start);
 }
 
 function activateActiveGuideRouteJourneySpan(spanIndex: number): void {
@@ -21202,6 +21416,12 @@ function updateBehaviorCollisions(): void {
     if (!inside || wasInside) {
       return;
     }
+    // Ignore collision scripts only for the actor currently executing a
+    // Guide Route network journey. Keep the inside/leave bookkeeping above so
+    // ending automatic control does not replay a stale collision event.
+    if (activeViewerGuideNetworkJourney?.actorNodeId === subject.nodeId) {
+      return;
+    }
 
     const results = triggerBehaviorAction(nodeId, 'collision', {
       payload: {
@@ -26630,53 +26850,26 @@ function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): void {
     uni.showToast({ title: '当前控制节点没有可用的世界坐标', icon: 'none' });
     return;
   }
-  const plan = planGuideRouteJourney({
+  const startActor = actors.find((actor) => actor.nodeId === actorNodeId);
+  if (!startActor) return;
+  const plan = planGuideRouteStopNetworkJourney({
     iterNodes: () => previewNodeMap.values(),
     nodeObjectMap,
-    targetRouteNodeId: item.routeNodeId,
-    destinationStopId: item.stopId,
-    startActorNodeId: actorNodeId,
-    startPosition,
-    actors,
+  }, {
+    target: { routeNodeId: item.routeNodeId, stopId: item.stopId },
+    traveler: startActor.kind,
+    position: startPosition,
   });
   if (!plan) {
     uni.showToast({ title: '当前类型无法规划到目标停靠点', icon: 'none' });
     return;
   }
-  if (plan.targetReached) {
-    uni.showToast({ title: '控制节点已经在目标导航点', icon: 'none' });
-    return;
-  }
-  const firstActorNodeId = plan.controlSpans[0]?.actorNodeId ?? actorNodeId;
-  if (actorNodeId !== firstActorNodeId) {
-    Array.from(activeAutoTourNodeIds).forEach((nodeId) => {
-      autoTourRuntime.stopTour(nodeId);
-    });
-    activeAutoTourNodeIds.clear();
-    Array.from(activeCharacterAutoTourNodeIds).forEach((nodeId) => {
-      characterAutoTourRuntime.deactivate(nodeId);
-    });
-    activeCharacterAutoTourNodeIds.clear();
-    if (vehicleDriveActive.value) {
-      handleHideVehicleCockpitEvent();
-      vehicleDriveController.stopDrive(
-        { resolution: { type: 'continue' }, preserveCamera: true },
-        renderContext ? { camera: renderContext.camera, mapControls: renderContext.controls } : { camera: null },
-      );
-    }
-    resetVehicleDriveInputs();
-    characterPlayerControlNodeIdOverride.value = null;
-    resetCharacterControlInputs();
-  }
-  activeGuideRouteJourney = {
-    plan,
-    spanIndex: 0,
-    recoveryAttempts: 0,
-    monitorNodeId: null,
-    monitorAnchorM: 0,
-    monitorStalledSeconds: 0,
-  };
-  activateActiveGuideRouteJourneySpan(0);
+  Array.from(activeAutoTourNodeIds).forEach((nodeId) => autoTourRuntime.stopTour(nodeId));
+  activeAutoTourNodeIds.clear();
+  Array.from(activeCharacterAutoTourNodeIds).forEach((nodeId) => characterAutoTourRuntime.deactivate(nodeId));
+  activeCharacterAutoTourNodeIds.clear();
+  activeGuideRouteJourney = null;
+  beginViewerGuideNetworkJourney(plan, actorNodeId);
 }
 
 function pauseAutoTourForInspection(targetNodeId: string): void {

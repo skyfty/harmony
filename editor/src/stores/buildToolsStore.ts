@@ -5,6 +5,7 @@ import type { FloorBuildShape } from '@/types/floor-build-shape'
 import type { LandformBuildShape } from '@/types/landform-build-shape'
 import type { WaterBuildShape } from '@/types/water-build-shape'
 import type { WallBuildShape } from '@/types/wall-build-shape'
+import type { GuideRouteStopConnectionKind } from '@schema/components/definitions/guideRouteComponent'
 
 export const useBuildToolsStore = defineStore('buildTools', () => {
   const activeBuildTool = ref<BuildTool | null>(null)
@@ -20,6 +21,7 @@ export const useBuildToolsStore = defineStore('buildTools', () => {
   const landformBuildShape = ref<LandformBuildShape>('polygon')
   const landformRegularPolygonSides = ref(0)
   const waterBuildShape = ref<WaterBuildShape>('rectangle')
+  const guideRouteConnectionMode = ref<GuideRouteStopConnectionKind | null>(null)
 
   // This is a UI gate (e.g. ground sculpt config mode). It should block *activating* build tools,
   // but should not forcibly clear the active tool by itself (SceneViewport is responsible for
@@ -32,7 +34,14 @@ export const useBuildToolsStore = defineStore('buildTools', () => {
 
   function setActiveBuildTool(tool: BuildTool | null): boolean {
     activeBuildTool.value = tool
+    if (tool !== 'guideRoute') {
+      guideRouteConnectionMode.value = null
+    }
     return true
+  }
+
+  function setGuideRouteConnectionMode(mode: GuideRouteStopConnectionKind | null): void {
+    guideRouteConnectionMode.value = activeBuildTool.value === 'guideRoute' ? mode : null
   }
 
   function setWallBrushPresetAssetId(
@@ -159,9 +168,11 @@ export const useBuildToolsStore = defineStore('buildTools', () => {
     landformBuildShape,
     landformRegularPolygonSides,
     waterBuildShape,
+    guideRouteConnectionMode,
     buildToolsDisabled,
     setBuildToolsDisabled,
     setActiveBuildTool,
+    setGuideRouteConnectionMode,
     setWallBrushPresetAssetId,
     setFloorBrushPresetAssetId,
     setLandformBrushPresetAssetId,

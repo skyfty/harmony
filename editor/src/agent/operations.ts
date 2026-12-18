@@ -2108,6 +2108,45 @@ async function executeDomainOperation(
           return store.removeGuideRoutePathAnchorByHandle(readString(args, 'nodeId'), args as never)
         case 'add_branch':
           return store.createGuideRouteBranchFromStop(args as never)
+        case 'create_stop_connection': {
+          const kind = readString(args, 'kind')
+          if (kind !== 'physical' && kind !== 'teleport') {
+            throw new AgentBridgeError('VALIDATION_FAILED', 'kind must be "physical" or "teleport"')
+          }
+          const readEndpoint = (key: 'from' | 'to') => {
+            const raw = args[key] as Record<string, unknown> | undefined
+            if (!raw || typeof raw !== 'object') {
+              throw new AgentBridgeError('VALIDATION_FAILED', `${key} endpoint is required`)
+            }
+            const routeNodeId = readString(raw, 'routeNodeId')
+            return raw.kind === 'path-anchor'
+              ? {
+                  kind: 'path-anchor' as const,
+                  routeNodeId,
+                  legId: readString(raw, 'legId'),
+                  anchorId: readString(raw, 'anchorId'),
+                }
+              : {
+                  kind: 'stop' as const,
+                  routeNodeId,
+                  stopId: readString(raw, 'stopId'),
+                }
+          }
+          const connection = store.createGuideRouteStopConnection({
+            from: readEndpoint('from'),
+            to: readEndpoint('to'),
+            kind,
+          })
+          if (!connection) {
+            throw new AgentBridgeError(
+              'VALIDATION_FAILED',
+              'Unable to create the Stop connection; verify both Stops and avoid duplicate links',
+            )
+          }
+          return connection
+        }
+        case 'remove_stop_connection':
+          return store.removeGuideRouteStopConnection(readString(args, 'connectionId'))
         default:
           throw new AgentBridgeError('OPERATION_NOT_SUPPORTED', `Unsupported guideRoute action ${operation.action}`)
       }

@@ -22,6 +22,7 @@ import {
 import { useViewportPostprocessing } from './useViewportPostprocessing'
 import { useDragPreview } from './useDragPreview'
 import { createNormalizedPointerGuard } from './normalizedPointerGuard'
+import type { GuideRouteConnectionEndpoint } from '@schema/components/definitions/guideRouteComponent'
 import { createPointerCaptureGuard } from './pointerCaptureGuard'
 import { usePointerInteractionStateMachine } from './usePointerInteractionStateMachine'
 import { handlePointerDownGuards } from './pointer/downGuards'
@@ -62,6 +63,7 @@ import {
 
 // @ts-ignore - local plugin has no .d.ts declaration file
 import { TransformControls } from '@/utils/transformControls.js'
+import GuideRouteConnectionToolbar from './GuideRouteConnectionToolbar.vue'
 import Stats from 'three/examples/jsm/libs/stats.module.js'
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js'
 // RectAreaLight support removed; no import from lightsRuntime required.
@@ -811,6 +813,9 @@ const objectMap = new Map<string, THREE.Object3D>()
 const instancedMeshes: THREE.InstancedMesh[] = []
 const rootGroup = new THREE.Group()
 rootGroup.name = 'SceneRoot'
+const guideRouteConnectionGroup = new THREE.Group()
+guideRouteConnectionGroup.name = '__GuideRouteStopConnections'
+rootGroup.add(guideRouteConnectionGroup)
 
 // TransformControls expects its attached object to be part of the scene graph.
 // For multi-selection transforms we attach to this editor-only pivot object (centroid).
@@ -2132,7 +2137,6 @@ function syncGuideRouteStopOverlay(
     return
   }
   routeObject.updateMatrixWorld(true)
-  const inverse = new THREE.Matrix4().copy(routeObject.matrixWorld).invert()
   const signature = stableSerialize({
     endpoints: [
       evaluation.points[0]?.toArray() ?? null,
@@ -2149,6 +2153,9 @@ function syncGuideRouteStopOverlay(
   })
   const group = existing instanceof THREE.Group ? existing : new THREE.Group()
   if (group.userData.stopOverlaySignature === signature) {
+    if (group.parent !== rootGroup) {
+      rootGroup.add(group)
+    }
     return
   }
   while (group.children.length) {
@@ -2168,6 +2175,7 @@ function syncGuideRouteStopOverlay(
     })
   }
   group.name = '__GuideRouteStopOverlay'
+  group.userData.guideRouteOverlayNodeId = node.id
   group.userData.stopOverlaySignature = signature
   group.userData.isGuideRouteStopOverlay = true
   const endpointDefinitions = [
@@ -2184,7 +2192,7 @@ function syncGuideRouteStopOverlay(
         toneMapped: false,
       }),
     )
-    marker.position.copy(endpoint.point.clone().applyMatrix4(inverse))
+    marker.position.copy(endpoint.point)
     marker.renderOrder = 10022
     marker.userData.isGuideRouteEndpointMarker = true
     marker.userData.nodeId = node.id
@@ -2193,13 +2201,11 @@ function syncGuideRouteStopOverlay(
     group.add(marker)
   }
   for (const stop of evaluation.stops) {
-    const anchorWorld = new THREE.Vector3(
-      stop.definition.anchor.x,
-      stop.definition.anchor.y,
-      stop.definition.anchor.z,
-    )
-    const anchorLocal = anchorWorld.clone().applyMatrix4(inverse)
-    const projectedLocal = stop.projectedPoint.clone().applyMatrix4(inverse)
+    // Evaluated points are already in scene/world space. Keep this editing
+    // overlay under the root group as well, so transforming a route node cannot
+    // apply its matrix to these markers a second time.
+    const anchorLocal = stop.projectedPoint.clone()
+    const projectedLocal = stop.projectedPoint.clone()
     const anchorMarker = new THREE.Mesh(
       new THREE.SphereGeometry(0.35, 10, 8),
       new THREE.MeshBasicMaterial({
@@ -2255,10 +2261,45 @@ function syncGuideRouteStopOverlay(
   }
   if (!existing) {
     tagInternalRuntimeGroup(group, node.id, 'GuideRouteStops')
-    routeObject.add(group)
     userData.guideRouteStopOverlay = group
   }
+  if (group.parent !== rootGroup) {
+    rootGroup.add(group)
+  }
 }
+
+function removeOrphanedGuideRouteStopOverlays(): void {
+  const activeNodeIds = new Set(sceneStore.nodes.map((node) => node.id))
+  for (const child of [...rootGroup.children]) {
+    if (child.userData?.isGuideRouteStopOverlay !== true) {
+      continue
+    }
+    const nodeId = typeof child.userData.guideRouteOverlayNodeId === 'string'
+      ? child.userData.guideRouteOverlayNodeId
+      : null
+    if (nodeId && activeNodeIds.has(nodeId)) {
+      continue
+    }
+    child.removeFromParent()
+    child.traverse((entry) => {
+      const drawable = entry as THREE.Mesh
+      drawable.geometry?.dispose?.()
+      const material = drawable.material as THREE.Material | THREE.Material[] | undefined
+      if (Array.isArray(material)) {
+        material.forEach((item) => item.dispose())
+      } else {
+        material?.dispose?.()
+      }
+    })
+  }
+}
+
+watch(
+  () => sceneStore.nodes.map((node) => node.id).join('\u0000'),
+  removeOrphanedGuideRouteStopOverlays,
+  { flush: 'post' },
+)
+onMounted(removeOrphanedGuideRouteStopOverlays)
 
 type GuideRouteStopMarkerHit = {
   nodeId: string
@@ -2415,6 +2456,7 @@ function resolveGuideRouteEndpointMarkerHit(
 
 function selectGuideRouteStopMarker(hit: GuideRouteStopMarkerHit): void {
   sceneStore.selectNode(hit.nodeId)
+  guideRouteEndpointSelection.value = null
   if (activeBuildTool.value === 'guideRoute') {
     enterGuideRouteEditMode(hit.nodeId)
   }
@@ -2438,7 +2480,6 @@ function selectGuideRouteStopMarker(hit: GuideRouteStopMarkerHit): void {
 function activateGuideRouteEndpointSelection(
   nodeId: string,
   endpoint: 'start' | 'end',
-  worldPoint: THREE.Vector3,
 ): boolean {
   const node = resolveSceneNodeById(nodeId)
   const props = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
@@ -2456,11 +2497,9 @@ function activateGuideRouteEndpointSelection(
   sceneStore.clearSelectedGuideRouteStop()
   sceneStore.clearSelectedGuideRouteWaypoint()
   enterGuideRouteEditMode(nodeId)
-  guideRouteCanvasContext = {
-    kind: 'endpoint',
+  guideRouteEndpointSelection.value = {
     nodeId,
     endpoint,
-    point: worldPoint.clone(),
     surfaceProviderNodeId: leg?.kind === 'road'
       ? leg.providerNodeId
       : leg?.kind === 'path'
@@ -2469,10 +2508,8 @@ function activateGuideRouteEndpointSelection(
   }
   showLandscapeRoadPlacementNotice(
     locked
-      ? `${endpoint === 'start' ? '起点' : '终点'}已连接公路或父分支，位置锁定；下一次在路线外点击开始延长。`
-      : endpoint === 'start'
-        ? '已选择起点，下一次在路线外点击开始延长。'
-        : '已选择终点，下一次在路线外点击开始延长。',
+      ? `${endpoint === 'start' ? '起点' : '终点'}已选择，位置已锁定；需要延长时点击工具栏“延长端点”。`
+      : `已选择${endpoint === 'start' ? '起点' : '终点'}；需要延长时点击工具栏“延长端点”。`,
     'info',
   )
   return true
@@ -2482,7 +2519,6 @@ function selectGuideRouteEndpointMarker(hit: GuideRouteEndpointMarkerHit): boole
   return activateGuideRouteEndpointSelection(
     hit.nodeId,
     hit.endpoint,
-    hit.worldPosition,
   )
 }
 
@@ -2492,6 +2528,7 @@ function updateGuideRouteStopMarkerPresentation(): void {
     return
   }
   const selected = sceneStore.selectedGuideRouteStop
+  const connecting = activeBuildTool.value === 'guideRoute' && Boolean(guideRouteConnectionMode.value)
   const stack = [...sceneStore.nodes]
   while (stack.length) {
     const node = stack.pop()
@@ -2515,6 +2552,13 @@ function updateGuideRouteStopMarkerPresentation(): void {
       if (!(marker instanceof THREE.Mesh) || (!isStopMarker && !isEndpointMarker)) {
         continue
       }
+      if (connecting) {
+        // Connection targets live in their own non-editable overlay.
+        marker.visible = false
+        continue
+      } else {
+        marker.visible = true
+      }
       marker.getWorldPosition(guideRouteStopMarkerWorldPositionHelper)
       camera.getWorldPosition(guideRouteStopMarkerProjectionHelper)
       const distance = marker.getWorldPosition(guideRouteStopMarkerWorldPositionHelper)
@@ -2530,11 +2574,10 @@ function updateGuideRouteStopMarkerPresentation(): void {
             && selected?.stopId === marker.userData.stopId
           )
         : (
-            guideRouteCanvasContext?.kind === 'endpoint'
-            && guideRouteCanvasContext.nodeId === marker.userData.nodeId
-            && guideRouteCanvasContext.endpoint === marker.userData.endpoint
+            guideRouteEndpointSelection.value?.nodeId === marker.userData.nodeId
+            && guideRouteEndpointSelection.value?.endpoint === marker.userData.endpoint
           )
-      const diameterWorld = unitsPerPixel * (isSelected ? 24 : 18)
+      const diameterWorld = unitsPerPixel * (connecting ? 24 : (isSelected ? 24 : 18))
       const parent = marker.parent
       parent?.getWorldScale(guideRouteStopMarkerProjectionHelper)
       const parentScale = Math.max(
@@ -2548,7 +2591,9 @@ function updateGuideRouteStopMarkerPresentation(): void {
       const material = marker.material
       if (material instanceof THREE.MeshBasicMaterial) {
         material.color.setHex(
-          isSelected
+          connecting
+            ? 0xffd54f
+            : isSelected
             ? 0xffffff
             : isEndpointMarker
               ? 0x59dfff
@@ -2557,6 +2602,22 @@ function updateGuideRouteStopMarkerPresentation(): void {
                 : 0xffd54f,
         )
       }
+    }
+  }
+  if (connecting) {
+    for (const marker of guideRouteConnectionGroup.children) {
+      if (!marker.userData?.isGuideRouteConnectionTarget) {
+        continue
+      }
+      marker.getWorldPosition(guideRouteStopMarkerWorldPositionHelper)
+      camera.getWorldPosition(guideRouteStopMarkerProjectionHelper)
+      const distance = guideRouteStopMarkerWorldPositionHelper.distanceTo(guideRouteStopMarkerProjectionHelper)
+      const diameterWorld = computeWorldUnitsPerPixel({
+        camera,
+        distance,
+        viewportHeightPx: canvas.clientHeight || canvas.height || 1,
+      }) * (marker.userData.endpoint?.kind === 'stop' ? 24 : 20)
+      marker.scale.setScalar(Math.max(1e-4, diameterWorld / 0.6))
     }
   }
 }
@@ -2572,6 +2633,10 @@ function setGuideRouteCanvasCursor(cursor: '' | 'grab' | 'grabbing' | 'pointer' 
 
 function updateGuideRouteCanvasHoverCursor(event: PointerEvent): void {
   if (activeBuildTool.value !== 'guideRoute' || event.pointerType !== 'mouse' || event.buttons !== 0) {
+    return
+  }
+  if (guideRouteConnectionMode.value) {
+    setGuideRouteCanvasCursor(resolveGuideRouteStopMarkerHit(event) ? 'pointer' : '')
     return
   }
   ensureGuideRouteVertexHandlesForSelectedNode()
@@ -2772,6 +2837,7 @@ const transformNudgeAxisByArrowKey: Partial<Record<string, 'x' | 'y' | 'z'>> = {
 const buildToolsStore = useBuildToolsStore()
 const {
   activeBuildTool,
+  guideRouteConnectionMode,
   floorBuildShape,
   floorRegularPolygonSides,
   landformBuildShape,
@@ -6607,25 +6673,32 @@ let guideRouteStopDragState: {
   surfaceProviderNodeId: string | null
   moved: boolean
 } | null = null
-type GuideRouteCanvasContext =
-  | {
-      kind: 'stop'
-      nodeId: string
-      stopId: string
-      point: THREE.Vector3
-      surfaceProviderNodeId: string | null
-      legKind: GuideRouteComponentProps['legs'][number]['kind']
-    }
-  | {
-      kind: 'endpoint'
-      nodeId: string
-      endpoint: 'start' | 'end'
-      point: THREE.Vector3
-      surfaceProviderNodeId: string | null
-    }
+type GuideRouteEndpointSelection = {
+  nodeId: string
+  endpoint: 'start' | 'end'
+  surfaceProviderNodeId: string | null
+}
 
-let guideRouteCanvasContext: GuideRouteCanvasContext | null = null
+// Selecting an endpoint is model selection only. It never arms the next click
+// as an extension; the toolbar button creates that drawing session explicitly.
+const guideRouteEndpointSelection = ref<GuideRouteEndpointSelection | null>(null)
 let guideRoutePointerConsumedId: number | null = null
+watch(activeBuildTool, (tool) => {
+  if (tool !== 'guideRoute') {
+    guideRouteEndpointSelection.value = null
+  }
+})
+watch(
+  () => sceneStore.selectedNodeId,
+  (selectedNodeId) => {
+    if (
+      guideRouteEndpointSelection.value
+      && guideRouteEndpointSelection.value.nodeId !== selectedNodeId
+    ) {
+      guideRouteEndpointSelection.value = null
+    }
+  },
+)
 let guideRouteAppliedCursor = ''
 let guideRouteAnchorPressCandidate: {
   nodeId: string
@@ -7674,7 +7747,12 @@ function ensureGuideRouteVertexHandlesForSelectedNode(options?: {
   propsOverride?: GuideRouteComponentProps | null
 }) {
   const selectedId = getGuideRoutePointerEditNodeId()
-  const active = activeBuildTool.value === 'guideRoute' && !!selectedId && !guideRouteBuildTool.getSession()
+  const active = (
+    activeBuildTool.value === 'guideRoute'
+    && !!selectedId
+    && !guideRouteBuildTool.getSession()
+    && !guideRouteConnectionMode.value
+  )
   const handles = selectedId
     ? resolveGuideRouteVertexHandleDescriptors(selectedId, options?.propsOverride)
     : []
@@ -7755,6 +7833,365 @@ function syncSelectedGuideRouteVertexHandle() {
   })
 }
 
+const guideRouteConnectionStart = ref<GuideRouteConnectionEndpoint | null>(null)
+
+function clearGuideRouteConnectionGroup(): void {
+  for (const child of [...guideRouteConnectionGroup.children]) {
+    guideRouteConnectionGroup.remove(child)
+    const drawable = child as THREE.Line
+    drawable.geometry?.dispose()
+    const material = drawable.material
+    if (Array.isArray(material)) {
+      material.forEach((entry) => entry.dispose())
+    } else {
+      material?.dispose()
+    }
+  }
+}
+
+function resolveGuideRouteConnectionPointWorldPoint(
+  endpoint: GuideRouteConnectionEndpoint,
+  ownerNodeId: string,
+  target = new THREE.Vector3(),
+): THREE.Vector3 | null {
+  const routeNodeId = endpoint.routeNodeId === '@owner' ? ownerNodeId : endpoint.routeNodeId
+  const node = sceneStore.nodes.find((entry) => entry.id === routeNodeId)
+  const object = objectMap.get(routeNodeId)
+  if (!node) {
+    return null
+  }
+  const props = node.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
+    | Partial<GuideRouteComponentProps>
+    | undefined
+  const evaluation = object ? evaluateGuideRouteWithProps(node, object) : null
+  if (endpoint.kind === 'stop') {
+    const stop = props?.stops?.find((entry) => entry.id === endpoint.stopId)
+    if (!stop) {
+      return null
+    }
+    const projected = evaluation?.stops.find((entry) => entry.definition.id === endpoint.stopId)?.projectedPoint
+    if (projected) {
+      target.copy(projected)
+    } else {
+      target.set(stop.anchor.x, stop.anchor.y, stop.anchor.z)
+    }
+  } else {
+    const leg = props?.legs?.find((entry) => entry.kind === 'path' && entry.id === endpoint.legId)
+    const anchor = leg?.kind === 'path'
+      ? leg.anchors.find((entry) => entry.id === endpoint.anchorId)
+      : null
+    if (!anchor) {
+      return null
+    }
+    const compiled = evaluation?.legs.find((entry) => entry.definition.id === endpoint.legId)
+    let nearest: THREE.Vector3 | null = null
+    let nearestDistanceSq = Number.POSITIVE_INFINITY
+    for (const point of compiled?.points ?? []) {
+      const distanceSq = (
+        (point.x - anchor.x) ** 2
+        + (point.y - anchor.y) ** 2
+        + (point.z - anchor.z) ** 2
+      )
+      if (distanceSq < nearestDistanceSq) {
+        nearestDistanceSq = distanceSq
+        nearest = point
+      }
+    }
+    if (nearest) {
+      target.copy(nearest)
+    } else {
+      target.set(anchor.x, anchor.y, anchor.z)
+    }
+  }
+  target.y += 0.12
+  // Route evaluation points, Stop anchors and authored path anchors are
+  // already world-space coordinates. Editable handle overlays transform them
+  // into route-local space only because those handles are children of the
+  // route object. Connection targets live in the root overlay, so applying the
+  // route matrix here would move newly drawn routes twice when their node has
+  // a non-identity transform.
+  rootGroup.updateWorldMatrix(true, false)
+  return rootGroup.worldToLocal(target)
+}
+
+function rebuildGuideRouteConnectionGroup(): void {
+  clearGuideRouteConnectionGroup()
+  if (activeBuildTool.value !== 'guideRoute' || !guideRouteConnectionMode.value) {
+    guideRouteConnectionStart.value = null
+  }
+  if (activeBuildTool.value !== 'guideRoute') {
+    return
+  }
+  for (const node of sceneStore.nodes) {
+    const props = node.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
+      | Partial<GuideRouteComponentProps>
+      | undefined
+    if (guideRouteConnectionMode.value) {
+      const stopPoints: THREE.Vector3[] = []
+      for (const stop of props?.stops ?? []) {
+        const endpoint: GuideRouteConnectionEndpoint = { kind: 'stop', routeNodeId: node.id, stopId: stop.id }
+        const position = resolveGuideRouteConnectionPointWorldPoint(endpoint, node.id)
+        if (!position) {
+          continue
+        }
+        stopPoints.push(position.clone())
+        const marker = new THREE.Mesh(
+          new THREE.SphereGeometry(0.3, 12, 9),
+          new THREE.MeshBasicMaterial({ color: 0xffd54f, depthTest: false, depthWrite: false, toneMapped: false }),
+        )
+        marker.position.copy(position)
+        marker.renderOrder = 10020
+        marker.raycast = () => {}
+        marker.userData.isGuideRouteConnectionTarget = true
+        marker.userData.endpoint = endpoint
+        guideRouteConnectionGroup.add(marker)
+      }
+      for (const leg of props?.legs ?? []) {
+        if (leg.kind !== 'path') {
+          continue
+        }
+        for (const anchor of leg.anchors) {
+          if (!anchor.id) {
+            continue
+          }
+          const endpoint: GuideRouteConnectionEndpoint = {
+            kind: 'path-anchor',
+            routeNodeId: node.id,
+            legId: leg.id,
+            anchorId: anchor.id,
+          }
+          const position = resolveGuideRouteConnectionPointWorldPoint(endpoint, node.id)
+          if (!position || stopPoints.some((point) => point.distanceToSquared(position) <= 0.0025)) {
+            continue
+          }
+          const marker = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.3, 0),
+            new THREE.MeshBasicMaterial({ color: 0x55d6ff, depthTest: false, depthWrite: false, toneMapped: false }),
+          )
+          marker.position.copy(position)
+          marker.renderOrder = 10020
+          marker.raycast = () => {}
+          marker.userData.isGuideRouteConnectionTarget = true
+          marker.userData.endpoint = endpoint
+          guideRouteConnectionGroup.add(marker)
+        }
+      }
+    }
+    for (const connection of props?.stopConnections ?? []) {
+      const from = resolveGuideRouteConnectionPointWorldPoint(connection.from, node.id)
+      const to = resolveGuideRouteConnectionPointWorldPoint(connection.to, node.id)
+      if (!from || !to) {
+        continue
+      }
+      const color = connection.kind === 'teleport' ? 0xffb52e : 0x37e59a
+      const direction = to.clone().sub(from)
+      const length = direction.length()
+      if (length <= 1e-4) {
+        continue
+      }
+      direction.normalize()
+      const material = new THREE.MeshBasicMaterial({
+        color,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      })
+      const addSegment = (startPoint: THREE.Vector3, endPoint: THREE.Vector3) => {
+        const segmentDirection = endPoint.clone().sub(startPoint)
+        const segmentLength = segmentDirection.length()
+        if (segmentLength <= 1e-4) {
+          return
+        }
+        const radius = 0.13
+        const segment = new THREE.Mesh(
+          new THREE.CylinderGeometry(radius, radius, segmentLength, 6, 1, false),
+          material,
+        )
+        segment.position.copy(startPoint).add(endPoint).multiplyScalar(0.5)
+        segment.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), segmentDirection.normalize())
+        segment.renderOrder = 10000
+        segment.raycast = () => {}
+        segment.userData.guideRouteConnection = {
+          ownerNodeId: node.id,
+          connectionId: connection.id,
+          kind: connection.kind,
+        }
+        guideRouteConnectionGroup.add(segment)
+      }
+      if (connection.kind === 'teleport') {
+        const dashLength = 0.9
+        const gapLength = 0.55
+        for (let offset = 0; offset < length; offset += dashLength + gapLength) {
+          addSegment(
+            from.clone().addScaledVector(direction, offset),
+            from.clone().addScaledVector(direction, Math.min(length, offset + dashLength)),
+          )
+        }
+      } else {
+        addSegment(from, to)
+      }
+    }
+  }
+  const start = guideRouteConnectionStart.value
+  const startPoint = start ? resolveGuideRouteConnectionPointWorldPoint(start, start.routeNodeId) : null
+  if (startPoint) {
+    const marker = new THREE.Mesh(
+      new THREE.SphereGeometry(0.12, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffe08a, depthTest: false, depthWrite: false, toneMapped: false }),
+    )
+    marker.position.copy(startPoint)
+    marker.renderOrder = 10001
+    marker.raycast = () => {}
+    guideRouteConnectionGroup.add(marker)
+  }
+}
+
+watch(
+  [activeBuildTool, guideRouteConnectionMode, guideRouteConnectionStart, () => sceneStore.nodes],
+  rebuildGuideRouteConnectionGroup,
+  { deep: true, immediate: true },
+)
+
+function handleGuideRouteConnectionEscape(event: KeyboardEvent): void {
+  if (
+    event.key !== 'Escape'
+    || activeBuildTool.value !== 'guideRoute'
+    || !guideRouteConnectionMode.value
+  ) {
+    return
+  }
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  guideRouteConnectionStart.value = null
+  buildToolsStore.setGuideRouteConnectionMode(null)
+}
+
+function handleGuideRouteConnectionContextMenu(event: MouseEvent): void {
+  if (activeBuildTool.value !== 'guideRoute' || !guideRouteConnectionMode.value) {
+    return
+  }
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  guideRouteConnectionStart.value = null
+  buildToolsStore.setGuideRouteConnectionMode(null)
+}
+
+function setGuideRouteConnectionMode(
+  mode: 'physical' | 'teleport' | null,
+): void {
+  if (mode) {
+    // Entering connection mode is an exclusive Stop-picking state. Discard
+    // any route drawing or editing gesture before presenting connection targets.
+    guideRouteBuildTool.cancel()
+    guideRouteStopDragState = null
+    guideRouteEndpointSelection.value = null
+    sceneStore.clearSelectedGuideRouteStop()
+    sceneStore.clearSelectedGuideRouteWaypoint()
+    guideRouteVertexRenderer.setSelectedHandle(null)
+    guideRouteVertexRenderer.setActiveHandle(null)
+  }
+  guideRouteConnectionStart.value = null
+  if (!mode) {
+    // Remove transient connection targets synchronously. Waiting for the
+    // watcher would leave stale markers visible for one or more frames, and
+    // the normal presentation pass would shrink them into scattered blue dots.
+    clearGuideRouteConnectionGroup()
+  }
+  buildToolsStore.setGuideRouteConnectionMode(mode)
+  rebuildGuideRouteConnectionGroup()
+  ensureGuideRouteVertexHandlesForSelectedNode({ force: true })
+  syncSelectedGuideRouteVertexHandle()
+  updateGuideRouteStopMarkerPresentation()
+}
+
+watch(guideRouteConnectionMode, (mode, previousMode) => {
+  if (mode) {
+    setGuideRouteConnectionMode(mode)
+  } else if (previousMode) {
+    guideRouteConnectionStart.value = null
+    updateGuideRouteStopMarkerPresentation()
+  }
+})
+
+onMounted(() => {
+  window.addEventListener('keydown', handleGuideRouteConnectionEscape, true)
+  window.addEventListener('contextmenu', handleGuideRouteConnectionContextMenu, true)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleGuideRouteConnectionEscape, true)
+  window.removeEventListener('contextmenu', handleGuideRouteConnectionContextMenu, true)
+})
+
+function resolveGuideRouteConnectionTargetHit(
+  event: PointerEvent,
+): GuideRouteConnectionEndpoint | null {
+  const canvas = canvasRef.value
+  if (!canvas || !camera) {
+    return null
+  }
+  const rect = canvas.getBoundingClientRect()
+  const pointerNdc = new THREE.Vector3()
+  let best: GuideRouteConnectionEndpoint | null = null
+  let bestDistance = 24
+  for (const marker of guideRouteConnectionGroup.children) {
+    const endpoint = marker.userData?.endpoint as GuideRouteConnectionEndpoint | undefined
+    if (!marker.userData?.isGuideRouteConnectionTarget || !endpoint) {
+      continue
+    }
+    marker.getWorldPosition(pointerNdc).project(camera)
+    const screenX = rect.left + (pointerNdc.x * 0.5 + 0.5) * rect.width
+    const screenY = rect.top + (-pointerNdc.y * 0.5 + 0.5) * rect.height
+    const distance = Math.hypot(screenX - event.clientX, screenY - event.clientY)
+    if (distance <= bestDistance) {
+      bestDistance = distance
+      best = endpoint
+    }
+  }
+  return best
+}
+
+function tryHandleGuideRouteConnectionPointer(event: PointerEvent): boolean {
+  const connectionMode = guideRouteConnectionMode.value
+  if (activeBuildTool.value !== 'guideRoute' || !connectionMode) {
+    return false
+  }
+  if (event.button === 2) {
+    guideRouteConnectionStart.value = null
+    buildToolsStore.setGuideRouteConnectionMode(null)
+    return true
+  }
+  if (event.button !== 0) {
+    return false
+  }
+  const hit = resolveGuideRouteConnectionTargetHit(event)
+  if (!hit) {
+    return true
+  }
+  const first = guideRouteConnectionStart.value
+  if (!first) {
+    guideRouteConnectionStart.value = hit
+    rebuildGuideRouteConnectionGroup()
+    return true
+  }
+  if (JSON.stringify(first) === JSON.stringify(hit)) {
+    guideRouteConnectionStart.value = null
+    rebuildGuideRouteConnectionGroup()
+    return true
+  }
+  const created = sceneStore.createGuideRouteStopConnection({
+    from: first,
+    to: hit,
+    kind: connectionMode,
+  })
+  if (created) {
+    guideRouteConnectionStart.value = null
+    // Keep the selected connection type active for consecutive connections.
+    // Only an explicit cancel/toggle/right-click ends connection mode.
+    rebuildGuideRouteConnectionGroup()
+  }
+  return true
+}
+
 function tryBeginGuideRouteStopDrag(event: PointerEvent): boolean {
   if (event.button !== 0 || guideRouteStopDragState) {
     return false
@@ -7778,14 +8215,6 @@ function tryBeginGuideRouteStopDrag(event: PointerEvent): boolean {
       : null
   if (!stop || !leg) {
     return true
-  }
-  guideRouteCanvasContext = {
-    kind: 'stop',
-    nodeId: hit.nodeId,
-    stopId: hit.stopId,
-    point: hit.worldPosition.clone(),
-    surfaceProviderNodeId,
-    legKind: leg.kind,
   }
   if (leg.kind === 'road') {
     return true
@@ -7884,12 +8313,6 @@ function finishGuideRouteStopDrag(event: PointerEvent): boolean {
       y: nextPosition.y,
       z: nextPosition.z,
     })
-    if (guideRouteCanvasContext?.kind === 'stop' && guideRouteCanvasContext.stopId === state.stopId) {
-      guideRouteCanvasContext = {
-        ...guideRouteCanvasContext,
-        point: nextPosition.clone(),
-      }
-    }
   }
   syncGuideRouteStopMarkerPresentationAfterEdit(state.nodeId)
   setGuideRouteCanvasCursor('')
@@ -7920,47 +8343,6 @@ function syncGuideRouteStopMarkerPresentationAfterEdit(nodeId: string): void {
   ensureGuideRouteVertexHandlesForSelectedNode({ force: true })
 }
 
-function restoreGuideRouteCanvasContextFromSelectedStop(): void {
-  const selection = sceneStore.selectedGuideRouteStop
-  if (!selection) {
-    return
-  }
-  const node = resolveSceneNodeById(selection.nodeId)
-  const props = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
-    | Partial<GuideRouteComponentProps>
-    | undefined
-  const stop = props?.stops?.find((entry) => entry.id === selection.stopId)
-  const leg = stop ? props?.legs?.find((entry) => entry.id === stop.legId) : null
-  if (!stop || !leg) {
-    return
-  }
-  guideRouteCanvasContext = {
-    kind: 'stop',
-    nodeId: selection.nodeId,
-    stopId: selection.stopId,
-    point: new THREE.Vector3(stop.anchor.x, stop.anchor.y, stop.anchor.z),
-    surfaceProviderNodeId: leg.kind === 'road'
-      ? leg.providerNodeId
-      : leg.surfaceProviderNodeId,
-    legKind: leg.kind,
-  }
-}
-
-watch(
-  () => sceneStore.selectedGuideRouteStop,
-  (selection) => {
-    if (selection) {
-      restoreGuideRouteCanvasContextFromSelectedStop()
-      return
-    }
-    queueMicrotask(() => {
-      if (!sceneStore.selectedGuideRouteStop && guideRouteCanvasContext?.kind === 'stop') {
-        guideRouteCanvasContext = null
-      }
-    })
-  },
-  { deep: true },
-)
 
 function pickLandformVertexHandleAtPointer(event: PointerEvent): LandformVertexHandlePickResult | null {
   return landformVertexRenderer.pick({
@@ -8730,30 +9112,65 @@ function pickAnyGuideRouteSegmentAtPointer(
     if (!runtimeObject?.visible) {
       continue
     }
-    const routeObject = (runtimeObject.userData?.guideRouteGroup as THREE.Object3D | undefined)
-      ?? runtimeObject
-    const hits = raycaster.intersectObjects(routeObject.children, true)
-    for (const hit of hits) {
-      let owner: THREE.Object3D | null = hit.object
-      while (owner && owner !== routeObject && owner.name !== 'GuideRouteSegments') {
-        owner = owner.parent ?? null
+    const routeComponent = node.components?.[GUIDE_ROUTE_COMPONENT_TYPE]
+    const routeProps = routeComponent?.props as Partial<GuideRouteComponentProps> | undefined
+    const routeProviderNodeId = routeProps ? resolveGuideRoutePrimaryProviderNodeId(routeProps as GuideRouteComponentProps) : null
+    const routeEvaluation = routeComponent && routeProps
+      ? evaluateGuideRoute({
+          routeNode: node,
+          providerObject: routeProviderNodeId ? objectMap.get(routeProviderNodeId) ?? null : null,
+          routeObject: runtimeObject,
+        })
+      : null
+    const centerlinePixels = routeEvaluation?.status === 'ready'
+      ? routeEvaluation.points.map((point) => {
+          const projected = point.clone().project(camera!)
+          return {
+            x: rect.left + (projected.x * 0.5 + 0.5) * rect.width,
+            y: rect.top + (-projected.y * 0.5 + 0.5) * rect.height,
+          }
+        })
+      : []
+    if (centerlinePixels.length < 2) {
+      continue
+    }
+    let pointerToCenterlinePx = Number.POSITIVE_INFINITY
+    let pointerCenterlineWorldPoint: THREE.Vector3 | null = null
+    for (let index = 0; index + 1 < centerlinePixels.length; index += 1) {
+      const start = centerlinePixels[index]!
+      const end = centerlinePixels[index + 1]!
+      const dx = end.x - start.x
+      const dy = end.y - start.y
+      const lengthSq = dx * dx + dy * dy
+      const alpha = lengthSq > 1e-6
+        ? Math.max(0, Math.min(1, ((event.clientX - start.x) * dx + (event.clientY - start.y) * dy) / lengthSq))
+        : 0
+      const distancePx = Math.hypot(
+        event.clientX - (start.x + dx * alpha),
+        event.clientY - (start.y + dy * alpha),
+      )
+      if (distancePx < pointerToCenterlinePx) {
+        pointerToCenterlinePx = distancePx
+        const routeStart = routeEvaluation!.points[index]!
+        const routeEnd = routeEvaluation!.points[index + 1]!
+        pointerCenterlineWorldPoint = routeStart.clone().lerp(routeEnd, alpha)
       }
-      if (!owner || owner.name !== 'GuideRouteSegments') {
-        continue
-      }
-      if (best && hit.distance >= best.distance) {
-        continue
-      }
+    }
+    // The authored route ribbon can be much wider than its visible centre.
+    // Nearby screen space is empty-space drawing, not a route hit.
+    if (pointerToCenterlinePx > 3 || !pointerCenterlineWorldPoint) {
+      continue
+    }
+    const cameraDistance = pointerCenterlineWorldPoint.distanceTo(camera.position)
+    if (!best || cameraDistance < best.distance) {
       best = {
         nodeId: node.id,
-        worldPoint: hit.point.clone(),
-        distance: hit.distance,
+        worldPoint: pointerCenterlineWorldPoint.clone(),
+        distance: cameraDistance,
       }
     }
   }
-  return best
-    ? { nodeId: best.nodeId, worldPoint: best.worldPoint }
-    : null
+  return best ? { nodeId: best.nodeId, worldPoint: best.worldPoint } : null
 }
 
 function resolveGuideRouteStopPlacementLeg(
@@ -8871,16 +9288,6 @@ function tryCreateGuideRouteStopOnRouteClick(event: PointerEvent): boolean {
     return false
   }
   sceneStore.setSelectedGuideRouteStop(nodeId, result.stopId)
-  guideRouteCanvasContext = {
-    kind: 'stop',
-    nodeId,
-    stopId: result.stopId,
-    point: placement.anchor.clone(),
-    surfaceProviderNodeId: placement.leg.kind === 'road'
-      ? placement.leg.providerNodeId
-      : placement.leg.surfaceProviderNodeId,
-    legKind: placement.leg.kind,
-  }
   if (placement.leg.kind === 'road') {
     showLandscapeRoadPlacementNotice(
       '已创建公路停靠点：可编辑、删除或创建分支，但不能拖动。',
@@ -8890,150 +9297,14 @@ function tryCreateGuideRouteStopOnRouteClick(event: PointerEvent): boolean {
   return true
 }
 
-function tryCreateGuideRouteStopNearSurfaceClick(event: PointerEvent): boolean {
+function beginGuideRouteNewRouteFromCanvasClick(event: PointerEvent): boolean {
   if (event.button !== 0 || guideRouteBuildTool.getSession()) {
     return false
-  }
-  const surfacePlacement = resolveGuideRouteSurfacePlacementPoint(event)
-  const worldPoint = surfacePlacement?.point.clone() ?? new THREE.Vector3()
-  if (!surfacePlacement && !raycastGroundPoint(event, worldPoint)) {
-    return false
-  }
-  let best: {
-    nodeId: string
-    placement: NonNullable<ReturnType<typeof resolveGuideRouteStopPlacementLeg>>
-    distance: number
-  } | null = null
-  const stack = [...sceneStore.nodes]
-  while (stack.length) {
-    const node = stack.pop()
-    if (!node) {
-      continue
-    }
-    if (Array.isArray(node.children) && node.children.length) {
-      stack.push(...node.children)
-    }
-    if (node.dynamicMesh?.type !== 'GuideRoute') {
-      continue
-    }
-    const placement = resolveGuideRouteStopPlacementLeg(node, worldPoint)
-    if (!placement) {
-      continue
-    }
-    const distance = placement.anchor.distanceTo(worldPoint)
-    if (distance > 8 || (best && distance >= best.distance)) {
-      continue
-    }
-    best = { nodeId: node.id, placement, distance }
-  }
-  if (!best) {
-    return false
-  }
-  const nodeId = best.nodeId
-  sceneStore.selectNode(nodeId)
-  enterGuideRouteEditMode(nodeId)
-  const result = sceneStore.addGuideRouteStopAtRoute(nodeId, {
-    legId: best.placement.leg.id,
-    anchor: {
-      x: best.placement.anchor.x,
-      y: best.placement.anchor.y,
-      z: best.placement.anchor.z,
-    },
-    anchorIndex: best.placement.anchorIndex,
-  })
-  if (!result) {
-    return false
-  }
-  sceneStore.setSelectedGuideRouteStop(nodeId, result.stopId)
-  guideRouteCanvasContext = {
-    kind: 'stop',
-    nodeId,
-    stopId: result.stopId,
-    point: best.placement.anchor.clone(),
-    surfaceProviderNodeId: best.placement.leg.kind === 'road'
-      ? best.placement.leg.providerNodeId
-      : best.placement.leg.surfaceProviderNodeId,
-    legKind: best.placement.leg.kind,
-  }
-  if (best.placement.leg.kind === 'road') {
-    showLandscapeRoadPlacementNotice(
-      '已创建公路停靠点：位置由公路锁定，可编辑、删除或创建分支。',
-      'info',
-    )
-  }
-  return true
-}
-
-function beginGuideRouteDrawingFromCanvasContext(event: PointerEvent): boolean {
-  if (event.button !== 0 || guideRouteBuildTool.getSession()) {
-    return false
-  }
-  const context = guideRouteCanvasContext
-  if (context?.kind === 'stop') {
-    const node = resolveSceneNodeById(context.nodeId)
-    const props = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
-      | Partial<GuideRouteComponentProps>
-      | undefined
-    const stop = props?.stops?.find((entry) => entry.id === context.stopId)
-    const leg = stop ? props?.legs?.find((entry) => entry.id === stop.legId) : null
-    if (!stop || !leg) {
-      guideRouteCanvasContext = null
-      return false
-    }
-    const surfaceProviderNodeId = leg.kind === 'road'
-      ? leg.providerNodeId
-      : leg.surfaceProviderNodeId
-    if (!resolveGuideRouteSurfacePlacementPoint(event, { surfaceProviderNodeId })) {
-      return false
-    }
-    const point = new THREE.Vector3(stop.anchor.x, stop.anchor.y, stop.anchor.z)
-    sceneStore.selectNode(context.nodeId)
-    enterGuideRouteEditMode(context.nodeId)
-    guideRouteBuildTool.beginBranch({
-      nodeId: context.nodeId,
-      stopId: context.stopId,
-      point,
-      surfaceProviderNodeId,
-    })
-    showLandscapeRoadPlacementNotice(
-      '已从停靠点开始新建分支，继续点击路径点，双击完成。',
-      'info',
-    )
-    return true
-  }
-  if (context?.kind === 'endpoint') {
-    const endpointContext = resolveGuideRouteEndpointDrawingContext(
-      context.nodeId,
-      context.endpoint,
-    )
-    if (!endpointContext) {
-      guideRouteCanvasContext = null
-      showLandscapeRoadPlacementNotice('Guide Route 尚未准备就绪，无法延长。', 'error')
-      return false
-    }
-    if (!resolveGuideRouteSurfacePlacementPoint(event, {
-      surfaceProviderNodeId: endpointContext.surfaceProviderNodeId,
-    })) {
-      return false
-    }
-    sceneStore.selectNode(context.nodeId)
-    enterGuideRouteEditMode(context.nodeId)
-    guideRouteBuildTool.beginExtension({
-      nodeId: context.nodeId,
-      endpoint: context.endpoint,
-      point: endpointContext.point,
-      surfaceProviderNodeId: endpointContext.surfaceProviderNodeId,
-    })
-    showLandscapeRoadPlacementNotice(
-      '已开始延长 Guide Route，继续点击路径点，双击完成。',
-      'info',
-    )
-    return true
   }
   if (!resolveGuideRouteSurfacePlacementPoint(event)) {
     return false
   }
-  guideRouteCanvasContext = null
+  guideRouteEndpointSelection.value = null
   sceneStore.clearSelectedGuideRouteStop()
   sceneStore.clearSelectedGuideRouteWaypoint()
   guideRouteBuildTool.beginNewRoute()
@@ -9053,7 +9324,7 @@ function promoteGuideRoutePathAnchorToStop(
   if (!stopResult) {
     return false
   }
-  guideRouteCanvasContext = null
+  guideRouteEndpointSelection.value = null
   enterGuideRouteEditMode(nodeId)
   sceneStore.setSelectedGuideRouteWaypoint(nodeId, vertexIndex)
   syncGuideRouteStopMarkerPresentationAfterEdit(nodeId)
@@ -9235,15 +9506,10 @@ function tryHandleNearestGuideRouteAnchorPress(event: PointerEvent): boolean {
     activateGuideRouteEndpointSelection(
       nearest.node.id,
       nearest.handle.endpoint,
-      new THREE.Vector3(
-        nearest.handle.anchor.x,
-        nearest.handle.anchor.y,
-        nearest.handle.anchor.z,
-      ),
     )
     sceneStore.setSelectedGuideRouteWaypoint(nearest.node.id, nearest.handle.vertexIndex)
   } else {
-    guideRouteCanvasContext = null
+    guideRouteEndpointSelection.value = null
     sceneStore.clearSelectedGuideRouteStop()
   }
   ensureGuideRouteVertexHandlesForSelectedNode({ force: true })
@@ -9296,7 +9562,7 @@ function tryBeginGuideRouteVertexDrag(event: PointerEvent): boolean {
     )
   }
 
-  guideRouteCanvasContext = null
+  guideRouteEndpointSelection.value = null
   sceneStore.clearSelectedGuideRouteStop()
   sceneStore.setSelectedGuideRouteWaypoint(selectedId, hit.vertexIndex)
   syncSelectedGuideRouteVertexHandle()
@@ -9839,6 +10105,95 @@ function resolveGuideRouteBuildingSurfaceAlongRay(): {
   return null
 }
 
+type GuideRouteFallbackSurfaceHit = {
+  point: THREE.Vector3
+  nodeId: string
+  distance: number
+}
+
+/**
+ * Plain scenes can contain visible ground/floor meshes without collision
+ * components or a procedural landscape provider. Keep the optimized provider
+ * and collider paths above, then use the same walkable top-face rule directly
+ * on visible rendered meshes so Guide Route drawing still works there.
+ */
+function resolveGuideRouteFallbackSurfaceAlongRay(): GuideRouteFallbackSurfaceHit | null {
+  const objects: THREE.Mesh[] = []
+  const owners = new WeakMap<THREE.Object3D, string>()
+  const trustedWalkableMeshes = new WeakSet<THREE.Object3D>()
+  const visited = new Set<THREE.Object3D>()
+  for (const node of sceneStore.nodes) {
+    if (
+      node.editorFlags?.editorOnly
+      || node.dynamicMesh?.type === 'GuideRoute'
+      || node.nodeType === 'Environment'
+      || node.nodeType === 'Light'
+      || node.nodeType === 'Camera'
+    ) {
+      continue
+    }
+    const root = objectMap.get(node.id)
+    if (!root) {
+      continue
+    }
+    root.traverse((child) => {
+      if (
+        !(child instanceof THREE.Mesh)
+        || visited.has(child)
+        || !child.geometry
+        || !isGuideRouteBuildingSurfaceObjectVisible(child)
+      ) {
+        return
+      }
+      visited.add(child)
+      owners.set(child, node.id)
+      // Generated ground chunks can be authored with a transformed/instanced
+      // normal basis that is unsuitable for a face-normal test. They are
+      // authoritative walkable surfaces by type.
+      if (
+        node.dynamicMesh?.type === 'Ground'
+        || node.dynamicMesh?.type === 'Floor'
+        || node.id === 'harmony:ground'
+      ) {
+        trustedWalkableMeshes.add(child)
+      }
+      objects.push(child)
+    })
+  }
+  if (!objects.length) {
+    return null
+  }
+  const intersections = raycaster.intersectObjects(objects, false)
+  for (const intersection of intersections) {
+    const face = intersection.face
+    if (!face) {
+      continue
+    }
+    guideRouteBuildingSurfaceNormalMatrix.getNormalMatrix(intersection.object.matrixWorld)
+    guideRouteBuildingSurfaceNormal
+      .copy(face.normal)
+      .applyMatrix3(guideRouteBuildingSurfaceNormalMatrix)
+      .normalize()
+    if (
+      !trustedWalkableMeshes.has(intersection.object)
+      && guideRouteBuildingSurfaceNormal.dot(guideRouteBuildingSurfaceWorldUp)
+      < GUIDE_ROUTE_BUILDING_SURFACE_MIN_NORMAL_Y
+    ) {
+      continue
+    }
+    const nodeId = owners.get(intersection.object)
+    if (!nodeId) {
+      continue
+    }
+    return {
+      point: intersection.point.clone(),
+      nodeId,
+      distance: intersection.distance,
+    }
+  }
+  return null
+}
+
 function resolveGuideRouteSurfacePlacementPoint(
   event: PointerEvent,
   options?: { surfaceProviderNodeId?: string | null },
@@ -9880,6 +10235,13 @@ function resolveGuideRouteSurfacePlacementPoint(
     best = buildingHit.point
     bestProviderNodeId = null
     bestSurfaceOwnerNodeId = buildingHit.nodeId
+  }
+  const fallbackHit = resolveGuideRouteFallbackSurfaceAlongRay()
+  if (fallbackHit && fallbackHit.distance < bestDistance) {
+    bestDistance = fallbackHit.distance
+    best = fallbackHit.point
+    bestProviderNodeId = null
+    bestSurfaceOwnerNodeId = fallbackHit.nodeId
   }
   return best
     ? {
@@ -11382,6 +11744,138 @@ function resolveGuideRouteEndpointDrawingContext(
         ? leg.surfaceProviderNodeId
         : null,
   }
+}
+
+type GuideRouteBranchSource = {
+  nodeId: string
+  stopId: string
+  stopName: string
+  point: THREE.Vector3
+  surfaceProviderNodeId: string | null
+}
+
+function resolveGuideRouteBranchSource(): GuideRouteBranchSource | null {
+  const selection = sceneStore.selectedGuideRouteStop
+  if (!selection || sceneStore.selectedNodeId !== selection.nodeId) {
+    return null
+  }
+  const node = resolveSceneNodeById(selection.nodeId)
+  const component = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
+    | SceneNodeComponentState<GuideRouteComponentProps>
+    | undefined
+  if (!node || !component?.props || component.enabled === false) {
+    return null
+  }
+  const props = component.props as GuideRouteComponentProps
+  const stop = props.stops.find((entry) => entry.id === selection.stopId)
+  const leg = stop ? props.legs.find((entry) => entry.id === stop.legId) : null
+  if (!stop || !leg) {
+    return null
+  }
+  return {
+    nodeId: node.id,
+    stopId: stop.id,
+    stopName: stop.name?.trim() || stop.id,
+    point: new THREE.Vector3(stop.anchor.x, stop.anchor.y, stop.anchor.z),
+    surfaceProviderNodeId: leg.kind === 'road'
+      ? leg.providerNodeId
+      : leg.surfaceProviderNodeId,
+  }
+}
+
+const guideRouteDrawingMode = guideRouteBuildTool.sessionMode
+const canStartGuideRouteBranch = computed(() => (
+  activeBuildTool.value === 'guideRoute'
+  && !guideRouteConnectionMode.value
+  && !guideRouteDrawingMode.value
+  && Boolean(resolveGuideRouteBranchSource())
+))
+const canExtendGuideRouteEndpoint = computed(() => {
+  if (
+    activeBuildTool.value !== 'guideRoute'
+    || guideRouteConnectionMode.value
+    || guideRouteDrawingMode.value
+  ) {
+    return false
+  }
+  const selection = guideRouteEndpointSelection.value
+  return Boolean(
+    selection
+    && sceneStore.selectedNodeId === selection.nodeId
+    && resolveGuideRouteEndpointDrawingContext(selection.nodeId, selection.endpoint),
+  )
+})
+
+function startGuideRouteBranchFromSelectedStop(): boolean {
+  if (
+    activeBuildTool.value !== 'guideRoute'
+    || guideRouteConnectionMode.value
+    || guideRouteBuildTool.getSession()
+  ) {
+    return false
+  }
+  const source = resolveGuideRouteBranchSource()
+  if (!source) {
+    return false
+  }
+  sceneStore.selectNode(source.nodeId)
+  enterGuideRouteEditMode(source.nodeId)
+  guideRouteBuildTool.beginBranch({
+    nodeId: source.nodeId,
+    stopId: source.stopId,
+    point: source.point,
+    surfaceProviderNodeId: source.surfaceProviderNodeId,
+  })
+  showLandscapeRoadPlacementNotice(
+    `正在从“${source.stopName}”新建分支，继续点击路径点，双击完成。`,
+    'info',
+  )
+  return true
+}
+
+function startGuideRouteExtensionFromSelectedEndpoint(): boolean {
+  if (
+    activeBuildTool.value !== 'guideRoute'
+    || guideRouteConnectionMode.value
+    || guideRouteBuildTool.getSession()
+  ) {
+    return false
+  }
+  const selection = guideRouteEndpointSelection.value
+  if (!selection || sceneStore.selectedNodeId !== selection.nodeId) {
+    return false
+  }
+  const context = resolveGuideRouteEndpointDrawingContext(
+    selection.nodeId,
+    selection.endpoint,
+  )
+  if (!context) {
+    guideRouteEndpointSelection.value = null
+    updateGuideRouteStopMarkerPresentation()
+    showLandscapeRoadPlacementNotice('Guide Route 尚未准备就绪，无法延长。', 'error')
+    return false
+  }
+  sceneStore.selectNode(selection.nodeId)
+  enterGuideRouteEditMode(selection.nodeId)
+  guideRouteBuildTool.beginExtension({
+    nodeId: selection.nodeId,
+    endpoint: selection.endpoint,
+    point: context.point,
+    surfaceProviderNodeId: context.surfaceProviderNodeId,
+  })
+  showLandscapeRoadPlacementNotice(
+    '正在延长 Guide Route，继续点击路径点，双击完成。',
+    'info',
+  )
+  return true
+}
+
+function cancelGuideRouteDrawingFromToolbar(): void {
+  if (!guideRouteBuildTool.cancel()) {
+    return
+  }
+  ensureGuideRouteVertexHandlesForSelectedNode({ force: true })
+  updateGuideRouteStopMarkerPresentation()
 }
 
 const waterBuildTool = createWaterBuildTool({
@@ -20358,7 +20852,26 @@ async function handlePointerDown(event: PointerEvent) {
   ) {
     let handledMarker = false
     if (activeBuildTool.value === 'guideRoute') {
-      handledMarker = tryBeginGuideRouteVertexDrag(event)
+      if (
+        event.detail >= 2
+        && guideRouteBuildTool.getSession()
+        && guideRouteBuildTool.handlePointerUp(event)
+      ) {
+        // Native dblclick completes the current drawing before nearby vertex
+        // or anchor handles can consume the second pointer-down.
+        guideRouteEndpointSelection.value = null
+        sceneStore.clearSelectedGuideRouteStop()
+        sceneStore.clearSelectedGuideRouteWaypoint()
+        guideRoutePointerConsumedId = event.pointerId
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        return
+      }
+      handledMarker = tryHandleGuideRouteConnectionPointer(event)
+      if (!handledMarker) {
+        handledMarker = tryBeginGuideRouteVertexDrag(event)
+      }
       if (!handledMarker) {
         handledMarker = tryHandleNearestGuideRouteAnchorPress(event)
       }
@@ -20770,15 +21283,7 @@ async function handlePointerDown(event: PointerEvent) {
         event.stopImmediatePropagation()
         return
       }
-      if (!guideRouteBuildTool.getSession() && tryCreateGuideRouteStopNearSurfaceClick(event)) {
-        guideRoutePointerConsumedId = event.pointerId
-        event.preventDefault()
-        event.stopPropagation()
-        event.stopImmediatePropagation()
-        return
-      }
-
-      if (beginGuideRouteDrawingFromCanvasContext(event)) {
+      if (beginGuideRouteNewRouteFromCanvasClick(event)) {
         event.preventDefault()
         event.stopPropagation()
         event.stopImmediatePropagation()
@@ -22461,7 +22966,6 @@ async function handlePointerUp(event: PointerEvent) {
             activateGuideRouteEndpointSelection(
               state.nodeId,
               state.endpoint,
-              state.startPointWorld,
             )
             sceneStore.setSelectedGuideRouteWaypoint(state.nodeId, state.vertexIndex)
             syncSelectedGuideRouteVertexHandle()
@@ -22583,7 +23087,7 @@ async function handlePointerUp(event: PointerEvent) {
           const hadSession = Boolean(guideRouteBuildTool.getSession())
           const handled = guideRouteBuildTool.handlePointerUp(e)
           if (hadSession && !guideRouteBuildTool.getSession() && e.button === 0) {
-            guideRouteCanvasContext = null
+            guideRouteEndpointSelection.value = null
             sceneStore.clearSelectedGuideRouteStop()
             sceneStore.clearSelectedGuideRouteWaypoint()
           }
@@ -23861,8 +24365,8 @@ function cancelActiveBuildOperation(options?: { restoreTransformTool?: EditorToo
         cancelGuideRouteStopDrag()
       } else if (guideRouteBuildTool.getSession()) {
         guideRouteBuildTool.cancel()
-      } else if (guideRouteCanvasContext) {
-        guideRouteCanvasContext = null
+      } else if (guideRouteEndpointSelection.value || sceneStore.selectedGuideRouteStop) {
+        guideRouteEndpointSelection.value = null
         sceneStore.clearSelectedGuideRouteStop()
         sceneStore.clearSelectedGuideRouteWaypoint()
       } else {
@@ -23941,7 +24445,7 @@ function handleBuildToolChange(tool: BuildTool | null) {
     guideRouteBuildTool.cancel()
     clearGuideRouteAnchorPressCandidate()
     cancelGuideRouteVertexDrag()
-    guideRouteCanvasContext = null
+    guideRouteEndpointSelection.value = null
     guideRoutePointerConsumedId = null
     cancelGuideRouteStopDrag()
     setGuideRouteCanvasCursor('')
@@ -23967,9 +24471,6 @@ function handleBuildToolChange(tool: BuildTool | null) {
   const accepted = buildToolsStore.setActiveBuildTool(tool)
   if (!accepted) {
     return
-  }
-  if (tool === 'guideRoute') {
-    restoreGuideRouteCanvasContextFromSelectedStop()
   }
   const desiredContext = resolveSelectionContextForBuildTool(tool)
   if (desiredContext) {
@@ -30294,6 +30795,19 @@ defineExpose({
         @change-tool="emit('changeTool', $event)"
       />
     </div>
+    <GuideRouteConnectionToolbar
+      v-if="activeBuildTool === 'guideRoute'"
+      :mode="guideRouteConnectionMode"
+      :armed="Boolean(guideRouteConnectionStart)"
+      :drawing-mode="guideRouteDrawingMode"
+      :can-start-branch="canStartGuideRouteBranch"
+      :can-extend-endpoint="canExtendGuideRouteEndpoint"
+      @select="setGuideRouteConnectionMode($event === guideRouteConnectionMode ? null : $event)"
+      @cancel="setGuideRouteConnectionMode(null)"
+      @start-branch="startGuideRouteBranchFromSelectedStop"
+      @extend-endpoint="startGuideRouteExtensionFromSelectedEndpoint"
+      @cancel-drawing="cancelGuideRouteDrawingFromToolbar"
+    />
     <div ref="viewportToolbarHostRef" class="viewport-toolbar-host" :style="viewportToolbarStyle">
       <ViewportToolbar
         :show-grid="gridVisible"

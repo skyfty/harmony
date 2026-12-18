@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { Ref } from 'vue'
+import { ref, type Ref } from 'vue'
 import type { BuildTool } from '@/types/build-tool'
 import type { GuideRouteDynamicMesh, Vector3Like } from '@schema/core'
 import type { useSceneStore } from '@/stores/sceneStore'
@@ -23,6 +23,7 @@ export type GuideRouteBuildToolSession = {
 
 export type GuideRouteBuildToolHandle = {
   getSession: () => GuideRouteBuildToolSession | null
+  sessionMode: Readonly<Ref<GuideRouteBuildToolSession['mode'] | null>>
   flushPreviewIfNeeded: (scene: THREE.Scene | null) => void
   handlePointerDown: (event: PointerEvent) => boolean
   handlePointerMove: (event: PointerEvent) => boolean
@@ -136,6 +137,7 @@ export function createGuideRouteBuildTool(options: {
   clickDragThresholdPx: number
 }): GuideRouteBuildToolHandle {
   let session: GuideRouteBuildToolSession | null = null
+  const sessionMode = ref<GuideRouteBuildToolSession['mode'] | null>(null)
   let previewDirty = false
   let rightClickState: RightClickState | null = null
   let leftClickState: LeftClickState | null = null
@@ -193,6 +195,7 @@ export function createGuideRouteBuildTool(options: {
       extensionEndpoint: null,
       branchStopId: null,
     }
+    sessionMode.value = session.mode
     return session
   }
 
@@ -202,8 +205,10 @@ export function createGuideRouteBuildTool(options: {
       disposePreviewGroup(session.previewGroup)
     }
     session = null
+    sessionMode.value = null
     previewDirty = false
     rightClickState = null
+    leftClickState = null
     options.hideStartIndicator?.()
     options.clearVertexSnap?.()
   }
@@ -252,6 +257,9 @@ export function createGuideRouteBuildTool(options: {
     const now = Number.isFinite(event.timeStamp) ? Number(event.timeStamp) : getNowMs()
     const previous = leftClickState
     leftClickState = { atMs: now, clientX: event.clientX, clientY: event.clientY }
+    if (event.detail >= 2) {
+      return true
+    }
     if (!previous) {
       return false
     }
@@ -362,6 +370,7 @@ export function createGuideRouteBuildTool(options: {
 
   return {
     getSession: () => session,
+    sessionMode,
     flushPreviewIfNeeded: (scene) => {
       if (!previewDirty) {
         return
@@ -434,7 +443,9 @@ export function createGuideRouteBuildTool(options: {
         }
         current.previewEnd = point.clone()
         previewDirty = true
-        if (isLeftDoubleClick(event) && current.points.length >= 2) {
+        const doubleClick = isLeftDoubleClick(event)
+        const shouldFinalize = doubleClick && current.points.length >= 2
+        if (shouldFinalize) {
           finalize()
         }
         event.preventDefault()
@@ -490,6 +501,7 @@ export function createGuideRouteBuildTool(options: {
       current.previewEnd = point.clone()
       current.surfaceProviderNodeId = surfaceProviderNodeId
       current.surfaceMode = surfaceProviderNodeId ? 'terrain' : 'authored'
+      sessionMode.value = current.mode
       options.showStartIndicator?.(point, { height: 0.2 })
       return true
     },
@@ -503,6 +515,7 @@ export function createGuideRouteBuildTool(options: {
       current.previewEnd = point.clone()
       current.surfaceProviderNodeId = surfaceProviderNodeId
       current.surfaceMode = surfaceProviderNodeId ? 'terrain' : 'authored'
+      sessionMode.value = current.mode
       options.showStartIndicator?.(point, { height: 0.2 })
       return true
     },
