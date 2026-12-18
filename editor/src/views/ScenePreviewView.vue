@@ -5284,7 +5284,6 @@ function driveGuideRouteNetworkNonPhysicsActor(
 	let cancelled = false
 	let settleFrames = 0
 	const settlePosition = new THREE.Vector3()
-	let lastDebugAt = 0
 	const clear = () => {
 		if (guideCharacterDriveInput?.nodeId === actorNodeId) {
 			guideCharacterDriveInput = null
@@ -5369,19 +5368,6 @@ function driveGuideRouteNetworkNonPhysicsActor(
 				gait: 'analog',
 			}
 		}
-		const now = performance.now()
-		if (now - lastDebugAt >= 250) {
-			lastDebugAt = now
-			console.debug('[GuideMove] ' + JSON.stringify({
-				nodeId: actorNodeId,
-				mode: 'polyline-progress',
-				progressM,
-				remainingM,
-				lookTarget: lookTarget.toArray(),
-				position: pose.position.toArray(),
-				input: guideCharacterDriveInput,
-			}))
-		}
 		frameId = window.requestAnimationFrame(tick)
 	}
 	frameId = window.requestAnimationFrame(tick)
@@ -5404,9 +5390,6 @@ function driveGuideRouteNetworkActorWithInputs(
 	let cancelled = false
 	let finalApproach = false
 	let settleFrames = 0
-	let lastMoveDebugAt = 0
-	const lastMoveDebugPosition = new THREE.Vector3()
-	let hasMoveDebugPosition = false
 	const settlePosition = new THREE.Vector3()
 	const clearInput = () => {
 		if (guideCharacterDriveInput?.nodeId === actorNodeId) {
@@ -5517,33 +5500,6 @@ function driveGuideRouteNetworkActorWithInputs(
 			})
 		}
 		guideCharacterDriveInput = { nodeId: actorNodeId, ...intent }
-		const now = performance.now()
-		if (now - lastMoveDebugAt >= 250) {
-			lastMoveDebugAt = now
-			const moved = hasMoveDebugPosition ? pose.position.distanceTo(lastMoveDebugPosition) : 0
-			hasMoveDebugPosition = true
-			lastMoveDebugPosition.copy(pose.position)
-			const resolvedInput = resolveScenePreviewCharacterAnimationInput(actorNodeId)
-			console.debug('[GuideMove] ' + JSON.stringify({
-				actorNodeId,
-				waypointIndex,
-				target: target.toArray(),
-				position: pose.position.toArray(),
-				forward: forward.toArray(),
-				dx,
-				dz,
-				intent,
-				resolvedInput: {
-					moveX: resolvedInput.moveX,
-					moveZ: resolvedInput.moveZ,
-					turn: resolvedInput.turn,
-					gait: resolvedInput.gait,
-					locallyControlled: resolvedInput.locallyControlled,
-				},
-				movedSinceLast: moved,
-				finalApproach,
-			}))
-		}
 		if (finalApproach) {
 			if (settleFrames === 0) {
 				settlePosition.copy(pose.position)
@@ -5791,7 +5747,6 @@ function moveGuideRouteNetworkActorStraight(
 		destination,
 		journey.traveler === 'vehicle' ? 0.35 : 0.2,
 	)) {
-		console.debug('[GuideMove] blocked-before-start ' + JSON.stringify({ start: start.toArray(), destination: destination.toArray() }))
 		finishGuideRouteNetworkJourney(journey, 'blocked')
 		return
 	}
@@ -5820,7 +5775,6 @@ function moveGuideRouteNetworkActorStraight(
 		const quaternion = startQuaternion.clone().slerp(endQuaternion, progress)
 		syncGuideRouteNetworkActorPose(journey.actorNodeId, position, quaternion)
 		if (progress >= 1) {
-			console.debug('[GuideMove] straight-complete ' + destination.toArray().join(','))
 			journey.cancelStraightMovement = null
 			onComplete()
 			return
@@ -6120,19 +6074,6 @@ function beginGuideRouteNetworkJourney(
 				step.direction,
 			)
 			if (!points) {
-				const evaluatedForDebug = evaluateGuideRouteStopNetwork({
-					iterNodes: () => previewNodeMap.values(),
-					nodeObjectMap,
-				})
-				console.debug('[GuidePreflight] route unavailable ' + JSON.stringify({
-					step,
-					steps: plan.steps,
-					routes: evaluatedForDebug.routes.map((route) => ({
-						nodeId: route.nodeId,
-						samples: route.samples.length,
-						totalLengthM: route.totalLengthM,
-					})),
-				}))
 				appendWarningMessage('导览计划不完整：路线段无法生成，未开始移动。')
 				return
 			}
@@ -21459,60 +21400,11 @@ function applySnapshot(snapshot: ScenePreviewSnapshot) {
 	scenePreviewDriveBindingsReady.value = false
 	statusMessage.value = 'Syncing scene data...'
 	void buildPreviewRuntimeDocument(snapshot.document)
-		.then((runtimeDocument) => {
-			const collectRouteAnchors = (document: SceneJsonExportDocument) => {
-				const result: Array<{ id: string; anchors: unknown[] }> = []
-				const visit = (nodes: unknown): void => {
-					if (!Array.isArray(nodes)) return
-					for (const value of nodes as Array<Record<string, any>>) {
-						const props = value?.components?.guideRoute?.props
-						if (props) {
-							result.push({
-								id: value.id,
-								anchors: (props.legs ?? []).flatMap((leg: any) => leg.kind === 'path' ? (leg.anchors ?? []).map((a: any) => ({ id: a.id, x: a.x, y: a.y, z: a.z })) : []),
-							})
-						}
-						if (Array.isArray(value?.children)) visit(value.children)
-					}
-				}
-				visit(document.nodes)
-				return result
-			}
-			console.info('[PreviewSync][Preview] runtime-document ' + JSON.stringify({
-				revision: snapshot.revision,
-				snapshot: collectRouteAnchors(snapshot.document),
-				runtime: collectRouteAnchors(runtimeDocument),
-			}))
-			return updateScene(runtimeDocument)
-		})
+		.then((runtimeDocument) => updateScene(runtimeDocument))
 		.then(() => {
 			if (isGuideRouteDebugVisible.value) {
 				rebuildGuideRouteAllDebugOverlay()
 			}
-			const previewDebugActors = Array.from(previewNodeMap.values())
-				.filter((node) => node.name?.includes('女人'))
-				.map((node) => ({
-					id: node.id,
-					nodePosition: node.position,
-					worldPosition: nodeObjectMap.get(node.id)?.getWorldPosition(new THREE.Vector3()).toArray() ?? null,
-				}))
-			const previewDebugRoutes = evaluateGuideRouteStopNetwork({
-				iterNodes: () => previewNodeMap.values(),
-				nodeObjectMap,
-			})
-			console.info('[PreviewSync][Preview] applied ' + JSON.stringify({
-				revision: snapshot.revision,
-				sceneId: snapshot.document.id,
-				actors: previewDebugActors,
-				routes: previewDebugRoutes.routes.map((route) => ({
-					id: route.nodeId,
-					points: route.stops.map((point) => ({
-						id: point.stopId,
-						kind: point.kind ?? 'stop',
-						position: point.position,
-					})),
-				})),
-			}))
 			lastUpdateTime.value = snapshot.timestamp
 			statusMessage.value = ''
 		})

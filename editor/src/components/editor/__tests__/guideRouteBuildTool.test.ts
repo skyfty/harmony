@@ -70,6 +70,7 @@ describe('GuideRouteBuildTool building surfaces', () => {
         { x: 12, y: 0, z: 0 },
       ],
     })
+    expect(created[0]!.stops).toBeUndefined()
   })
 
   it('keeps terrain-only routes live-sampled by their terrain provider', () => {
@@ -106,6 +107,7 @@ describe('GuideRouteBuildTool building surfaces', () => {
       parentRouteNodeId: 'route-parent',
       stopId: 'stop-1',
     })
+    expect(branches[0]!.stops).toBeUndefined()
     expect(created).toHaveLength(0)
     expect(tool.sessionMode.value).toBeNull()
 
@@ -116,6 +118,7 @@ describe('GuideRouteBuildTool building surfaces', () => {
     tool.handlePointerUp(pointerUp(12, 60))
     tool.handlePointerUp(pointerUp(12, 70))
     expect(created).toHaveLength(1)
+    expect(created[0]!.stops).toBeUndefined()
     expect(branches).toHaveLength(1)
   })
 

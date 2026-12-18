@@ -6682,10 +6682,18 @@ type GuideRouteEndpointSelection = {
 // Selecting an endpoint is model selection only. It never arms the next click
 // as an extension; the toolbar button creates that drawing session explicitly.
 const guideRouteEndpointSelection = ref<GuideRouteEndpointSelection | null>(null)
+type GuideRouteInteractionMode = 'draw' | 'add-stop'
+const guideRouteInteractionMode = ref<GuideRouteInteractionMode>('draw')
+const guideRouteShiftOverrideActive = ref(false)
+const guideRouteEffectiveInteractionMode = computed<GuideRouteInteractionMode>(() => (
+  guideRouteShiftOverrideActive.value ? 'add-stop' : guideRouteInteractionMode.value
+))
 let guideRoutePointerConsumedId: number | null = null
 watch(activeBuildTool, (tool) => {
   if (tool !== 'guideRoute') {
     guideRouteEndpointSelection.value = null
+    guideRouteInteractionMode.value = 'draw'
+    guideRouteShiftOverrideActive.value = false
   }
 })
 watch(
@@ -6700,13 +6708,6 @@ watch(
   },
 )
 let guideRouteAppliedCursor = ''
-let guideRouteAnchorPressCandidate: {
-  nodeId: string
-  handleKey: string
-  pressedAt: number
-  timer: ReturnType<typeof setTimeout>
-} | null = null
-const GUIDE_ROUTE_ANCHOR_DOUBLE_PRESS_MS = 500
 let landscapeRoadPathDragState: LandscapeRoadPathDragState | null = null
 let landscapeRoadPathSelectedIndex: number | null = null
 let waterCircleCenterDragState: WaterCircleCenterDragState | null = null
@@ -7752,6 +7753,7 @@ function ensureGuideRouteVertexHandlesForSelectedNode(options?: {
     && !!selectedId
     && !guideRouteBuildTool.getSession()
     && !guideRouteConnectionMode.value
+    && guideRouteEffectiveInteractionMode.value === 'draw'
   )
   const handles = selectedId
     ? resolveGuideRouteVertexHandleDescriptors(selectedId, options?.propsOverride)
@@ -7818,7 +7820,15 @@ function setActiveGuideRouteVertexHandle(
 function syncSelectedGuideRouteVertexHandle() {
   const selected = sceneStore.selectedGuideRouteWaypoint
   const selectedId = getGuideRoutePointerEditNodeId() ?? getPrimarySelectedNodeId()
-  if (!selected || !selectedId || selected.nodeId !== selectedId) {
+  if (
+    activeBuildTool.value !== 'guideRoute'
+    || guideRouteEffectiveInteractionMode.value !== 'draw'
+    || guideRouteBuildTool.getSession()
+    || guideRouteConnectionMode.value
+    || !selected
+    || !selectedId
+    || selected.nodeId !== selectedId
+  ) {
     guideRouteVertexRenderer.setSelectedHandle(null)
     return
   }
@@ -7832,6 +7842,17 @@ function syncSelectedGuideRouteVertexHandle() {
     handleKey: handle.key,
   })
 }
+
+watch(guideRouteEffectiveInteractionMode, (mode) => {
+  if (activeBuildTool.value !== 'guideRoute') {
+    return
+  }
+  if (mode !== 'draw') {
+    guideRouteVertexRenderer.clearHover()
+  }
+  ensureGuideRouteVertexHandlesForSelectedNode({ force: true })
+  updateGuideRouteStopMarkerPresentation()
+})
 
 const guideRouteConnectionStart = ref<GuideRouteConnectionEndpoint | null>(null)
 
@@ -8076,6 +8097,28 @@ function handleGuideRouteConnectionContextMenu(event: MouseEvent): void {
   buildToolsStore.setGuideRouteConnectionMode(null)
 }
 
+function handleGuideRouteModifierKeyDown(event: KeyboardEvent): void {
+  if (
+    event.key === 'Shift'
+    && activeBuildTool.value === 'guideRoute'
+    && !guideRouteBuildTool.getSession()
+    && !guideRouteVertexDragState
+    && !guideRouteStopDragState
+  ) {
+    guideRouteShiftOverrideActive.value = true
+  }
+}
+
+function handleGuideRouteModifierKeyUp(event: KeyboardEvent): void {
+  if (event.key === 'Shift') {
+    guideRouteShiftOverrideActive.value = false
+  }
+}
+
+function clearGuideRouteModifierOverride(): void {
+  guideRouteShiftOverrideActive.value = false
+}
+
 function setGuideRouteConnectionMode(
   mode: 'physical' | 'teleport' | null,
 ): void {
@@ -8116,10 +8159,16 @@ watch(guideRouteConnectionMode, (mode, previousMode) => {
 onMounted(() => {
   window.addEventListener('keydown', handleGuideRouteConnectionEscape, true)
   window.addEventListener('contextmenu', handleGuideRouteConnectionContextMenu, true)
+  window.addEventListener('keydown', handleGuideRouteModifierKeyDown, true)
+  window.addEventListener('keyup', handleGuideRouteModifierKeyUp, true)
+  window.addEventListener('blur', clearGuideRouteModifierOverride)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGuideRouteConnectionEscape, true)
   window.removeEventListener('contextmenu', handleGuideRouteConnectionContextMenu, true)
+  window.removeEventListener('keydown', handleGuideRouteModifierKeyDown, true)
+  window.removeEventListener('keyup', handleGuideRouteModifierKeyUp, true)
+  window.removeEventListener('blur', clearGuideRouteModifierOverride)
 })
 
 function resolveGuideRouteConnectionTargetHit(
@@ -9045,7 +9094,6 @@ function cancelGuideRouteVertexDrag(event?: PointerEvent): boolean {
     return false
   }
   guideRouteVertexDragState = null
-  clearGuideRouteAnchorPressCandidate()
   pointerInteraction.releaseIfCaptured(state.pointerId)
   setActiveGuideRouteVertexHandle(null)
   restoreGuideRouteDragPreview(state)
@@ -9311,123 +9359,6 @@ function beginGuideRouteNewRouteFromCanvasClick(event: PointerEvent): boolean {
   return true
 }
 
-function promoteGuideRoutePathAnchorToStop(
-  nodeId: string,
-  legId: string,
-  anchorId: string,
-  vertexIndex: number,
-): boolean {
-  const stopResult = sceneStore.addGuideRouteStopAtPathAnchor(nodeId, {
-    legId,
-    anchorId,
-  })
-  if (!stopResult) {
-    return false
-  }
-  guideRouteEndpointSelection.value = null
-  enterGuideRouteEditMode(nodeId)
-  sceneStore.setSelectedGuideRouteWaypoint(nodeId, vertexIndex)
-  syncGuideRouteStopMarkerPresentationAfterEdit(nodeId)
-  syncSelectedGuideRouteVertexHandle()
-  setGuideRouteCanvasCursor('')
-  showLandscapeRoadPlacementNotice(
-    stopResult.created
-      ? '已将路径锚点设为停靠点，可在停靠点卡片中设置缩略图。'
-      : '该锚点已经是停靠点，已为你选中。',
-    'info',
-  )
-  return true
-}
-
-function clearGuideRouteAnchorPressCandidate(): void {
-  if (guideRouteAnchorPressCandidate) {
-    clearTimeout(guideRouteAnchorPressCandidate.timer)
-    guideRouteAnchorPressCandidate = null
-  }
-}
-
-function isGuideRouteAnchorDoublePress(
-  nodeId: string,
-  handleKey: string,
-  event: PointerEvent,
-): boolean {
-  const now = performance.now()
-  const candidate = guideRouteAnchorPressCandidate
-  if (
-    candidate
-    && candidate.nodeId === nodeId
-    && candidate.handleKey === handleKey
-    && now - candidate.pressedAt <= GUIDE_ROUTE_ANCHOR_DOUBLE_PRESS_MS
-  ) {
-    clearGuideRouteAnchorPressCandidate()
-    return true
-  }
-  clearGuideRouteAnchorPressCandidate()
-  if (event.detail >= 2) {
-    return true
-  }
-  const timer = setTimeout(() => {
-    if (guideRouteAnchorPressCandidate?.handleKey === handleKey) {
-      guideRouteAnchorPressCandidate = null
-    }
-  }, GUIDE_ROUTE_ANCHOR_DOUBLE_PRESS_MS)
-  guideRouteAnchorPressCandidate = {
-    nodeId,
-    handleKey,
-    pressedAt: now,
-    timer,
-  }
-  return false
-}
-
-function tryPromoteGuideRouteEndpointAtPointer(event: MouseEvent): boolean {
-  const hit = resolveGuideRouteEndpointMarkerHit(event)
-  if (!hit) {
-    return false
-  }
-  const node = resolveSceneNodeById(hit.nodeId)
-  const props = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
-    | Partial<GuideRouteComponentProps>
-    | undefined
-  const handle = props
-    ? resolveGuideRouteEndpointHandle(props, hit.endpoint)
-    : null
-  if (!node || !handle) {
-    return false
-  }
-  return promoteGuideRoutePathAnchorToStop(
-    node.id,
-    handle.legId,
-    handle.anchorId,
-    handle.vertexIndex,
-  )
-}
-
-function tryHandleGuideRouteEndpointAnchorPress(event: PointerEvent): boolean {
-  const hit = resolveGuideRouteEndpointMarkerHit(event)
-  if (!hit) {
-    return false
-  }
-  const node = resolveSceneNodeById(hit.nodeId)
-  const props = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
-    | Partial<GuideRouteComponentProps>
-    | undefined
-  const handle = props
-    ? resolveGuideRouteEndpointHandle(props, hit.endpoint)
-    : null
-  if (!node || !handle) {
-    return false
-  }
-  return isGuideRouteAnchorDoublePress(node.id, handle.key, event)
-    ? promoteGuideRoutePathAnchorToStop(
-        node.id,
-        handle.legId,
-        handle.anchorId,
-        handle.vertexIndex,
-      )
-    : false
-}
-
 function resolveNearestGuideRouteAnchorAtPointer(event: MouseEvent): {
   node: SceneNode
   handle: ReturnType<typeof resolveGuideRoutePathHandles>[number]
@@ -9474,31 +9405,10 @@ function resolveNearestGuideRouteAnchorAtPointer(event: MouseEvent): {
   }
 }
 
-function tryPromoteNearestGuideRouteAnchorAtPointer(event: MouseEvent): boolean {
-  const nearest = resolveNearestGuideRouteAnchorAtPointer(event)
-  if (!nearest) {
-    return false
-  }
-  return promoteGuideRoutePathAnchorToStop(
-    nearest.node.id,
-    nearest.handle.legId,
-    nearest.handle.anchorId,
-    nearest.handle.vertexIndex,
-  )
-}
-
 function tryHandleNearestGuideRouteAnchorPress(event: PointerEvent): boolean {
   const nearest = resolveNearestGuideRouteAnchorAtPointer(event)
   if (!nearest) {
     return false
-  }
-  if (isGuideRouteAnchorDoublePress(nearest.node.id, nearest.handle.key, event)) {
-    return promoteGuideRoutePathAnchorToStop(
-      nearest.node.id,
-      nearest.handle.legId,
-      nearest.handle.anchorId,
-      nearest.handle.vertexIndex,
-    )
   }
   enterGuideRouteEditMode(nearest.node.id)
   sceneStore.setSelectedGuideRouteWaypoint(nearest.node.id, nearest.handle.vertexIndex)
@@ -9551,15 +9461,6 @@ function tryBeginGuideRouteVertexDrag(event: PointerEvent): boolean {
     .find((handle) => handle.key === hit.handleKey)
   if (!pathHandle) {
     return false
-  }
-
-  if (isGuideRouteAnchorDoublePress(selectedId, hit.handleKey, event)) {
-    return promoteGuideRoutePathAnchorToStop(
-      selectedId,
-      hit.legId,
-      hit.anchorId,
-      hit.vertexIndex,
-    )
   }
 
   guideRouteEndpointSelection.value = null
@@ -11805,6 +11706,31 @@ const canExtendGuideRouteEndpoint = computed(() => {
     && resolveGuideRouteEndpointDrawingContext(selection.nodeId, selection.endpoint),
   )
 })
+
+function isGuideRouteAddStopIntent(event?: Pick<PointerEvent, 'shiftKey'>): boolean {
+  return (
+    guideRouteInteractionMode.value === 'add-stop'
+    || guideRouteShiftOverrideActive.value
+    || Boolean(event?.shiftKey)
+  )
+}
+
+function setGuideRouteInteractionMode(mode: GuideRouteInteractionMode): void {
+  if (
+    activeBuildTool.value !== 'guideRoute'
+    || guideRouteConnectionMode.value
+    || guideRouteBuildTool.getSession()
+  ) {
+    return
+  }
+  guideRouteInteractionMode.value = mode
+  showLandscapeRoadPlacementNotice(
+    mode === 'add-stop'
+      ? '添加 Stop 模式：点击导览路径创建停靠点；按住 Shift 可临时切换。'
+      : '路径绘制模式：点击空白新建独立路径；选中 Stop 后可从工具栏新建分支。',
+    'info',
+  )
+}
 
 function startGuideRouteBranchFromSelectedStop(): boolean {
   if (
@@ -20868,30 +20794,37 @@ async function handlePointerDown(event: PointerEvent) {
         event.stopImmediatePropagation()
         return
       }
-      handledMarker = tryHandleGuideRouteConnectionPointer(event)
-      if (!handledMarker) {
-        handledMarker = tryBeginGuideRouteVertexDrag(event)
-      }
-      if (!handledMarker) {
-        handledMarker = tryHandleNearestGuideRouteAnchorPress(event)
-      }
-      if (!handledMarker) {
-        handledMarker = tryHandleGuideRouteEndpointAnchorPress(event)
-      }
-      if (!handledMarker && event.detail >= 2) {
-        handledMarker = tryPromoteNearestGuideRouteAnchorAtPointer(event)
-      }
-      if (!handledMarker && event.detail >= 2) {
-        handledMarker = tryPromoteGuideRouteEndpointAtPointer(event)
-      }
-      if (!handledMarker) {
-        handledMarker = tryBeginGuideRouteStopDrag(event)
-      }
-      if (!handledMarker) {
-        const endpointHit = resolveGuideRouteEndpointMarkerHit(event)
-        if (endpointHit) {
+      if (
+        !guideRouteConnectionMode.value
+        && !guideRouteBuildTool.getSession()
+        && isGuideRouteAddStopIntent(event)
+      ) {
+        // Add Stop mode owns the pointer even over nearby path handles. The
+        // only exception is an existing Stop marker, which should be selected
+        // rather than duplicated.
+        const stopHit = resolveGuideRouteStopMarkerHit(event)
+        if (stopHit) {
           guideRouteBuildTool.cancel()
-          handledMarker = selectGuideRouteEndpointMarker(endpointHit)
+          selectGuideRouteStopMarker(stopHit)
+          handledMarker = true
+        }
+      } else {
+        handledMarker = tryHandleGuideRouteConnectionPointer(event)
+        if (!handledMarker) {
+          handledMarker = tryBeginGuideRouteVertexDrag(event)
+        }
+        if (!handledMarker) {
+          handledMarker = tryHandleNearestGuideRouteAnchorPress(event)
+        }
+        if (!handledMarker) {
+          handledMarker = tryBeginGuideRouteStopDrag(event)
+        }
+        if (!handledMarker) {
+          const endpointHit = resolveGuideRouteEndpointMarkerHit(event)
+          if (endpointHit) {
+            guideRouteBuildTool.cancel()
+            handledMarker = selectGuideRouteEndpointMarker(endpointHit)
+          }
         }
       }
     } else {
@@ -21269,21 +21202,31 @@ async function handlePointerDown(event: PointerEvent) {
       if (guideRouteEditModeLocked) {
         ensureGuideRouteVertexHandlesForSelectedNode()
       }
-      if (tryBeginGuideRouteVertexDrag(event)) {
+      const addStopPointer = (
+        !guideRouteBuildTool.getSession()
+        && isGuideRouteAddStopIntent(event)
+      )
+      if (!addStopPointer && tryBeginGuideRouteVertexDrag(event)) {
         event.preventDefault()
         event.stopPropagation()
         event.stopImmediatePropagation()
         return
       }
 
-      if (!guideRouteBuildTool.getSession() && tryCreateGuideRouteStopOnRouteClick(event)) {
+      if (addStopPointer) {
+        tryCreateGuideRouteStopOnRouteClick(event)
+        // Add Stop owns this click even when no path was hit. A click outside
+        // a route must not fall through to independent-path drawing.
         guideRoutePointerConsumedId = event.pointerId
         event.preventDefault()
         event.stopPropagation()
         event.stopImmediatePropagation()
         return
       }
-      if (beginGuideRouteNewRouteFromCanvasClick(event)) {
+      if (
+        !isGuideRouteAddStopIntent(event)
+        && beginGuideRouteNewRouteFromCanvasClick(event)
+      ) {
         event.preventDefault()
         event.stopPropagation()
         event.stopImmediatePropagation()
@@ -21776,7 +21719,11 @@ function handlePointerMove(event: PointerEvent) {
     landformVertexRenderer.updateHover({ camera, canvas: canvasRef.value, event, pointer, raycaster })
     regionVertexRenderer.updateHover({ camera, canvas: canvasRef.value, event, pointer, raycaster })
     boundaryWallVertexRenderer.updateHover({ camera, canvas: canvasRef.value, event, pointer, raycaster })
-    guideRouteVertexRenderer.updateHover({ camera, canvas: canvasRef.value, event, pointer, raycaster })
+    if (guideRouteEffectiveInteractionMode.value === 'draw') {
+      guideRouteVertexRenderer.updateHover({ camera, canvas: canvasRef.value, event, pointer, raycaster })
+    } else {
+      guideRouteVertexRenderer.clearHover()
+    }
     ensureLandscapeRoadVertexHandlesForSelectedNode()
     landscapeRoadPathVertexRenderer.updateHover({ camera, canvas: canvasRef.value, event, pointer, raycaster })
     floorCircleHandleRenderer.updateHover({ camera, canvas: canvasRef.value, event, pointer, raycaster })
@@ -22061,7 +22008,6 @@ function handlePointerMove(event: PointerEvent) {
       return
     }
     state.moved = true
-    clearGuideRouteAnchorPressCandidate()
 
     if ((event.buttons & 1) === 0) {
       return
@@ -22938,7 +22884,7 @@ async function handlePointerUp(event: PointerEvent) {
           if (state.locked) {
             restoreGuideRouteDragPreview(state)
             showLandscapeRoadPlacementNotice(
-              '该锚点连接公路或固定路线边界，位置不可拖动；双击可设为停靠点。',
+              '该锚点连接公路或固定路线边界，位置不可拖动；如需停靠点，请切换“添加 Stop”后点击路径。',
               'info',
             )
           } else {
@@ -24185,19 +24131,6 @@ function handleCanvasDoubleClick(event: MouseEvent) {
     }
   }
 
-  if (
-    activeBuildTool.value === 'guideRoute'
-    && (
-      tryPromoteNearestGuideRouteAnchorAtPointer(event)
-      || tryPromoteGuideRouteEndpointAtPointer(event)
-    )
-  ) {
-    event.preventDefault()
-    event.stopPropagation()
-    event.stopImmediatePropagation()
-    return
-  }
-
   if (activeBuildTool.value) {
     if (tryExitActiveNodeBuildToolEditMode(event)) {
       event.preventDefault()
@@ -24443,7 +24376,6 @@ function handleBuildToolChange(tool: BuildTool | null) {
   }
   if (activeBuildTool.value === 'guideRoute' && tool !== 'guideRoute') {
     guideRouteBuildTool.cancel()
-    clearGuideRouteAnchorPressCandidate()
     cancelGuideRouteVertexDrag()
     guideRouteEndpointSelection.value = null
     guideRoutePointerConsumedId = null
@@ -30287,7 +30219,6 @@ onBeforeUnmount(() => {
   restoreCameraShotPreviewState()
   disposeAgentViewportController?.()
   disposeAgentViewportController = null
-  clearGuideRouteAnchorPressCandidate()
   clearLandscapeRoadPlacementNotice()
   setGroundTextureSourceResolver(null)
   setProceduralLandscapeDemOrthoResolver(null)
@@ -30799,6 +30730,8 @@ defineExpose({
       v-if="activeBuildTool === 'guideRoute'"
       :mode="guideRouteConnectionMode"
       :armed="Boolean(guideRouteConnectionStart)"
+      :interaction-mode="guideRouteEffectiveInteractionMode"
+      :shift-override="guideRouteShiftOverrideActive"
       :drawing-mode="guideRouteDrawingMode"
       :can-start-branch="canStartGuideRouteBranch"
       :can-extend-endpoint="canExtendGuideRouteEndpoint"
@@ -30807,6 +30740,7 @@ defineExpose({
       @start-branch="startGuideRouteBranchFromSelectedStop"
       @extend-endpoint="startGuideRouteExtensionFromSelectedEndpoint"
       @cancel-drawing="cancelGuideRouteDrawingFromToolbar"
+      @set-interaction-mode="setGuideRouteInteractionMode"
     />
     <div ref="viewportToolbarHostRef" class="viewport-toolbar-host" :style="viewportToolbarStyle">
       <ViewportToolbar

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildGuideRouteStopNetwork,
   planGuideRouteNetworkJourney,
   type GuideRouteStopLink,
   type GuideRouteTopologyPoint,
@@ -105,6 +106,56 @@ describe('Guide Route stop topology', () => {
       outcome: 'reached-nearest-stop',
       destination: { routeNodeId: 'G2', stopId: 'a' },
     })
+  })
+
+  it('joins a route whose endpoint lies on another route as a physical branch', () => {
+    const parent = route('G1', [
+      { id: 'start', x: 100 },
+      { id: 'branch-anchor', x: 108 },
+      { id: 'end', x: 120 },
+    ], 120)
+    const child: GuideRouteTopologyRoute = {
+      nodeId: 'G2',
+      loop: false,
+      totalLengthM: Math.hypot(4, 5),
+      stops: [
+        {
+          routeNodeId: 'G2',
+          stopId: 'attach',
+          kind: 'path-anchor',
+          position: point(110),
+          routeDistanceM: 0,
+        },
+        {
+          routeNodeId: 'G2',
+          stopId: 'coffee',
+          kind: 'stop',
+          position: { x: 114, y: 0, z: 5 },
+          routeDistanceM: Math.hypot(4, 5),
+        },
+      ],
+      travelIntervals: [{ startDistanceM: 0, endDistanceM: Math.hypot(4, 5), travelers: ['character'] }],
+      samples: [
+        { position: point(110), routeDistanceM: 0 },
+        { position: { x: 114, y: 0, z: 5 }, routeDistanceM: Math.hypot(4, 5) },
+      ],
+    }
+    const plan = planGuideRouteNetworkJourney({
+      network: buildGuideRouteStopNetwork([parent, child], []),
+      target: { routeNodeId: 'G2', stopId: 'coffee' },
+      traveler: 'character',
+      position: point(105),
+    })
+
+    expect(plan?.outcome).toBe('reached-target')
+    expect(plan?.destination).toEqual({ routeNodeId: 'G2', stopId: 'coffee' })
+    expect(plan?.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'physical-link',
+        from: { routeNodeId: 'G1', stopId: 'branch-anchor' },
+        to: { routeNodeId: 'G2', stopId: 'attach' },
+      }),
+    ]))
   })
 
   it('does not join crossing routes without a Stop link', () => {

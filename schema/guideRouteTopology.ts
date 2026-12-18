@@ -154,6 +154,7 @@ type InitialRouteLink = {
 
 const EPSILON = 1e-5
 const DEFAULT_ON_ROUTE_TOLERANCE_M = 0.5
+const INFERRED_ROUTE_ATTACHMENT_TOLERANCE_M = 0.25
 const GUIDE_ROUTE_PHYSICAL_LINK_PENALTY = 1_000_000_000_000
 
 export function guideRouteStopKey(stop: GuideRouteStopRef): string {
@@ -738,19 +739,106 @@ export function planGuideRouteNetworkJourney(
   }
 }
 
+function inferGuideRouteEndpointAttachments(
+  routes: readonly GuideRouteTopologyRoute[],
+  authoredLinks: readonly GuideRouteStopLink[],
+): GuideRouteStopLink[] {
+  const inferred: GuideRouteStopLink[] = []
+  const knownPairs = new Set<string>()
+  const pairKey = (left: GuideRouteStopRef, right: GuideRouteStopRef) => (
+    [guideRouteStopKey(left), guideRouteStopKey(right)].sort().join('\u0001')
+  )
+  for (const link of authoredLinks) {
+    knownPairs.add(pairKey(link.from, link.to))
+  }
+  for (const child of routes) {
+    if (child.branchOrigin || child.stops.length < 2 || child.samples.length < 2) {
+      continue
+    }
+    const orderedStops = child.stops.slice().sort((left, right) => (
+      left.routeDistanceM - right.routeDistanceM || left.stopId.localeCompare(right.stopId)
+    ))
+    const firstSample = child.samples[0]!
+    const lastSample = child.samples[child.samples.length - 1]!
+    const endpoints: GuideRouteTopologyStop[] = []
+    const first = orderedStops[0]!
+    if (Math.abs(first.routeDistanceM - firstSample.routeDistanceM) <= 0.05) {
+      endpoints.push(first)
+    }
+    const last = orderedStops[orderedStops.length - 1]!
+    if (
+      Math.abs(last.routeDistanceM - lastSample.routeDistanceM) <= 0.05
+      && !sameStop(last, first)
+    ) {
+      endpoints.push(last)
+    }
+    for (const endpoint of endpoints) {
+      let best: {
+        parent: GuideRouteTopologyRoute
+        attachment: GuideRouteTopologyStop
+        distanceM: number
+      } | null = null
+      for (const parent of routes) {
+        if (parent.nodeId === child.nodeId || !parent.stops.length) {
+          continue
+        }
+        const projection = projectToRoute(parent, endpoint.position)
+        if (
+          !projection
+          || projection.distanceM > INFERRED_ROUTE_ATTACHMENT_TOLERANCE_M
+          || (best && projection.distanceM >= best.distanceM - EPSILON)
+        ) {
+          continue
+        }
+        let attachment: GuideRouteTopologyStop | null = null
+        for (const candidate of parent.stops) {
+          const distanceM = distance3(candidate.position, projection.point)
+          if (!attachment || distanceM < distance3(attachment.position, projection.point) - EPSILON) {
+            attachment = candidate
+          }
+        }
+        if (attachment) {
+          best = { parent, attachment, distanceM: projection.distanceM }
+        }
+      }
+      if (!best) {
+        continue
+      }
+      const from = { routeNodeId: best.parent.nodeId, stopId: best.attachment.stopId }
+      const to = { routeNodeId: child.nodeId, stopId: endpoint.stopId }
+      const pair = pairKey(from, to)
+      if (knownPairs.has(pair)) {
+        continue
+      }
+      knownPairs.add(pair)
+      inferred.push({
+        id: `inferred-attachment:${guideRouteStopKey(from)}:${guideRouteStopKey(to)}`,
+        kind: 'physical',
+        from,
+        to,
+      })
+    }
+  }
+  return inferred
+}
+
 export function buildGuideRouteStopNetwork(
   routes: readonly GuideRouteTopologyRoute[],
   links: readonly GuideRouteStopLink[],
 ): GuideRouteStopNetwork {
   const seen = new Set<string>()
+  const authoredLinks = links.filter((link) => {
+    if (!link.id || seen.has(link.id)) {
+      return false
+    }
+    seen.add(link.id)
+    return true
+  })
   return {
     routes,
-    links: links.filter((link) => {
-      if (!link.id || seen.has(link.id)) {
-        return false
-      }
-      seen.add(link.id)
-      return true
-    }),
+    links: [
+      ...authoredLinks,
+      ...inferGuideRouteEndpointAttachments(routes, authoredLinks),
+    ],
   }
 }

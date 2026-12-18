@@ -789,7 +789,7 @@ function isStopPositionLocked(stop: GuideRouteStop): boolean {
           </v-menu>
         </div>
         <div class="gr-tool-hint">
-          使用 Guide Route Tool：点击空白新建；点击线路创建或选择停靠点；手工路径可拖动；双击路径锚点可设为停靠点；选中锚点后按 Delete 可单独删除。公路段和公路连接点位置锁定。
+          使用 Guide Route Tool：路径模式下点击空白新建独立路径；切换“添加 Stop”或按住 Shift 后点击线路手动创建停靠点，绘制路径时不会自动生成 Stop；选中 Stop 后可从工具栏新建分支。手工路径可拖动；选中锚点后按 Delete 可单独删除。公路段和公路连接点位置锁定。
         </div>
         <div v-if="guideRouteProps.origin" class="gr-source-note">
           自动公路路线 · {{ guideRouteProps.origin.providerNodeId }} · rev {{ guideRouteProps.origin.sourceRevision }}
