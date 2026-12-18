@@ -32,6 +32,3 @@ export function parseGuideRouteDecimalInput(value: unknown): number | null {
   return Number.isFinite(numeric) ? numeric : null
 }
 
-export function normalizeGuideRouteStopNameInput(value: unknown): string {
-  return value == null ? '' : String(value).trim()
-}

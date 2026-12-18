@@ -23,11 +23,8 @@ function createStop(
 ): GuideRouteStop {
   return {
     id,
-    name: id,
-    thumbnailAssetId: null,
     anchor: { x, y: 0, z },
     legId,
-    behavior: null,
     controlAnchorId: null,
   }
 }

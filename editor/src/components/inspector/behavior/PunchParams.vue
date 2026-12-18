@@ -25,6 +25,7 @@ const params = computed<PunchBehaviorParams>(() => ({
   ),
   celebrationOnlyFirst: props.modelValue?.celebrationOnlyFirst !== false,
   showSuccessPrompt: props.modelValue?.showSuccessPrompt !== false,
+  repeatSuccessPrompt: props.modelValue?.repeatSuccessPrompt === true,
   successPromptDurationSeconds: normalizePunchSuccessPromptDuration(
     props.modelValue?.successPromptDurationSeconds ?? DEFAULT_PUNCH_SUCCESS_PROMPT_DURATION_SECONDS,
   ),
@@ -81,6 +82,17 @@ function updateSuccessPromptDuration(value: string | number | null | undefined):
       hide-details
       color="primary"
       @update:model-value="update({ showSuccessPrompt: Boolean($event) })"
+    />
+    <v-switch
+      v-if="params.showSuccessPrompt"
+      :model-value="params.repeatSuccessPrompt"
+      label="重复提示"
+      hint="开启后每次 Punch 都提示；关闭时仅首次成功提示"
+      persistent-hint
+      density="compact"
+      hide-details="auto"
+      color="primary"
+      @update:model-value="update({ repeatSuccessPrompt: Boolean($event) })"
     />
     <v-text-field
       v-if="params.showSuccessPrompt"

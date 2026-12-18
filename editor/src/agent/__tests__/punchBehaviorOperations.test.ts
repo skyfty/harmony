@@ -84,6 +84,7 @@ describe('Punch behavior Agent operations', () => {
         celebrationEffectId: 'confettiBurst',
         celebrationOnlyFirst: true,
         showSuccessPrompt: true,
+        repeatSuccessPrompt: false,
         successPromptDurationSeconds: 2.5,
       },
     })

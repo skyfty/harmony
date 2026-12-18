@@ -9,6 +9,7 @@ import {
   DEFAULT_PUNCH_SUCCESS_PROMPT_DURATION_SECONDS,
   formatPunchSuccessPromptText,
   resolvePunchSuccessPromptContent,
+  shouldShowPunchSuccessPrompt,
 } from '@schema/behaviors/punchSuccessPrompt'
 import {
   registerBehaviorComponent,
@@ -41,6 +42,7 @@ describe('Punch celebration behavior', () => {
       celebrationEffectId: 'confettiBurst',
       celebrationOnlyFirst: true,
       showSuccessPrompt: true,
+      repeatSuccessPrompt: false,
       successPromptDurationSeconds: DEFAULT_PUNCH_SUCCESS_PROMPT_DURATION_SECONDS,
     })
     expect(ensureBehaviorParams({ type: 'punch', params: {} } as never)).toEqual({
@@ -49,6 +51,7 @@ describe('Punch celebration behavior', () => {
         celebrationEffectId: 'confettiBurst',
         celebrationOnlyFirst: true,
         showSuccessPrompt: true,
+        repeatSuccessPrompt: false,
         successPromptDurationSeconds: DEFAULT_PUNCH_SUCCESS_PROMPT_DURATION_SECONDS,
       },
     })
@@ -58,6 +61,7 @@ describe('Punch celebration behavior', () => {
         celebrationEffectId: 'none',
         celebrationOnlyFirst: false,
         showSuccessPrompt: false,
+        repeatSuccessPrompt: false,
         successPromptDurationSeconds: 4,
       },
     })).toEqual({
@@ -66,6 +70,7 @@ describe('Punch celebration behavior', () => {
         celebrationEffectId: 'none',
         celebrationOnlyFirst: false,
         showSuccessPrompt: false,
+        repeatSuccessPrompt: false,
         successPromptDurationSeconds: 4,
       },
     })
@@ -100,6 +105,13 @@ describe('Punch celebration behavior', () => {
     expect(shouldPlayPunchCelebration('confettiBurst', false, true)).toBe(true)
   })
 
+  it('repeats the Punch success prompt only when configured', () => {
+    expect(shouldShowPunchSuccessPrompt(true, false, false)).toBe(true)
+    expect(shouldShowPunchSuccessPrompt(true, false, true)).toBe(false)
+    expect(shouldShowPunchSuccessPrompt(true, true, true)).toBe(true)
+    expect(shouldShowPunchSuccessPrompt(false, true, false)).toBe(false)
+  })
+
   it('emits normalized celebration settings with the Punch runtime event', () => {
     const step = createBehaviorTemplate('click', 'punch', 'punch-sequence')
     step.id = 'punch-step'
@@ -111,6 +123,7 @@ describe('Punch celebration behavior', () => {
       celebrationEffectId: 'confettiBurst',
       celebrationOnlyFirst: true,
       showSuccessPrompt: true,
+      repeatSuccessPrompt: false,
       successPromptDurationSeconds: DEFAULT_PUNCH_SUCCESS_PROMPT_DURATION_SECONDS,
     })
     unregisterBehaviorComponent('punch-node')

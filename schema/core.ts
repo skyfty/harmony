@@ -1321,6 +1321,9 @@ export interface PunchBehaviorParams {
   /** Display a transient success bubble when the punch behavior fires. */
   showSuccessPrompt: boolean
 
+  /** Repeat the success bubble after this punch node has already been punched. */
+  repeatSuccessPrompt: boolean
+
   /** Success bubble display duration in seconds after it becomes visible. */
   successPromptDurationSeconds: number
 }

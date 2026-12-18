@@ -2144,7 +2144,6 @@ function syncGuideRouteStopOverlay(
     ],
     stops: evaluation.stops.map((stop) => ({
       id: stop.definition.id,
-      name: stop.definition.name,
       anchor: stop.definition.anchor,
       projected: stop.projectedPoint.toArray(),
       distance: stop.routeDistance,
@@ -3931,6 +3930,14 @@ watch(
     syncSelectedGuideRouteVertexHandle()
   },
   { deep: true },
+)
+
+watch(
+  () => sceneStore.selectedGuideRouteLegId,
+  () => {
+    ensureGuideRouteVertexHandlesForSelectedNode({ force: true })
+    syncSelectedGuideRouteVertexHandle()
+  },
 )
 
 const buildToolsDisabled = computed(() => false)
@@ -7724,7 +7731,9 @@ function resolveGuideRouteVertexHandleDescriptors(
   )
   runtime.updateMatrixWorld(true)
   const inverse = new THREE.Matrix4().copy(runtime.matrixWorld).invert()
+  const selectedLegId = sceneStore.selectedGuideRouteLegId
   return resolveGuideRoutePathHandles(props)
+    .filter((handle) => !selectedLegId || handle.legId === selectedLegId)
     .map((handle) => {
       const local = new THREE.Vector3(
         handle.anchor.x,
@@ -11676,7 +11685,7 @@ function resolveGuideRouteBranchSource(): GuideRouteBranchSource | null {
   return {
     nodeId: node.id,
     stopId: stop.id,
-    stopName: stop.name?.trim() || stop.id,
+    stopName: stop.id,
     point: new THREE.Vector3(stop.anchor.x, stop.anchor.y, stop.anchor.z),
     surfaceProviderNodeId: leg.kind === 'road'
       ? leg.providerNodeId

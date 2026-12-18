@@ -139,12 +139,8 @@ describe('Guide Route compiler', () => {
     const props = pathProps({
       stops: [
         {
-          id: 'stop-1',
-          name: 'Viewpoint',
-          thumbnailAssetId: null,
-          anchor: { x: 5, y: 24, z: 30 },
+          id: 'stop-1',          anchor: { x: 5, y: 24, z: 30 },
           legId: 'path-1',
-          behavior: null,
         },
       ],
     })
@@ -231,20 +227,12 @@ describe('Guide Route compiler', () => {
     const props = pathProps({
       stops: [
         {
-          id: 'stop-1',
-          name: 'Middle',
-          thumbnailAssetId: null,
-          anchor: { x: 4, y: 20, z: 0 },
+          id: 'stop-1',          anchor: { x: 4, y: 20, z: 0 },
           legId: 'path-1',
-          behavior: null,
         },
         {
-          id: 'stop-2',
-          name: 'End',
-          thumbnailAssetId: null,
-          anchor: { x: 10, y: 20, z: 0 },
+          id: 'stop-2',          anchor: { x: 10, y: 20, z: 0 },
           legId: 'path-1',
-          behavior: null,
         },
       ],
     })
@@ -337,12 +325,8 @@ describe('Guide Route playback events', () => {
         ],
       }],
       stops: [{
-        id: 'graded-stop',
-        name: 'Graded stop',
-        thumbnailAssetId: null,
-        anchor: { x: 20, y: 100, z: 0 },
+        id: 'graded-stop',        anchor: { x: 20, y: 100, z: 0 },
         legId: 'graded-path',
-        behavior: null,
       }],
     }))
     const vehicleObject = new THREE.Group()
@@ -802,12 +786,8 @@ describe('Guide Route playback events', () => {
         ],
       }],
       stops: [{
-        id: 'shared-stop',
-        name: 'Shared stop',
-        thumbnailAssetId: null,
-        anchor: { x: 12, y: 20, z: 0 },
+        id: 'shared-stop',        anchor: { x: 12, y: 20, z: 0 },
         legId: 'shared-path',
-        behavior: null,
       }],
     }))
     const characterObject = new THREE.Object3D()
@@ -869,12 +849,8 @@ describe('Guide Route playback events', () => {
     const playback = createPlayback({
       stops: [
         {
-          id: 'stop-mid',
-          name: 'Middle',
-          thumbnailAssetId: null,
-          anchor: { x: 4, y: 20, z: 10 },
+          id: 'stop-mid',          anchor: { x: 4, y: 20, z: 10 },
           legId: 'path-1',
-          behavior: null,
         },
       ],
     })
@@ -924,12 +900,8 @@ describe('Guide Route playback events', () => {
   it('does not delay a later route transition for a non-target stop', () => {
     const playback = createPlayback({
       stops: [{
-        id: 'early-stop',
-        name: 'Early stop',
-        thumbnailAssetId: null,
-        anchor: { x: 4, y: 20, z: 0 },
+        id: 'early-stop',        anchor: { x: 4, y: 20, z: 0 },
         legId: 'path-1',
-        behavior: null,
       }],
       transitions: [{
         id: 'handoff',
@@ -991,12 +963,8 @@ describe('Guide Route playback events', () => {
         ],
       }],
       stops: [{
-        id: 'branch-stop',
-        name: 'Branch stop',
-        thumbnailAssetId: 'image',
-        anchor: { x: 12, y: 24, z: 20 },
+        id: 'branch-stop',        anchor: { x: 12, y: 24, z: 20 },
         legId: 'branch-path',
-        behavior: null,
       }],
     }))
     branchRoute.id = 'branch-route'
@@ -1037,12 +1005,8 @@ describe('Guide Route playback events', () => {
         ],
       }],
       stops: [{
-        id: 'shared-stop',
-        name: 'Shared stop',
-        thumbnailAssetId: null,
-        anchor: { x: 12, y: 20, z: 0 },
+        id: 'shared-stop',        anchor: { x: 12, y: 20, z: 0 },
         legId: 'shared-path',
-        behavior: null,
       }],
     })
     const runtime = createAutoTourRuntime({
@@ -1067,12 +1031,8 @@ describe('Guide Route playback events', () => {
   it('pauses at a targeted stop represented by a travel window', () => {
     const playback = createPlayback({
       stops: [{
-        id: 'target-stop',
-        name: 'Target stop',
-        thumbnailAssetId: null,
-        anchor: { x: 8, y: 20, z: 0 },
+        id: 'target-stop',        anchor: { x: 8, y: 20, z: 0 },
         legId: 'path-1',
-        behavior: null,
       }],
     })
     const target = {
@@ -1110,12 +1070,8 @@ describe('Guide Route playback events', () => {
   it('does not fire a targeted stop before the route window reaches it', () => {
     const playback = createPlayback({
       stops: [{
-        id: 'target-stop',
-        name: 'Target stop',
-        thumbnailAssetId: null,
-        anchor: { x: 8, y: 20, z: 0 },
+        id: 'target-stop',        anchor: { x: 8, y: 20, z: 0 },
         legId: 'path-1',
-        behavior: null,
       }],
     })
     const target = {
@@ -1147,20 +1103,12 @@ describe('Guide Route playback events', () => {
     const playback = createPlayback({
       stops: [
         {
-          id: 'intermediate-stop',
-          name: 'Intermediate stop',
-          thumbnailAssetId: null,
-          anchor: { x: 4, y: 20, z: 0 },
+          id: 'intermediate-stop',          anchor: { x: 4, y: 20, z: 0 },
           legId: 'path-1',
-          behavior: null,
         },
         {
-          id: 'target-stop',
-          name: 'Target stop',
-          thumbnailAssetId: null,
-          anchor: { x: 8, y: 20, z: 0 },
+          id: 'target-stop',          anchor: { x: 8, y: 20, z: 0 },
           legId: 'path-1',
-          behavior: null,
         },
       ],
     })
@@ -1217,12 +1165,8 @@ describe('Guide Route playback events', () => {
         },
       ],
       stops: [{
-        id: 'target-stop',
-        name: 'Far target',
-        thumbnailAssetId: null,
-        anchor: { x: 16, y: 20, z: 0 },
+        id: 'target-stop',        anchor: { x: 16, y: 20, z: 0 },
         legId: 'path-2',
-        behavior: null,
       }],
       transitions: [{
         id: 'handoff',
@@ -1260,12 +1204,8 @@ describe('Guide Route playback events', () => {
   it('lets the target-stop host exit auto-tour immediately at the stop pose', () => {
     const playback = createPlayback({
       stops: [{
-        id: 'target-stop',
-        name: 'Target stop',
-        thumbnailAssetId: null,
-        anchor: { x: 8, y: 20, z: 0 },
+        id: 'target-stop',        anchor: { x: 8, y: 20, z: 0 },
         legId: 'path-1',
-        behavior: null,
       }],
     })
     const target = {
@@ -1301,12 +1241,8 @@ describe('Guide Route playback events', () => {
       loop: true,
       stops: [
         {
-          id: 'loop-stop',
-          name: 'Loop stop',
-          thumbnailAssetId: null,
-          anchor: { x: 4, y: 20, z: 0 },
+          id: 'loop-stop',          anchor: { x: 4, y: 20, z: 0 },
           legId: 'path-1',
-          behavior: null,
         },
       ],
     })
@@ -1376,12 +1312,8 @@ describe('Guide Route playback events', () => {
       })),
       stops: [
         {
-          id: 'character-stop',
-          name: 'Character stop',
-          thumbnailAssetId: null,
-          anchor: { x: 4, y: 20, z: 5 },
+          id: 'character-stop',          anchor: { x: 4, y: 20, z: 5 },
           legId: 'path-1',
-          behavior: null,
         },
       ],
     }))
@@ -1457,20 +1389,12 @@ describe('Guide Route playback events', () => {
       }],
       stops: [
         {
-          id: 'branch-intermediate',
-          name: 'Branch intermediate',
-          thumbnailAssetId: 'image',
-          anchor: { x: 4, y: 20, z: 8 },
+          id: 'branch-intermediate',          anchor: { x: 4, y: 20, z: 8 },
           legId: 'character-branch',
-          behavior: null,
         },
         {
-          id: 'branch-target',
-          name: 'Branch target',
-          thumbnailAssetId: 'image',
-          anchor: { x: 8, y: 20, z: 8 },
+          id: 'branch-target',          anchor: { x: 8, y: 20, z: 8 },
           legId: 'character-branch',
-          behavior: null,
         },
       ],
     }))

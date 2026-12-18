@@ -330,7 +330,10 @@ import {
 	type PunchCelebrationTarget,
 } from '@schema/particles/punchCelebrationRuntime'
 import { shouldPlayPunchCelebration } from '@schema/particles/punchCelebration'
-import { resolvePunchSuccessPromptContent } from '@schema/behaviors/punchSuccessPrompt'
+import {
+	resolvePunchSuccessPromptContent,
+	shouldShowPunchSuccessPrompt,
+} from '@schema/behaviors/punchSuccessPrompt'
 import { useAssetCacheStore } from '@/stores/assetCacheStore'
 import { createProceduralLandscapeDemOrthoResolver } from '@/utils/demOrthoTextureLoader'
 import {
@@ -561,9 +564,11 @@ import {
   advanceGuideRouteRecoveryMonitor,
 } from '@schema/guideRouteRecoveryMonitor'
 import {
-  collectGuideRouteDestinations,
-  type GuideRouteDestination,
-} from '@schema/guideRouteDestinations'
+  collectPunchScenicDestinations,
+  resolveNearestGuideRouteNavigationStop,
+  type GuideRouteNavigationStop,
+  type PunchScenicDestination,
+} from '@schema/punchScenicDestinations'
 import {
   selectNearestGuideRouteActorNodeId,
   type GuideRouteActorCandidate,
@@ -2505,7 +2510,8 @@ type ManualDrivePoseHandoff = {
 let manualDrivePoseHandoff: ManualDrivePoseHandoff | null = null
 
 const autoTourFollowNodeId = ref<string | null>(null)
-type GuideWaypointMenuItem = GuideRouteDestination & {
+type GuideWaypointMenuItem = PunchScenicDestination & {
+	navigationStop: GuideRouteNavigationStop | null
 	imageUrl: string | null
 	loading: boolean
 	error: string | null
@@ -4171,7 +4177,7 @@ function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }
 			})
 		}
 	}
-	if (event.showSuccessPrompt) {
+	if (shouldShowPunchSuccessPrompt(event.showSuccessPrompt, event.repeatSuccessPrompt, wasAlreadyPunched)) {
 		const displayName = resolveSceneSignboardLabel(event.nodeId)
 		presentTransientBehaviorBubble({
 			...resolvePunchSuccessPromptContent(displayName === event.nodeId ? '' : displayName),
@@ -5013,7 +5019,7 @@ async function resolveGuideWaypointThumbnailUrl(assetId: string): Promise<string
 			const projectAsset = mapServerAssetToProjectAsset(serverAsset)
 			return projectAsset.downloadUrl?.trim() || null
 		} catch (error) {
-			console.warn('[ScenePreviewView] Failed to fetch Guide Route thumbnail metadata', normalizedAssetId, error)
+			console.warn('[ScenePreviewView] Failed to fetch scenic image metadata', normalizedAssetId, error)
 			return null
 		}
 	})()
@@ -5033,12 +5039,33 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
 	guideWaypointMenuRefreshSignature = signature
 	const revision = ++guideWaypointMenuRefreshRevision
 	closeGuideWaypointMenu()
-	const items = collectGuideRouteDestinations(previewNodeMap.values()).map((destination) => ({
-		...destination,
-		imageUrl: null,
-		loading: Boolean(destination.thumbnailAssetId),
-		error: destination.thumbnailAssetId ? null : '未配置缩略图',
-	})) satisfies GuideWaypointMenuItem[]
+	const evaluation = evaluateGuideRouteStopNetwork({
+		iterNodes: () => previewNodeMap.values(),
+		nodeObjectMap,
+	})
+	const items = collectPunchScenicDestinations(previewNodeMap.values(), punchNodeIds).map((destination) => {
+		const node = previewNodeMap.get(destination.punchNodeId)
+		const object = nodeObjectMap.get(destination.punchNodeId)
+		const position = object
+			? object.getWorldPosition(new THREE.Vector3())
+			: node
+				? new THREE.Vector3(node.position.x, node.position.y, node.position.z)
+				: null
+		const navigationStop = position
+			? resolveNearestGuideRouteNavigationStop(evaluation.navigationStops, {
+				x: position.x,
+				y: position.y,
+				z: position.z,
+			})
+			: null
+		return {
+			...destination,
+			navigationStop,
+			imageUrl: null,
+			loading: Boolean(destination.imageAssetId),
+			error: destination.imageAssetId ? null : '未配置景点图片',
+		}
+	}) satisfies GuideWaypointMenuItem[]
 	guideWaypointMenuItems.value = items
 	if (!items.length) {
 		guideWaypointMenuLoading.value = false
@@ -5046,24 +5073,24 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
 	}
 	guideWaypointMenuLoading.value = items.some((item) => item.loading)
 	const resolvedItems = await Promise.all(items.map(async (item) => {
-		if (!item.thumbnailAssetId) {
+		if (!item.imageAssetId) {
 			return item
 		}
 		try {
-			const imageUrl = await resolveGuideWaypointThumbnailUrl(item.thumbnailAssetId)
+			const imageUrl = await resolveGuideWaypointThumbnailUrl(item.imageAssetId)
 			return {
 				...item,
 				imageUrl,
 				loading: false,
-				error: imageUrl ? null : '缩略图资源不可用',
+				error: imageUrl ? null : '景点图片资源不可用',
 			}
 		} catch (error) {
-			console.warn('[ScenePreviewView] Failed to resolve Guide Route thumbnail', item.thumbnailAssetId, error)
+			console.warn('[ScenePreviewView] Failed to resolve Punch scenic image', item.imageAssetId, error)
 			return {
 				...item,
 				imageUrl: null,
 				loading: false,
-				error: '缩略图资源加载失败',
+				error: '景点图片资源加载失败',
 			}
 		}
 	}))
@@ -5086,9 +5113,9 @@ function toggleGuideWaypointMenu(): void {
 
 function isGuideWaypointMenuItemDisabled(item: GuideWaypointMenuItem): boolean {
 	return (
-		item.loading
-		|| vehicleDrivePromptBusy.value
-		|| !resolveGuideWaypointActorForDestination(item.travelMode)
+		vehicleDrivePromptBusy.value
+		|| !item.navigationStop
+		|| !resolveGuideWaypointActorForDestination(item.navigationStop.travelMode)
 	)
 }
 
@@ -5102,14 +5129,14 @@ function handleGuideWaypointSelect(item: GuideWaypointMenuItem): void {
 
 function handleGuideWaypointImageError(item: GuideWaypointMenuItem): void {
 	guideWaypointMenuItems.value = guideWaypointMenuItems.value.map((entry) => (
-		entry.routeNodeId === item.routeNodeId && entry.stopId === item.stopId
-			? { ...entry, imageUrl: null, loading: false, error: '缩略图加载失败' }
+		entry.punchNodeId === item.punchNodeId
+			? { ...entry, imageUrl: null, loading: false, error: '景点图片加载失败' }
 			: entry
 	))
 }
 
 function resolveGuideWaypointActorForDestination(
-	travelMode: GuideRouteDestination['travelMode'],
+	travelMode: GuideRouteNavigationStop['travelMode'],
 ): string | null {
 	const currentActorId = guideWaypointMenuActorNodeId.value
 	const referenceObject = currentActorId ? nodeObjectMap.get(currentActorId) ?? null : null
@@ -6334,19 +6361,23 @@ function handleActiveGuideRouteJourneyStop(
 }
 
 function guideWaypointTravelModeLabel(item: GuideWaypointMenuItem): string {
+	const stop = item.navigationStop
+	if (!stop) {
+		return '附近没有可用停靠点'
+	}
 	const currentActorId = guideWaypointMenuActorNodeId.value
-	const targetActorId = resolveGuideWaypointActorForDestination(item.travelMode)
+	const targetActorId = resolveGuideWaypointActorForDestination(stop.travelMode)
 	if (!targetActorId) {
 		return '没有兼容的 Auto Tour 载体'
 	}
 	const targetNode = resolveNodeById(targetActorId)
 	const targetLabel = targetNode?.name?.trim() || targetActorId
 	if (targetActorId === currentActorId) {
-		return `${item.routeName} · 点击前往`
+		return stop.travelMode === 'vehicle' ? '乘车前往目标停靠点' : '步行前往目标停靠点'
 	}
-	return item.travelMode === 'character'
-		? `${item.routeName} · 驾车至换乘点后步行`
-		: `${item.routeName} · 将切换到 ${targetLabel}`
+	return stop.travelMode === 'character' || stop.travelMode === 'both'
+		? `将切换到 ${targetLabel} 前往目标停靠点`
+		: `将切换到 ${targetLabel} 驾车前往目标停靠点`
 }
 
 function resolveAutoTourGuideRouteWorldWaypoints(routeNodeId: string): {
@@ -6453,14 +6484,6 @@ const autoTourRuntime = createAutoTourRuntime({
 	onGuideStop: (nodeId, stop, context) => {
 		if (handleActiveGuideRouteJourneyStop(nodeId, stop, context)) {
 			return
-		}
-		if (stop.behavior) {
-			processBehaviorEvents(triggerBehaviorAction(
-				stop.behavior.nodeId,
-				'perform',
-				{ payload: { routeEvent: stop.definition.id } },
-				{ sequenceId: stop.behavior.sequenceId },
-			))
 		}
 		if (context.isTourTarget && activeAutoTourNodeIds.has(nodeId) && !vehicleDriveState.active) {
 			void completeVehicleAutoTourTargetTakeover(nodeId)
@@ -10828,14 +10851,6 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
 			if (handleActiveGuideRouteJourneyStop(nodeId, stop, context)) {
 				return
 			}
-			if (stop.behavior) {
-				processBehaviorEvents(triggerBehaviorAction(
-					stop.behavior.nodeId,
-					'perform',
-					{ payload: { routeEvent: stop.definition.id } },
-					{ sequenceId: stop.behavior.sequenceId },
-				))
-			}
 			if (context.isTourTarget) {
 				void completeCharacterAutoTourTargetTakeover(nodeId)
 			}
@@ -11185,14 +11200,6 @@ function updateCharacterPathFollow(delta: number): void {
 		onGuideStop: (nodeId, stop, context) => {
 			if (handleActiveGuideRouteJourneyStop(nodeId, stop, context)) {
 				return
-			}
-			if (stop.behavior) {
-				processBehaviorEvents(triggerBehaviorAction(
-					stop.behavior.nodeId,
-					'perform',
-					{ payload: { routeEvent: stop.definition.id } },
-					{ sequenceId: stop.behavior.sequenceId },
-				))
 			}
 			if (context.isTourTarget) {
 				void completeCharacterAutoTourTargetTakeover(nodeId)
@@ -14232,7 +14239,12 @@ async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Pr
 	activeGuideRouteNetworkJourney = null
 	activeGuideRouteJourney = null
 	guideRouteJourneyActivationRetryCount = 0
-	const actorNodeId = resolveGuideWaypointActorForDestination(item.travelMode)
+	const navigationStop = item.navigationStop
+	if (!navigationStop) {
+		appendWarningMessage('该 Punch 节点附近没有可用的 Guide Route Stop。')
+		return
+	}
+	const actorNodeId = resolveGuideWaypointActorForDestination(navigationStop.travelMode)
 	if (!actorNodeId) {
 		return
 	}
@@ -14251,7 +14263,7 @@ async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Pr
 		iterNodes: () => previewNodeMap.values(),
 		nodeObjectMap,
 	}, {
-		target: { routeNodeId: item.routeNodeId, stopId: item.stopId },
+		target: { routeNodeId: navigationStop.routeNodeId, stopId: navigationStop.stopId },
 		traveler: startActor.kind,
 		position: startPosition,
 	})
@@ -22183,7 +22195,7 @@ watch(watchExclusiveUiActive, (active) => {
 				<div class="scene-preview__waypoint-menu-head">
 					<div>
 						<div class="scene-preview__waypoint-menu-title">选择景点</div>
-						<div class="scene-preview__waypoint-menu-subtitle">前往已配置缩略图的导航点</div>
+						<div class="scene-preview__waypoint-menu-subtitle">前往 Punch 打卡点附近的目标停靠点</div>
 					</div>
 					<v-btn
 						icon="mdi-close"
@@ -22196,7 +22208,7 @@ watch(watchExclusiveUiActive, (active) => {
 				<div class="scene-preview__waypoint-menu-list">
 					<button
 						v-for="item in guideWaypointMenuItems"
-						:key="`${item.routeNodeId}:${item.stopId}`"
+						:key="item.punchNodeId"
 						type="button"
 						class="scene-preview__waypoint-menu-item"
 						:class="{ 'is-unavailable': isGuideWaypointMenuItemDisabled(item) }"
@@ -22207,7 +22219,7 @@ watch(watchExclusiveUiActive, (active) => {
 							<img
 								v-if="item.imageUrl"
 								:src="item.imageUrl"
-								:alt="item.stopName"
+								:alt="item.name"
 								loading="lazy"
 								@error="handleGuideWaypointImageError(item)"
 							/>
@@ -22220,9 +22232,9 @@ watch(watchExclusiveUiActive, (active) => {
 							<v-icon v-else icon="mdi-image-broken-variant" size="22" />
 						</span>
 						<span class="scene-preview__waypoint-menu-copy">
-							<span class="scene-preview__waypoint-menu-item-title">{{ item.stopName }}</span>
+							<span class="scene-preview__waypoint-menu-item-title">{{ item.name }}</span>
 							<span class="scene-preview__waypoint-menu-item-meta">
-								{{ item.loading ? '正在加载缩略图' : item.error || guideWaypointTravelModeLabel(item) }}
+								{{ item.loading ? '正在加载景点图片' : !item.navigationStop ? '附近没有可用停靠点' : punchedNodeIds.has(item.punchNodeId) ? '已打卡' : guideWaypointTravelModeLabel(item) }}
 							</span>
 						</span>
 						<v-icon icon="mdi-chevron-right" size="20" />
@@ -22231,7 +22243,7 @@ watch(watchExclusiveUiActive, (active) => {
 						v-if="guideWaypointMenuLoading && !guideWaypointMenuItems.some((item) => item.imageUrl)"
 						class="scene-preview__waypoint-menu-loading"
 					>
-						正在准备缩略图…
+						正在准备景点图片…
 					</div>
 				</div>
 			</div>

@@ -15,6 +15,7 @@ import {
   type GuideRouteTopologyRoute,
   type GuideRouteTopologyTraveler,
 } from './guideRouteTopology'
+import type { GuideRouteNavigationStop } from './punchScenicDestinations'
 
 export type GuideRouteStopNetworkScene = {
   iterNodes: () => Iterable<SceneNode>
@@ -24,6 +25,7 @@ export type GuideRouteStopNetworkScene = {
 export type EvaluatedGuideRouteStopNetwork = {
   routes: GuideRouteTopologyRoute[]
   links: GuideRouteStopLink[]
+  navigationStops: GuideRouteNavigationStop[]
 }
 
 /**
@@ -36,6 +38,7 @@ export function evaluateGuideRouteStopNetwork(
 ): EvaluatedGuideRouteStopNetwork {
   const routes: GuideRouteTopologyRoute[] = []
   const links: GuideRouteStopLink[] = []
+  const navigationStops: GuideRouteNavigationStop[] = []
   const nodeIds = new Set<string>()
 
   for (const node of scene.iterNodes()) {
@@ -52,13 +55,26 @@ export function evaluateGuideRouteStopNetwork(
       continue
     }
     nodeIds.add(node.id)
-    const routePoints: Array<GuideRouteTopologyRoute['stops'][number]> = evaluation.stops.map((stop) => ({
-      routeNodeId: node.id,
-      stopId: stop.definition.id,
-      kind: 'stop' as const,
-      position: { x: stop.projectedPoint.x, y: stop.projectedPoint.y, z: stop.projectedPoint.z },
-      routeDistanceM: stop.routeDistance,
-    }))
+    const routePoints: Array<GuideRouteTopologyRoute['stops'][number]> = evaluation.stops.map((stop) => {
+      const position = { x: stop.projectedPoint.x, y: stop.projectedPoint.y, z: stop.projectedPoint.z }
+      const leg = props.legs.find((entry) => entry.id === stop.definition.legId)
+      if (leg) {
+        navigationStops.push({
+          routeNodeId: node.id,
+          legId: leg.id,
+          stopId: stop.definition.id,
+          travelMode: leg.travelMode,
+          position,
+        })
+      }
+      return {
+        routeNodeId: node.id,
+        stopId: stop.definition.id,
+        kind: 'stop' as const,
+        position,
+        routeDistanceM: stop.routeDistance,
+      }
+    })
     for (const leg of props.legs) {
       if (leg.kind !== 'path') {
         continue
@@ -134,6 +150,7 @@ export function evaluateGuideRouteStopNetwork(
 
   return {
     routes,
+    navigationStops,
     links: links.filter((link) => (
       nodeIds.has(link.from.routeNodeId) && nodeIds.has(link.to.routeNodeId)
     )),

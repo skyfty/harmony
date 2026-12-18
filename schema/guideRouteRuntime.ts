@@ -54,7 +54,6 @@ export type CompiledGuideStop = {
   routeDistance: number
   projectedPoint: THREE.Vector3
   projectionDistance: number
-  behavior: GuideRouteBehaviorRef | null
 }
 
 export type GuideRouteStopEventContext = {
@@ -609,10 +608,9 @@ export function evaluateGuideRoute(params: EvaluateGuideRouteParams): EvaluatedG
       routeDistance: leg.routeStartDistance + clampedLegS,
       projectedPoint: projection.closestPoint.clone(),
       projectionDistance,
-      behavior: stop.behavior,
     })
     if (projectionDistance > 1000) {
-      warnings.push(`Stop ${stop.name || stop.id} is ${projectionDistance.toFixed(0)}m from its assigned leg.`)
+      warnings.push(`Stop ${stop.id} is ${projectionDistance.toFixed(0)}m from its assigned leg.`)
     }
   }
   stops.sort((a, b) => (

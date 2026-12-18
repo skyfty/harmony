@@ -185,9 +185,6 @@ export function insertGuideRoutePathStop(
     legId: string
     anchorIndex: number
     anchor: Vector3Like
-    name?: string
-    thumbnailAssetId?: string | null
-    behavior?: GuideRouteStop['behavior']
   },
 ): {
   props: GuideRouteComponentProps
@@ -208,11 +205,8 @@ export function insertGuideRoutePathStop(
   const stopId = createGuideRouteEntityId('stop')
   props.stops.push({
     id: stopId,
-    name: options.name?.trim() || `Stop ${props.stops.length + 1}`,
-    thumbnailAssetId: options.thumbnailAssetId?.trim() || null,
     anchor: copyGuideRoutePoint(options.anchor),
     legId: leg.id,
-    behavior: options.behavior ? { ...options.behavior } : null,
     controlAnchorId: anchorId,
   })
   return { props, stopId, anchorId }
@@ -223,9 +217,6 @@ export function addGuideRouteStop(
   options: {
     legId: string
     anchor: Vector3Like
-    name?: string
-    thumbnailAssetId?: string | null
-    behavior?: GuideRouteStop['behavior']
   },
 ): { props: GuideRouteComponentProps; stopId: string } | null {
   const props = cloneGuideRouteComponentProps(source)
@@ -235,11 +226,8 @@ export function addGuideRouteStop(
   const stopId = createGuideRouteEntityId('stop')
   props.stops.push({
     id: stopId,
-    name: options.name?.trim() || `Stop ${props.stops.length + 1}`,
-    thumbnailAssetId: options.thumbnailAssetId?.trim() || null,
     anchor: copyGuideRoutePoint(options.anchor),
     legId: options.legId,
-    behavior: options.behavior ? { ...options.behavior } : null,
     controlAnchorId: null,
   })
   return { props, stopId }
@@ -250,9 +238,6 @@ export function addGuideRouteStopAtPathAnchor(
   options: {
     legId: string
     anchorId: string
-    name?: string
-    thumbnailAssetId?: string | null
-    behavior?: GuideRouteStop['behavior']
   },
 ): {
   props: GuideRouteComponentProps
@@ -280,11 +265,8 @@ export function addGuideRouteStopAtPathAnchor(
   const stopId = createGuideRouteEntityId('stop')
   props.stops.push({
     id: stopId,
-    name: options.name?.trim() || `Stop ${props.stops.length + 1}`,
-    thumbnailAssetId: options.thumbnailAssetId?.trim() || null,
     anchor: copyGuideRoutePoint(anchor),
     legId: leg.id,
-    behavior: options.behavior ? { ...options.behavior } : null,
     controlAnchorId: anchor.id,
   })
   return {

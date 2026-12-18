@@ -49,20 +49,14 @@ function createRouteNode(): SceneNode {
     stops: [
       {
         id: 'vehicle-stop',
-        name: 'Vehicle stop',
-        thumbnailAssetId: 'vehicle-thumb',
         anchor: { x: 40, y: 0, z: 0 },
         legId: vehicleLeg.id,
-        behavior: null,
         controlAnchorId: null,
       },
       {
         id: 'character-stop',
-        name: 'Character stop',
-        thumbnailAssetId: 'character-thumb',
         anchor: { x: 200, y: 0, z: 0 },
         legId: characterLeg.id,
-        behavior: null,
         controlAnchorId: null,
       },
     ],

@@ -408,6 +408,7 @@ export type BehaviorRuntimeEvent =
       celebrationEffectId: PunchBehaviorParams['celebrationEffectId']
       celebrationOnlyFirst: boolean
       showSuccessPrompt: boolean
+      repeatSuccessPrompt: boolean
       successPromptDurationSeconds: number
       punchedAt: string
     }
@@ -1381,6 +1382,7 @@ function createPunchEvent(
     celebrationEffectId: celebration.celebrationEffectId,
     celebrationOnlyFirst: celebration.celebrationOnlyFirst,
     showSuccessPrompt: celebration.showSuccessPrompt,
+    repeatSuccessPrompt: celebration.repeatSuccessPrompt,
     successPromptDurationSeconds: celebration.successPromptDurationSeconds,
     punchedAt: new Date().toISOString(),
   }

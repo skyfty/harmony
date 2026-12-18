@@ -354,7 +354,9 @@ function computeDefaultExpandedPanels() {
 
   Object.values(node?.components ?? {}).forEach((component) => {
     if (component?.type) {
-      panels.push(component.type)
+      // GuideRoutePanel owns the "guide-route" panel value so opening a
+      // GuideRoute node exposes its route legs and stops by default.
+      panels.push(component.type === GUIDE_ROUTE_COMPONENT_TYPE ? 'guide-route' : component.type)
     }
   })
 

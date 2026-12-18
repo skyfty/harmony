@@ -86,13 +86,8 @@ export type GuideRouteLeg = GuideRoadRouteLeg | GuidePathRouteLeg
 
 export type GuideRouteStop = {
   id: string
-  name: string
-  thumbnailAssetId: string | null
   anchor: Vector3Like
   legId: string
-  behavior: GuideRouteBehaviorRef | null
-  /** Optional one-to-one link to the punch node represented by this scenic spot. */
-  punchNodeId?: string | null
   /** Links a stop on an authored path to one of that leg's control anchors. */
   controlAnchorId?: string | null
 }
@@ -134,14 +129,6 @@ export interface GuideRouteComponentProps {
 export const DEFAULT_GUIDE_ROUTE_CRUISE_SPEED_MPS = 40 / 3.6
 export const DEFAULT_GUIDE_ROUTE_LATERAL_ACCEL_MPS2 = 2.5
 export const DEFAULT_GUIDE_ROUTE_SAMPLE_SPACING_M = 2
-
-function normalizeOptionalAssetId(value: unknown): string | null {
-  if (typeof value !== 'string') {
-    return null
-  }
-  const trimmed = value.trim()
-  return trimmed.length ? trimmed : null
-}
 
 function normalizeOptionalNodeId(value: unknown): string | null {
   if (typeof value !== 'string') {
@@ -275,9 +262,6 @@ function normalizeStop(
   if (!legId || !leg) {
     return null
   }
-  const name = typeof candidate.name === 'string'
-    ? candidate.name.trim()
-    : `Stop ${index + 1}`
   const anchor = clampGuideRouteVector3(candidate.anchor)
   const requestedControlAnchorId = normalizeOptionalNodeId(candidate.controlAnchorId)
   const controlAnchorId = leg.kind === 'path'
@@ -294,12 +278,8 @@ function normalizeStop(
     : null
   return {
     id: normalizeOptionalNodeId(candidate.id) ?? `stop-${index + 1}`,
-    name,
-    thumbnailAssetId: normalizeOptionalAssetId(candidate.thumbnailAssetId),
     anchor,
     legId,
-    behavior: normalizeBehaviorRef(candidate.behavior),
-    punchNodeId: normalizeOptionalNodeId(candidate.punchNodeId),
     controlAnchorId,
   }
 }
@@ -443,8 +423,6 @@ export function cloneGuideRouteComponentProps(
     stops: props.stops.map((stop) => ({
       ...stop,
       anchor: { ...stop.anchor },
-      behavior: stop.behavior ? { ...stop.behavior } : null,
-      punchNodeId: stop.punchNodeId ?? null,
       controlAnchorId: stop.controlAnchorId ?? null,
     })),
     transitions: props.transitions.map((transition) => ({

@@ -63,9 +63,7 @@ describe('Guide Route editing model', () => {
     const inserted = insertGuideRoutePathStop(pathProps(), {
       legId: 'path-1',
       anchorIndex: 1,
-      anchor: point(5),
-      name: 'Lookout',
-    })
+      anchor: point(5),    })
     expect(inserted).not.toBeNull()
     const props = inserted!.props
     const leg = props.legs[0]
@@ -93,11 +91,9 @@ describe('Guide Route editing model', () => {
   it('removes stop metadata while retaining path anchors and image references', () => {
     const added = addGuideRouteStop(pathProps(), {
       legId: 'path-1',
-      anchor: point(5),
-      thumbnailAssetId: 'image-1',
-    })!
+      anchor: point(5),    })!
     const removed = removeGuideRouteStop(added.props, added.stopId)
-    expect(removed.removedStop?.thumbnailAssetId).toBe('image-1')
+    expect(removed.removedStop?.id).toBe(added.stopId)
     expect(removed.props.stops).toHaveLength(0)
     const remainingLeg = removed.props.legs[0]
     if (remainingLeg?.kind !== 'path') {
@@ -110,9 +106,7 @@ describe('Guide Route editing model', () => {
     const source = appendGuideRoutePathExtension(pathProps(), point(10), [point(20)])
     const added = addGuideRouteStopAtPathAnchor(source, {
       legId: 'path-1',
-      anchorId: 'a1',
-      name: 'Lookout',
-    })!
+      anchorId: 'a1',    })!
     const removed = removeGuideRoutePathAnchor(added.props, {
       legId: 'path-1',
       anchorId: 'a1',
@@ -123,9 +117,7 @@ describe('Guide Route editing model', () => {
       throw new Error('expected path leg')
     }
     expect(leg.anchors.map((anchor) => anchor.id)).toEqual(['a0', expect.any(String)])
-    expect(removed?.props.stops[0]).toMatchObject({
-      name: 'Lookout',
-      controlAnchorId: null,
+    expect(removed?.props.stops[0]).toMatchObject({      controlAnchorId: null,
       anchor: point(10),
     })
   })
@@ -133,9 +125,7 @@ describe('Guide Route editing model', () => {
   it('promotes an existing path endpoint to a stop without inserting another anchor', () => {
     const added = addGuideRouteStopAtPathAnchor(pathProps(), {
       legId: 'path-1',
-      anchorId: 'a1',
-      name: 'Finish',
-    })
+      anchorId: 'a1',    })
     expect(added).not.toBeNull()
     expect(added?.created).toBe(true)
     const props = added!.props
@@ -145,9 +135,7 @@ describe('Guide Route editing model', () => {
     }
     expect(leg.anchors).toHaveLength(2)
     expect(props.stops[0]).toMatchObject({
-      id: added!.stopId,
-      name: 'Finish',
-      anchor: point(10),
+      id: added!.stopId,      anchor: point(10),
       legId: 'path-1',
       controlAnchorId: 'a1',
     })
@@ -174,9 +162,7 @@ describe('Guide Route editing model', () => {
   it('represents a branch as an independent route with source metadata', () => {
     const source = addGuideRouteStop(pathProps(), {
       legId: 'path-1',
-      anchor: point(5),
-      name: 'Branch source',
-    })!
+      anchor: point(5),    })!
     const branch = createGuideRouteBranchProps({
       parentRouteNodeId: 'route-parent',
       sourceStop: source.props.stops[0]!,

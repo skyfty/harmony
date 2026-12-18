@@ -83,12 +83,10 @@ describe('Guide Route stop and branch store actions', () => {
     const start = store.addGuideRouteStopAtPathAnchor(route.id, {
       legId: leg.id,
       anchorId: leg.anchors[0]!.id!,
-      name: 'Start stop',
     })
     const end = store.addGuideRouteStopAtPathAnchor(route.id, {
       legId: leg.id,
       anchorId: leg.anchors[leg.anchors.length - 1]!.id!,
-      name: 'End stop',
     })
 
     expect(start?.created).toBe(true)
@@ -104,26 +102,20 @@ describe('Guide Route stop and branch store actions', () => {
     expect(updatedProps.stops).toEqual([
       expect.objectContaining({
         id: start!.stopId,
-        name: 'Start stop',
         anchor: {
           x: leg.anchors[0]!.x,
           y: leg.anchors[0]!.y,
           z: leg.anchors[0]!.z,
         },
-        controlAnchorId: leg.anchors[0]!.id,
-        thumbnailAssetId: null,
-      }),
+        controlAnchorId: leg.anchors[0]!.id,      }),
       expect.objectContaining({
         id: end!.stopId,
-        name: 'End stop',
         anchor: {
           x: leg.anchors[leg.anchors.length - 1]!.x,
           y: leg.anchors[leg.anchors.length - 1]!.y,
           z: leg.anchors[leg.anchors.length - 1]!.z,
         },
-        controlAnchorId: leg.anchors[leg.anchors.length - 1]!.id,
-        thumbnailAssetId: null,
-      }),
+        controlAnchorId: leg.anchors[leg.anchors.length - 1]!.id,      }),
     ])
 
     expect(store.addGuideRouteStopAtPathAnchor(route.id, {
@@ -335,7 +327,6 @@ describe('Guide Route stop and branch store actions', () => {
     const lockedStop = store.addGuideRouteStopAtPathAnchor(branch.id, {
       legId: branchLeg.id,
       anchorId: branchLeg.anchors[0]!.id!,
-      name: 'Branch start',
     })!
     expect(lockedStop.created).toBe(true)
     expect(store.moveGuideRouteStopAtPosition(branch.id, lockedStop.stopId, {
@@ -415,10 +406,7 @@ describe('Guide Route stop and branch store actions', () => {
 
     const stop = store.addGuideRouteStopAtRoute(first.node!.id, {
       legId: (props.legs[0] as any).id,
-      anchor: { x: 10, y: 0, z: 0 },
-      thumbnailAssetId: 'image-keep',
-      name: 'Temporary',
-    })!
+      anchor: { x: 10, y: 0, z: 0 },    })!
     expect(store.moveGuideRouteStopAtPosition(first.node!.id, stop.stopId, {
       x: 120,
       y: 0,
@@ -455,8 +443,6 @@ describe('Guide Route stop and branch store actions', () => {
       legId: (parent.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps).legs[0]!.id,
       anchor: { x: 10, y: 10, z: 0 },
       anchorIndex: 1,
-      name: 'Lookout',
-      thumbnailAssetId: 'shared-image-asset',
     })!
     const branch = store.createGuideRouteBranchFromStop({
       parentRouteNodeId: parent.id,

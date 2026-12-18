@@ -172,8 +172,7 @@ export function createGuideRouteWaypointLabelsManager(sceneStore: any, objectMap
       for (let index = 0; index < waypoints.length; index += 1) {
         const key = `${node.id}:${index}`
         const waypoint = waypoints[index]
-        const rawName = typeof waypoint?.name === 'string' ? waypoint.name : ''
-        const labelText = rawName.trim() || `P${index + 1}`
+        const labelText = `P${index + 1}`
 
         const existing = guideRouteWaypointLabelMeshes.get(key)
         if (

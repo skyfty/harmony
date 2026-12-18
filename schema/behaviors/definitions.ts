@@ -150,6 +150,7 @@ export function normalizePunchBehaviorParams(
     showSuccessPrompt: typeof value?.showSuccessPrompt === 'boolean'
       ? value.showSuccessPrompt
       : DEFAULT_PUNCH_SUCCESS_PROMPT_ENABLED,
+    repeatSuccessPrompt: value?.repeatSuccessPrompt === true,
     successPromptDurationSeconds: normalizePunchSuccessPromptDuration(
       value?.successPromptDurationSeconds,
     ),

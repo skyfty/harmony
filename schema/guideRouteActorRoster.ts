@@ -25,7 +25,6 @@ import {
   VEHICLE_COMPONENT_TYPE,
   type VehicleWheelProps,
 } from './components/definitions/vehicleComponent'
-import { collectGuideRouteDestinations } from './guideRouteDestinations'
 import {
   resolveSceneActorKind,
   type SceneActorKind,
@@ -102,13 +101,31 @@ export function collectGuideRouteActorRequirements(
   nodes: Iterable<SceneNode>,
 ): GuideRouteActorRequirement[] {
   const routeNodeIdsByKind = new Map<SceneActorKind, Set<string>>()
-  for (const destination of collectGuideRouteDestinations(nodes)) {
-    if (destination.travelMode !== 'character' && destination.travelMode !== 'vehicle') {
+  for (const node of nodes) {
+    const component = node?.components?.['guideRoute']
+    if (!component || component.enabled === false || node.dynamicMesh?.type !== 'GuideRoute') {
       continue
     }
-    const routeNodeIds = routeNodeIdsByKind.get(destination.travelMode) ?? new Set<string>()
-    routeNodeIds.add(destination.routeNodeId)
-    routeNodeIdsByKind.set(destination.travelMode, routeNodeIds)
+    const props = component.props as {
+      legs?: Array<{ id?: string; travelMode?: string }>
+      stops?: Array<{ legId?: string }>
+    } | null | undefined
+    const legs = new Map((props?.legs ?? []).flatMap((leg) => (
+      typeof leg.id === 'string' ? [[leg.id, leg.travelMode] as const] : []
+    )))
+    for (const stop of props?.stops ?? []) {
+      const mode = stop.legId ? legs.get(stop.legId) : null
+      const kinds: SceneActorKind[] = mode === 'both'
+        ? ['character', 'vehicle']
+        : mode === 'character' || mode === 'vehicle'
+          ? [mode]
+          : []
+      for (const kind of kinds) {
+        const routeNodeIds = routeNodeIdsByKind.get(kind) ?? new Set<string>()
+        routeNodeIds.add(node.id)
+        routeNodeIdsByKind.set(kind, routeNodeIds)
+      }
+    }
   }
   return (['vehicle', 'character'] as const)
     .flatMap((kind): GuideRouteActorRequirement[] => {
@@ -188,7 +205,6 @@ export function resolveGuideRouteActorSpawnPosition(
         anchors?: Array<Vector3Like & { id?: string }>
       }>
       stops?: Array<{
-        thumbnailAssetId?: string | null
         anchor?: Vector3Like
         legId?: string
       }>
@@ -201,9 +217,7 @@ export function resolveGuideRouteActorSpawnPosition(
     )
     for (const stop of props?.stops ?? []) {
       if (
-        typeof stop.thumbnailAssetId === 'string'
-        && stop.thumbnailAssetId.trim().length
-        && stop.legId
+        stop.legId
         && compatibleLegIds.has(stop.legId)
         && stop.anchor
       ) {

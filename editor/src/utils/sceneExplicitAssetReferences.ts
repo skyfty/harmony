@@ -4,14 +4,14 @@ import {
   BEHAVIOR_COMPONENT_TYPE,
   BILLBOARD_COMPONENT_TYPE,
   DISPLAY_BOARD_COMPONENT_TYPE,
-  GUIDE_ROUTE_COMPONENT_TYPE,
   LOD_COMPONENT_TYPE,
   PROCEDURAL_LANDSCAPE_COMPONENT_TYPE,
+  SIGNBOARD_COMPONENT_TYPE,
   WALL_COMPONENT_TYPE,
   type BillboardComponentProps,
   type DisplayBoardComponentProps,
-  type GuideRouteComponentProps,
   type LodComponentProps,
+  type SignboardComponentProps,
   type WallComponentProps,
 } from '@schema/components'
 
@@ -50,19 +50,6 @@ function visitDisplayAssetReference(
   visit({
     assetId: props?.assetId,
     path: 'assetId',
-  })
-}
-
-function visitGuideRouteAssetReferences(
-  props: Partial<GuideRouteComponentProps> | null | undefined,
-  visit: (reference: ExplicitSceneAssetReference) => void,
-): void {
-  const stops = Array.isArray(props?.stops) ? props.stops : []
-  stops.forEach((stop, index) => {
-    visit({
-      assetId: stop?.thumbnailAssetId,
-      path: `stops[${index}].thumbnailAssetId`,
-    })
   })
 }
 
@@ -173,11 +160,11 @@ export function visitExplicitComponentAssetReferences(
     case WALL_COMPONENT_TYPE:
       visitWallAssetReferences(props as Partial<WallComponentProps> | null | undefined, visit)
       return
-    case GUIDE_ROUTE_COMPONENT_TYPE:
-      visitGuideRouteAssetReferences(
-        props as Partial<GuideRouteComponentProps> | null | undefined,
-        visit,
-      )
+    case SIGNBOARD_COMPONENT_TYPE:
+      visit({
+        assetId: (props as Partial<SignboardComponentProps> | null | undefined)?.scenicImageAssetId,
+        path: 'scenicImageAssetId',
+      })
       return
     case BEHAVIOR_COMPONENT_TYPE:
       visitBehaviorAssetReferences(props as Partial<BehaviorComponentProps> | null | undefined, visit)

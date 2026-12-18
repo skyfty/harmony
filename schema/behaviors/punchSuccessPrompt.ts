@@ -11,6 +11,14 @@ export interface PunchSuccessPromptContent {
   message: string
 }
 
+export function shouldShowPunchSuccessPrompt(
+  showSuccessPrompt: boolean,
+  repeatSuccessPrompt: boolean,
+  wasAlreadyPunched: boolean,
+): boolean {
+  return showSuccessPrompt && (repeatSuccessPrompt || !wasAlreadyPunched)
+}
+
 export function normalizePunchSuccessPromptDuration(value: unknown): number {
   const numeric = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(numeric)) {

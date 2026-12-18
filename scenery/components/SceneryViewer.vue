@@ -217,7 +217,7 @@
               id="viewer-guide-spot-popover"
               class="viewer-guide-spot-popover"
               role="dialog"
-              :aria-label="`${selectedGuideWaypointItem.stopName}景点导览`"
+              :aria-label="`${selectedGuideWaypointItem.name}景点导览`"
               data-control-skip="guide-waypoints"
               @tap.stop.prevent
               @keydown.esc.stop.prevent="closeGuideWaypointMenu"
@@ -252,15 +252,15 @@
                   <text>
                     {{
                       selectedGuideWaypointItem.loading
-                        ? '正在加载缩略图'
-                        : selectedGuideWaypointItem.thumbnailError || '暂无缩略图'
+                        ? '正在加载景点图片'
+                        : selectedGuideWaypointItem.imageError || '暂无景点图片'
                     }}
                   </text>
                 </view>
               </view>
               <view class="viewer-guide-spot-popover__copy">
                 <text class="viewer-guide-spot-popover__title">
-                  {{ selectedGuideWaypointItem.stopName }}
+                  {{ selectedGuideWaypointItem.name }}
                 </text>
                 <text class="viewer-guide-spot-popover__meta">
                   {{ guideSpotTravelLabel(selectedGuideWaypointItem) }}
@@ -1245,7 +1245,10 @@ import {
   type PunchCelebrationTarget,
 } from '@harmony/schema/particles/punchCelebrationRuntime';
 import { shouldPlayPunchCelebration } from '@harmony/schema/particles/punchCelebration';
-import { resolvePunchSuccessPromptContent } from '@harmony/schema/behaviors/punchSuccessPrompt';
+import {
+  resolvePunchSuccessPromptContent,
+  shouldShowPunchSuccessPrompt,
+} from '@harmony/schema/behaviors/punchSuccessPrompt';
 import { warpGateComponentDefinition } from '@harmony/schema/components/definitions/warpGateComponent';
 import { setGroundTextureSourceResolver } from '@harmony/schema/groundTextureSourceResolver';
 import {
@@ -1333,13 +1336,11 @@ import type { GuideRouteTourTargetOptions } from '@harmony/schema/guideRouteTour
 import { resolveGuideRouteTransferArrivalStatus } from '@harmony/schema/guideRouteTransfer';
 import { resolveCharacterGroundOffsetY } from '@harmony/schema/characterAutoTourRuntime';
 import {
-  collectGuideRouteDestinations,
-  type GuideRouteDestination,
-} from '@harmony/schema/guideRouteDestinations';
-import {
-  collectGuideRouteScenicSpots,
-  type GuideRouteScenicSpot,
-} from '@harmony/schema/guideRouteScenicSpots';
+  collectPunchScenicDestinations,
+  resolveNearestGuideRouteNavigationStop,
+  type GuideRouteNavigationStop,
+  type PunchScenicDestination,
+} from '@harmony/schema/punchScenicDestinations';
 import {
   collectGuideRouteActorRequirements,
   ensureGuideRouteDebugActors,
@@ -3406,13 +3407,13 @@ function syncStoredPunchedNodeIdsForScene(preferredSceneId?: string | null): voi
 
 const scenicSpotCatalog = computed(() => {
   punchSceneRevision.value;
-  return collectGuideRouteScenicSpots(previewNodeMap.values(), punchNodeIds);
+  return collectPunchScenicDestinations(previewNodeMap.values(), punchNodeIds);
 });
 
 const scenicSpotHearts = computed(() => {
   punchSceneRevision.value;
   return resolveScenicSpotHeartItems(
-    scenicSpotCatalog.value.spots,
+    scenicSpotCatalog.value,
     punchedNodeIds.value,
   );
 });
@@ -5049,10 +5050,11 @@ const vehicleDriveIntroPendingState = reactive({
 const vehicleDrivePromptBusy = ref(false);
 const activeAutoTourNodeIds = reactive(new Set<string>());
 const activeCharacterAutoTourNodeIds = reactive(new Set<string>());
-type GuideWaypointMenuItem = GuideRouteDestination & {
+type GuideWaypointMenuItem = PunchScenicDestination & {
+  navigationStop: GuideRouteNavigationStop | null;
   imageUrl: string | null;
   loading: boolean;
-  thumbnailError: string | null;
+  imageError: string | null;
 };
 const guideWaypointMenuOpen = ref(false);
 const guideWaypointMenuLoading = ref(false);
@@ -5106,9 +5108,9 @@ const guideWaypointMenuAvailability = computed(() => resolveGuideWaypointMenuAva
   watchExclusiveUiActive: watchExclusiveUiActive.value,
 }));
 const guideWaypointMenuVisible = computed(() => guideWaypointMenuAvailability.value.visible);
-const selectedGuideScenicSpot = computed<GuideRouteScenicSpot | null>(() => (
+const selectedGuideScenicSpot = computed<PunchScenicDestination | null>(() => (
   selectedGuideSpotNodeId.value
-    ? scenicSpotCatalog.value.spots.find(
+    ? scenicSpotCatalog.value.find(
         (spot) => spot.punchNodeId === selectedGuideSpotNodeId.value,
       ) ?? null
     : null
@@ -5117,7 +5119,7 @@ const selectedGuideWaypointItem = computed<GuideWaypointMenuItem | null>(() => {
   const spot = selectedGuideScenicSpot.value;
   return spot
     ? guideWaypointMenuItems.value.find(
-        (item) => item.routeNodeId === spot.routeNodeId && item.stopId === spot.stopId,
+        (item) => item.punchNodeId === spot.punchNodeId,
       ) ?? null
     : null;
 });
@@ -5132,7 +5134,10 @@ const selectedGuideWaypointUnavailableReason = computed(() => {
   if (vehicleDrivePromptBusy.value) {
     return '正在切换导览载具，请稍后再试。';
   }
-  if (!resolveGuideWaypointActorForDestination(item.travelMode)) {
+  if (!item.navigationStop) {
+    return '该 Punch 节点附近没有可用的 Guide Route Stop。';
+  }
+  if (!resolveGuideWaypointActorForDestination(item.navigationStop.travelMode)) {
     return '当前场景没有可用的角色或车辆完成这段导览。';
   }
   return '';
@@ -10251,14 +10256,6 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
       if (handleActiveGuideRouteJourneyStop(nodeId, stop, context)) {
         return;
       }
-      if (stop.behavior) {
-        processBehaviorEvents(triggerBehaviorAction(
-          stop.behavior.nodeId,
-          'perform',
-          { payload: { routeEvent: stop.definition.id } },
-          { sequenceId: stop.behavior.sequenceId },
-        ));
-      }
       if (context.isTourTarget && activeCharacterAutoTourNodeIds.has(nodeId)) {
         void completeAutoTourTargetManualDriveTakeover(nodeId);
       }
@@ -10438,14 +10435,6 @@ function updateCharacterPathFollow(deltaSeconds: number): void {
     onGuideStop: (nodeId, stop, context) => {
       if (handleActiveGuideRouteJourneyStop(nodeId, stop, context)) {
         return;
-      }
-      if (stop.behavior) {
-        processBehaviorEvents(triggerBehaviorAction(
-          stop.behavior.nodeId,
-          'perform',
-          { payload: { routeEvent: stop.definition.id } },
-          { sequenceId: stop.behavior.sequenceId },
-        ));
       }
       if (context.isTourTarget && activeCharacterAutoTourNodeIds.has(nodeId)) {
         void completeAutoTourTargetManualDriveTakeover(nodeId);
@@ -12106,7 +12095,7 @@ async function resolveGuideWaypointThumbnailUrl(assetId: string): Promise<string
       objectUrl: resolved?.url,
     });
   })().catch((error) => {
-    console.warn('[SceneryViewer] Failed to resolve Guide Route thumbnail', normalizedAssetId, error);
+    console.warn('[SceneryViewer] Failed to resolve scenic image', normalizedAssetId, error);
     return null;
   });
   guideWaypointThumbnailUrlCache.set(normalizedAssetId, request);
@@ -12126,12 +12115,33 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
   guideWaypointMenuRefreshSignature = signature;
   const revision = ++guideWaypointMenuRefreshRevision;
   closeGuideWaypointMenu();
-  const items = collectGuideRouteDestinations(previewNodeMap.values()).map((destination) => ({
-    ...destination,
-    imageUrl: null,
-    loading: Boolean(destination.thumbnailAssetId),
-    thumbnailError: destination.thumbnailAssetId ? null : '未配置缩略图',
-  })) satisfies GuideWaypointMenuItem[];
+  const evaluation = evaluateGuideRouteStopNetwork({
+    iterNodes: () => previewNodeMap.values(),
+    nodeObjectMap,
+  });
+  const items = collectPunchScenicDestinations(previewNodeMap.values(), punchNodeIds).map((destination) => {
+    const node = previewNodeMap.get(destination.punchNodeId);
+    const object = nodeObjectMap.get(destination.punchNodeId);
+    const position = object
+      ? object.getWorldPosition(new THREE.Vector3())
+      : node
+        ? new THREE.Vector3(node.position.x, node.position.y, node.position.z)
+        : null;
+    const navigationStop = position
+      ? resolveNearestGuideRouteNavigationStop(evaluation.navigationStops, {
+          x: position.x,
+          y: position.y,
+          z: position.z,
+        })
+      : null;
+    return {
+      ...destination,
+      navigationStop,
+      imageUrl: null,
+      loading: Boolean(destination.imageAssetId),
+      imageError: destination.imageAssetId ? null : '未配置景点图片',
+    };
+  }) satisfies GuideWaypointMenuItem[];
   guideWaypointMenuItems.value = items;
   if (!items.length) {
     guideWaypointMenuLoading.value = false;
@@ -12139,15 +12149,15 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
   }
   guideWaypointMenuLoading.value = items.some((item) => item.loading);
   const resolvedItems = await Promise.all(items.map(async (item) => {
-    if (!item.thumbnailAssetId) {
+    if (!item.imageAssetId) {
       return item;
     }
-    const imageUrl = await resolveGuideWaypointThumbnailUrl(item.thumbnailAssetId);
+    const imageUrl = await resolveGuideWaypointThumbnailUrl(item.imageAssetId);
     return {
       ...item,
       imageUrl,
       loading: false,
-      thumbnailError: imageUrl ? null : '缩略图资源不可用',
+      imageError: imageUrl ? null : '景点图片资源不可用',
     };
   }));
   if (revision !== guideWaypointMenuRefreshRevision) {
@@ -12216,12 +12226,7 @@ function handleScenicSpotHeartTap(nodeId: string): void {
     closeGuideWaypointMenu();
     return;
   }
-  const spot = scenicSpotCatalog.value.spots.find((entry) => entry.punchNodeId === nodeId);
-  const item = spot
-    ? guideWaypointMenuItems.value.find(
-        (entry) => entry.routeNodeId === spot.routeNodeId && entry.stopId === spot.stopId,
-      )
-    : null;
+  const item = guideWaypointMenuItems.value.find((entry) => entry.punchNodeId === nodeId);
   if (!item) {
     return;
   }
@@ -12244,24 +12249,28 @@ function handleSelectedGuideWaypointSelect(): void {
 }
 
 function scenicSpotHeartAriaLabel(nodeId: string, checked: boolean): string {
-  const spot = scenicSpotCatalog.value.spots.find((entry) => entry.punchNodeId === nodeId);
+  const spot = scenicSpotCatalog.value.find((entry) => entry.punchNodeId === nodeId);
   const checkedLabel = checked ? '已点亮' : '待打卡';
-  return `${spot?.stopName || '景点'}，${checkedLabel}，查看景点导览`;
+  return `${spot?.name || '景点'}，${checkedLabel}，查看景点导览`;
 }
 
 function guideSpotTravelLabel(item: GuideWaypointMenuItem): string {
-  const modeLabel = item.travelMode === 'vehicle'
+  const stop = item.navigationStop;
+  if (!stop) {
+    return '附近没有可用停靠点';
+  }
+  const modeLabel = stop.travelMode === 'vehicle'
     ? '乘车导览'
-    : item.travelMode === 'character'
+    : stop.travelMode === 'character'
       ? '步行导览'
       : '步行或乘车导览';
-  const targetActorId = resolveGuideWaypointActorForDestination(item.travelMode);
+  const targetActorId = resolveGuideWaypointActorForDestination(stop.travelMode);
   if (!targetActorId) {
-    return `${modeLabel} · ${item.routeName}`;
+    return `${modeLabel} · 当前没有兼容载具`;
   }
   const targetLabel = resolveNodeById(targetActorId)?.name?.trim() || targetActorId;
   return targetActorId === guideWaypointMenuActorNodeId.value
-    ? `${modeLabel} · ${item.routeName}`
+    ? modeLabel
     : `${modeLabel} · 将切换到 ${targetLabel}`;
 }
 
@@ -12273,7 +12282,7 @@ watch(selectedGuideWaypointItem, (item) => {
 
 function isGuideWaypointMenuItemDisabled(item: GuideWaypointMenuItem): boolean {
   return isGuideWaypointDestinationDisabled({
-    hasCompatibleActor: Boolean(resolveGuideWaypointActorForDestination(item.travelMode)),
+    hasCompatibleActor: Boolean(item.navigationStop && resolveGuideWaypointActorForDestination(item.navigationStop.travelMode)),
     vehicleDrivePromptBusy: vehicleDrivePromptBusy.value,
   });
 }
@@ -12288,14 +12297,14 @@ function handleGuideWaypointSelect(item: GuideWaypointMenuItem): void {
 
 function handleGuideWaypointImageError(item: GuideWaypointMenuItem): void {
   guideWaypointMenuItems.value = guideWaypointMenuItems.value.map((entry) => (
-    entry.routeNodeId === item.routeNodeId && entry.stopId === item.stopId
-      ? { ...entry, imageUrl: null, loading: false, thumbnailError: '缩略图加载失败' }
+    entry.punchNodeId === item.punchNodeId
+      ? { ...entry, imageUrl: null, loading: false, imageError: '景点图片加载失败' }
       : entry
   ));
 }
 
 function resolveGuideWaypointActorForDestination(
-  travelMode: GuideRouteDestination['travelMode'],
+  travelMode: GuideRouteNavigationStop['travelMode'],
 ): string | null {
   const currentActorId = guideWaypointMenuActorNodeId.value;
   const referenceObject = currentActorId ? nodeObjectMap.get(currentActorId) ?? null : null;
@@ -12759,14 +12768,6 @@ const autoTourRuntime = createAutoTourRuntime({
   onGuideStop: (nodeId, stop, context) => {
     if (handleActiveGuideRouteJourneyStop(nodeId, stop, context)) {
       return;
-    }
-    if (stop.behavior) {
-      processBehaviorEvents(triggerBehaviorAction(
-        stop.behavior.nodeId,
-        'perform',
-        { payload: { routeEvent: stop.definition.id } },
-        { sequenceId: stop.behavior.sequenceId },
-      ));
     }
     if (
       context.isTourTarget
@@ -26839,7 +26840,12 @@ function startGuideWaypointAutoTour(
 function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): void {
   activeGuideRouteJourney = null;
   guideRouteJourneyActivationRetryCount = 0;
-  const actorNodeId = resolveGuideWaypointActorForDestination(item.travelMode);
+  const navigationStop = item.navigationStop;
+  if (!navigationStop) {
+    uni.showToast({ title: '该 Punch 节点附近没有可用的 Stop', icon: 'none' });
+    return;
+  }
+  const actorNodeId = resolveGuideWaypointActorForDestination(navigationStop.travelMode);
   if (!actorNodeId) {
     return;
   }
@@ -26856,7 +26862,7 @@ function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): void {
     iterNodes: () => previewNodeMap.values(),
     nodeObjectMap,
   }, {
-    target: { routeNodeId: item.routeNodeId, stopId: item.stopId },
+    target: { routeNodeId: navigationStop.routeNodeId, stopId: navigationStop.stopId },
     traveler: startActor.kind,
     position: startPosition,
   });
@@ -27238,7 +27244,7 @@ function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }
       });
     }
   }
-  if (event.showSuccessPrompt) {
+  if (shouldShowPunchSuccessPrompt(event.showSuccessPrompt, event.repeatSuccessPrompt, wasAlreadyPunched)) {
     const displayName = resolveSceneSignboardLabel(event.nodeId);
     presentTransientBehaviorBubble({
       ...resolvePunchSuccessPromptContent(displayName === event.nodeId ? '' : displayName),

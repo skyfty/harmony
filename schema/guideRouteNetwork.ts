@@ -1010,11 +1010,8 @@ export function planGuideRouteJourney(
         routeNodeId: resolved.target.node.id,
         definition: {
           id: options.destinationStopId,
-          name: '',
-          thumbnailAssetId: null,
           anchor: { x: sample.point.x, y: sample.point.y, z: sample.point.z },
           legId: leg.definition.id,
-          behavior: null,
           controlAnchorId: null,
         },
         legId: leg.definition.id,
@@ -1022,7 +1019,6 @@ export function planGuideRouteJourney(
         routeDistance: targetDistance,
         projectedPoint: sample.point.clone(),
         projectionDistance: 0,
-        behavior: null,
       }
     }
   }
@@ -1427,15 +1423,12 @@ export function buildGuideRouteJourneySpanWindow(
           routeNodeId: plan.targetRouteNodeId,
           definition: {
             id: `${GUIDE_ROUTE_HANDOFF_STOP_PREFIX}${spanIndex}`,
-            name: 'Guide Route handoff',
-            thumbnailAssetId: null,
             anchor: {
               x: sample.point.x,
               y: sample.point.y,
               z: sample.point.z,
             },
             legId: leg.definition.id,
-            behavior: null,
             controlAnchorId: null,
           },
           legId: leg.definition.id,
@@ -1446,7 +1439,6 @@ export function buildGuideRouteJourneySpanWindow(
           routeDistance: span.endDistance,
           projectedPoint: sample.point.clone(),
           projectionDistance: 0,
-          behavior: null,
         } satisfies CompiledGuideStop
       })()
   if (!destinationStop) {

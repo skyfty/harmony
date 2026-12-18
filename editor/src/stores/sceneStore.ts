@@ -9876,6 +9876,7 @@ function createInitialSceneState(): SceneState {
     selectedRoadSegment: null,
     selectedGuideRouteWaypoint: null,
     selectedGuideRouteStop: null,
+    selectedGuideRouteLegId: null,
     guideRouteStopSelectionRequestId: 0,
     activeTool: 'select',
     assetCatalog,
@@ -9944,6 +9945,7 @@ function resetSceneStateToNoSelection(store: SceneState) {
   store.selectedRoadSegment = null
   store.selectedGuideRouteWaypoint = null
   store.selectedGuideRouteStop = null
+  store.selectedGuideRouteLegId = null
   store.guideRouteStopSelectionRequestId = 0
   store.assetCatalog = cloneAssetCatalog(initialState.assetCatalog)
   store.assetRegistry = cloneSceneAssetRegistry(initialState.assetRegistry)
@@ -11706,6 +11708,9 @@ export const useSceneStore = defineStore('scene', {
       if (this.selectedGuideRouteStop && (normalized.length !== 1 || normalized[0] !== this.selectedGuideRouteStop.nodeId)) {
         this.selectedGuideRouteStop = null
       }
+      if (this.selectedGuideRouteLegId && normalized.length !== 1) {
+        this.selectedGuideRouteLegId = null
+      }
       return true
     },
     setSelectedRoadSegment(nodeId: string, segmentIndex: number | null) {
@@ -11733,12 +11738,25 @@ export const useSceneStore = defineStore('scene', {
         this.selectedGuideRouteWaypoint = null
         return
       }
+      this.selectedGuideRouteLegId = null
       this.selectedGuideRouteWaypoint = { nodeId: normalizedNodeId, waypointIndex: normalizedIndex }
     },
     clearSelectedGuideRouteWaypoint() {
       if (this.selectedGuideRouteWaypoint) {
         this.selectedGuideRouteWaypoint = null
       }
+    },
+    setSelectedGuideRouteLeg(nodeId: string, legId: string | null) {
+      if (!nodeId || !legId) {
+        this.selectedGuideRouteLegId = null
+        return
+      }
+      this.selectedGuideRouteLegId = legId
+      this.selectedGuideRouteWaypoint = null
+      this.selectedGuideRouteStop = null
+    },
+    clearSelectedGuideRouteLeg() {
+      this.selectedGuideRouteLegId = null
     },
     setSelectedGuideRouteStop(nodeId: string, stopId: string | null) {
       const normalizedNodeId = typeof nodeId === 'string' ? nodeId.trim() : ''
@@ -11747,6 +11765,7 @@ export const useSceneStore = defineStore('scene', {
         this.selectedGuideRouteStop = null
         return
       }
+      this.selectedGuideRouteLegId = null
       this.selectedGuideRouteStop = {
         nodeId: normalizedNodeId,
         stopId: normalizedStopId,
@@ -20385,9 +20404,6 @@ export const useSceneStore = defineStore('scene', {
       legId: string
       anchor: Vector3Like
       anchorIndex?: number | null
-      name?: string
-      thumbnailAssetId?: string | null
-      behavior?: GuideRouteStop['behavior']
     }): { stopId: string } | null {
       const target = findNodeById(this.nodes, nodeId)
       const component = target?.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
@@ -20404,9 +20420,6 @@ export const useSceneStore = defineStore('scene', {
           legId: options.legId,
           anchorIndex: options.anchorIndex,
           anchor: options.anchor,
-          name: options.name,
-          thumbnailAssetId: options.thumbnailAssetId,
-          behavior: options.behavior,
         })
         if (inserted) {
           nextProps = inserted.props
@@ -20416,9 +20429,6 @@ export const useSceneStore = defineStore('scene', {
         const added = addGuideRouteStop(current, {
           legId: options.legId,
           anchor: options.anchor,
-          name: options.name,
-          thumbnailAssetId: options.thumbnailAssetId,
-          behavior: options.behavior,
         })
         if (added) {
           nextProps = added.props

@@ -1957,6 +1957,12 @@ async function executeDomainOperation(
                   'Punch showSuccessPrompt must be a boolean',
                 )
               }
+              if ('repeatSuccessPrompt' in params && typeof params.repeatSuccessPrompt !== 'boolean') {
+                throw new AgentBridgeError(
+                  'VALIDATION_FAILED',
+                  'Punch repeatSuccessPrompt must be a boolean',
+                )
+              }
               if (
                 'successPromptDurationSeconds' in params
                 && (

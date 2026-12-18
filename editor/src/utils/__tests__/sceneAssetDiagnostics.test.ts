@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEVICE_ADAPTATION_COMPONENT_TYPE,
-  GUIDE_ROUTE_COMPONENT_TYPE,
 } from '@schema/components'
 import { PROCEDURAL_LANDSCAPE_COMPONENT_TYPE } from '@schema/components/definitions/proceduralLandscapeComponent'
 import { LANDSCAPE_EXCLUSION_ZONE_COMPONENT_TYPE } from '@schema/components/definitions/landscapeExclusionZoneComponent'
@@ -378,44 +377,16 @@ describe('scene asset diagnostics', () => {
     }))
   })
 
-  it('treats Guide Route waypoint thumbnails as runtime asset references', () => {
+  it('treats Signboard scenic images as runtime asset references', () => {
     const scene = createScene([createNode({
-      dynamicMesh: { type: 'GuideRoute', vertices: [] },
       components: {
-        [GUIDE_ROUTE_COMPONENT_TYPE]: {
-          id: 'guide-route-component',
-          type: GUIDE_ROUTE_COMPONENT_TYPE,
+        signboard: {
+          id: 'signboard-component',
+          type: 'signboard',
           enabled: true,
           props: {
-            loop: false,
-            legs: [
-              {
-                id: 'path-1',
-                kind: 'path',
-                travelMode: 'character',
-                speedProfile: {
-                  cruiseSpeedMps: 1.4,
-                  lateralAccelLimitMps2: 2.5,
-                },
-                surfaceProviderNodeId: null,
-                preserveAuthoredY: true,
-                anchors: [
-                  { x: 0, y: 0, z: 0 },
-                  { x: 10, y: 0, z: 0 },
-                ],
-              },
-            ],
-            stops: [
-              {
-                id: 'stop-1',
-                name: 'P1',
-                anchor: { x: 0, y: 0, z: 0 },
-                legId: 'path-1',
-                behavior: null,
-                thumbnailAssetId: 'waypoint-thumbnail',
-              },
-            ],
-            transitions: [],
+            label: 'P1',
+            scenicImageAssetId: 'scenic-image',
           },
         },
       },
@@ -423,8 +394,8 @@ describe('scene asset diagnostics', () => {
 
     const references = collectSceneAssetReferenceRecords(scene)
     expect(references).toContainEqual(expect.objectContaining({
-      assetId: 'waypoint-thumbnail',
-      path: expect.stringContaining('stops[0].thumbnailAssetId'),
+      assetId: 'scenic-image',
+      path: expect.stringContaining('scenicImageAssetId'),
     }))
   })
 })
