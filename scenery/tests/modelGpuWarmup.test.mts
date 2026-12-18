@@ -76,7 +76,7 @@ test('warms all compile targets and initializes each texture once', async () => 
   })
 })
 
-test('renders a one-pixel warmup and restores instanced mesh state', async () => {
+test('renders only the warmed asset targets and restores scene ownership', async () => {
   const texture = createTexture('warmup')
   const material = Object.assign(new MeshBasicMaterial(), { map: texture })
   const object = new Object3D()
@@ -84,7 +84,10 @@ test('renders a one-pixel warmup and restores instanced mesh state', async () =>
   const instancedMesh = new InstancedMesh(undefined, material, 1)
   instancedMesh.count = 0
   const scene = new Scene()
+  const sibling = new Object3D()
+  scene.add(object, sibling, instancedMesh)
   let renderedScene: Scene | null = null
+  const renderedChildren: Object3D[] = []
   const renderTargets: unknown[] = []
   const renderer = {
     async compileAsync(target: Object3D) {
@@ -99,6 +102,7 @@ test('renders a one-pixel warmup and restores instanced mesh state', async () =>
     },
     render(targetScene: Scene) {
       renderedScene = targetScene
+      renderedChildren.push(...targetScene.children)
     },
   } as unknown as Parameters<typeof warmModelGpuResources>[0]['renderer']
 
@@ -110,12 +114,14 @@ test('renders a one-pixel warmup and restores instanced mesh state', async () =>
     renderScene: scene,
   })
 
-  assert.equal(renderedScene, scene)
+  assert.notEqual(renderedScene, scene)
+  assert.deepEqual(new Set(renderedChildren), new Set([object, instancedMesh]))
   assert.ok(renderTargets[0])
   assert.equal(renderTargets.at(-1), null)
   assert.equal(instancedMesh.count, 0)
-  assert.equal(instancedMesh.parent, null)
-  assert.equal(object.parent, null)
+  assert.deepEqual(scene.children, [object, sibling, instancedMesh])
+  assert.equal(object.parent, scene)
+  assert.equal(instancedMesh.parent, scene)
   assert.equal(result.renderedFrames, 1)
 })
 

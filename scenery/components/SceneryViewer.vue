@@ -655,6 +655,7 @@
             <text v-if="runtimeMemoryGuard.state.deviceMemoryMb > 0"> | RAM {{ runtimeMemoryGuard.state.deviceMemoryMb }} MB</text>
             <text v-if="runtimeMemoryGuard.state.deviceBenchmarkLevel > 0"> | bench {{ runtimeMemoryGuard.state.deviceBenchmarkLevel }}</text>
           </view>
+          <text class="viewer-debug-line">Post-entry warmup: {{ sceneEntryWarmup.state }}{{ sceneEntryWarmup.reason ? ` (${sceneEntryWarmup.reason})` : '' }} | {{ sceneEntryWarmup.completed }}/{{ sceneEntryWarmup.total }} done, {{ sceneEntryWarmup.deferred }} deferred, {{ sceneEntryWarmup.skipped }} skipped, {{ sceneEntryWarmup.failed }} failed | est {{ formatByteSize(sceneEntryWarmup.estimatedResidentBytes) }}/{{ formatByteSize(sceneEntryWarmup.estimatedBudgetBytes) }}</text>
         </template>
       </view>
     </view>
@@ -930,7 +931,6 @@ import {
   updateModelInstanceBindingMatrix,
   updateModelInstanceMatrix,
   findNodeIdForInstance,
-  precompileModelInstanceGroup,
   precompileModelObjectGroup,
   type ModelInstanceGroup,
 } from '@harmony/schema/modelObjectCache';
@@ -1019,11 +1019,17 @@ import {
 import {
   applyImportedMeshRenderPolicy,
 } from '@harmony/schema/importedMeshRenderPolicy';
+import { estimateTextureBytes } from '@harmony/schema/runtimeResourceBudget';
 import {
   createViewerAdaptivePerformanceController,
   type ViewerAdaptivePerformanceMode,
 } from '../common/utils/viewerAdaptivePerformance';
 import { warmModelGpuResources } from '../common/utils/modelGpuWarmup';
+import {
+  SceneEntryWarmupQueue,
+  type SceneEntryWarmupQueueSnapshot,
+} from '../common/utils/sceneEntryWarmupQueue';
+import { runWithConcurrency } from '../common/utils/cooperativeConcurrency';
 import { createAssetDownloadWorkerFactory } from '../common/utils/assetDownloadWorkerHost';
 import {
   clearWechatWaypointThumbnailFiles,
@@ -2008,6 +2014,20 @@ function clearSceneInitState(): void {
   sceneInit.indeterminate = false;
 }
 
+const sceneEntryWarmup = reactive<SceneEntryWarmupQueueSnapshot>({
+  state: 'idle',
+  reason: null,
+  total: 0,
+  queued: 0,
+  runningTaskId: null,
+  completed: 0,
+  failed: 0,
+  skipped: 0,
+  deferred: 0,
+  estimatedResidentBytes: 0,
+  estimatedBudgetBytes: Number.MAX_SAFE_INTEGER,
+});
+
 const resourcePreloadPercent = computed(() => {
   if (resourcePreload.totalBytes > 0) {
     const ratio = resourcePreload.totalBytes > 0
@@ -2628,8 +2648,13 @@ let activeDeviceAdaptationProfile: DeviceAdaptationProfile | null = null;
 // straight from the scene document, so it must exclude these nodes: otherwise it
 // loads the original asset again and its proxy silently undoes the rule.
 const deviceAdaptationInstancingExcludedNodeIds = new Set<string>();
+// Optional post-entry warmup is allowed to grow the resident set only within
+// this estimated allowance. Required first-screen resources are admitted by
+// the entry path before this queue exists and are never dropped here.
+const POST_ENTRY_WARMUP_BUDGET_BYTES = (isWeChatMiniProgram ? 64 : 192) * 1024 * 1024;
 const runtimeMemoryGuard = useRuntimeMemoryGuard({
   onModerate: () => {
+    sceneEntryWarmupQueue.pause('memory-moderate');
     const context = renderContext;
     if (!context) {
       return;
@@ -2638,6 +2663,7 @@ const runtimeMemoryGuard = useRuntimeMemoryGuard({
     applyViewerRenderBudget();
   },
   onCritical: () => {
+    sceneEntryWarmupQueue.skipPending('memory-critical');
     const context = renderContext;
     if (!context) {
       return;
@@ -2647,6 +2673,7 @@ const runtimeMemoryGuard = useRuntimeMemoryGuard({
     applyViewerRenderBudget();
   },
   onExtremeCritical: () => {
+    sceneEntryWarmupQueue.skipPending('memory-extreme');
     const context = renderContext;
     if (!context) {
       return;
@@ -2657,12 +2684,23 @@ const runtimeMemoryGuard = useRuntimeMemoryGuard({
     applyViewerRenderBudget();
   },
   onRestoreModerate: () => {
+    sceneEntryWarmupQueue.resume();
     const context = renderContext;
     if (!context) {
       return;
     }
     setProceduralLandscapeMemoryPressure(false);
     applyViewerRenderBudget();
+  },
+});
+const sceneEntryWarmupQueue = new SceneEntryWarmupQueue({
+  canRun: () => runtimeMemoryGuard.state.state === 'normal',
+  maxResidentBytes: POST_ENTRY_WARMUP_BUDGET_BYTES,
+  onStateChange: (snapshot) => {
+    Object.assign(sceneEntryWarmup, snapshot);
+  },
+  onTaskError: (taskId, warmupError) => {
+    console.warn(`[SceneViewer] Optional post-entry warmup failed: ${taskId}`, warmupError);
   },
 });
 let currentDocument: SceneJsonExportDocument | null = null;
@@ -7779,7 +7817,7 @@ async function warmSceneEntryAnimationAssets(
 
   const failures: string[] = [];
   let loaded = 0;
-  await Promise.all(assetIds.map(async (assetId) => {
+  await runWithConcurrency(assetIds, isWeChatMiniProgram ? 2 : 4, async (assetId) => {
     const object = await getOrLoadExternalAnimationObject(
       assetId,
       () => loadAssetObject(resourceCache, assetId),
@@ -7792,13 +7830,6 @@ async function warmSceneEntryAnimationAssets(
     if (!object || !clips.length) {
       failures.push(assetId);
     }
-    if (object && renderContext) {
-      try {
-        renderContext.renderer.compile(object, renderContext.camera);
-      } catch {
-        failures.push(`compile:${assetId}`);
-      }
-    }
     resourcePreload.loaded = loaded;
     setSceneInitState({
       stage: 'preparingAnimations',
@@ -7810,7 +7841,7 @@ async function warmSceneEntryAnimationAssets(
       currentLabel: assetId,
       active: true,
     });
-  }));
+  });
 
   if (token !== initializeToken) {
     return;
@@ -7841,11 +7872,10 @@ function collectSceneNodesForRuntimeVerification(
   return result;
 }
 
-async function verifySceneRuntimeAssetsReadyForEntry(
+function verifySceneRuntimeAssetsReadyForEntry(
   document: SceneJsonExportDocument,
-  root: THREE.Object3D,
   token: number,
-): Promise<void> {
+): void {
   const failures: string[] = [];
   const nodes = collectSceneNodesForRuntimeVerification(document);
   const skinOverrides = collectSkinSlotOverrides();
@@ -7924,11 +7954,6 @@ async function verifySceneRuntimeAssetsReadyForEntry(
   if (token !== initializeToken) {
     return;
   }
-  const context = renderContext;
-  if (context) {
-    context.renderer.compile(root, context.camera);
-    context.renderer.render(context.scene, context.camera);
-  }
 }
 
 async function warmSceneEntrySkinAssets(
@@ -7974,7 +7999,7 @@ async function warmSceneEntrySkinAssets(
   let loaded = 0;
   let loadedBytes = 0;
   const failures: string[] = [];
-  await Promise.all(assetIds.map(async (assetId) => {
+  await runWithConcurrency(assetIds, isWeChatMiniProgram ? 2 : 4, async (assetId) => {
     let completedBytes = bytesByAssetId.get(assetId) ?? 0;
     const object = await getOrLoadSkinAsset(assetId, async () => {
       const entry = await resourceCache.acquireAssetEntry(assetId);
@@ -8004,26 +8029,10 @@ async function warmSceneEntrySkinAssets(
       currentLabel: assetIds[Math.min(loaded - 1, assetIds.length - 1)] ?? '',
       active: true,
     });
-  }));
+  });
 
   if (token !== initializeToken) {
     return;
-  }
-
-  const context = renderContext;
-  if (context) {
-    assetIds.forEach((assetId) => {
-      const object = getCachedSkinAsset(assetId);
-      if (!object) {
-        return;
-      }
-      try {
-        context.renderer.compile(object, context.camera);
-      } catch (error) {
-        failures.push(`compile:${assetId}`);
-        console.warn('[SceneViewer] Failed to precompile skin asset', assetId, error);
-      }
-    });
   }
 
   if (failures.length) {
@@ -8090,7 +8099,7 @@ async function warmSceneEntryLargeAssetBytes(
   let loaded = 0;
   let loadedBytes = 0;
   const failures: string[] = [];
-  await Promise.all(selected.map(async (assetId) => {
+  await runWithConcurrency(selected, isWeChatMiniProgram ? 2 : 4, async (assetId) => {
     let completedBytes = bytesByAssetId.get(assetId) ?? 0;
     try {
       const entry = await resourceCache.acquireAssetEntry(assetId);
@@ -8121,7 +8130,7 @@ async function warmSceneEntryLargeAssetBytes(
       currentLabel: assetId,
       active: true,
     });
-  }));
+  });
 
   if (token !== initializeToken) {
     return;
@@ -13642,6 +13651,9 @@ function primeSceneryGroundChunkTextureRefresh(root: THREE.Object3D, definition:
 let sceneryGpuWarmupQueueTail: Promise<void> = Promise.resolve();
 
 function enqueueSceneryGpuWarmup(task: () => Promise<void>): Promise<void> {
+  if (runtimeMemoryGuard.state.state !== 'normal') {
+    return Promise.resolve();
+  }
   const next = sceneryGpuWarmupQueueTail.then(task, task);
   sceneryGpuWarmupQueueTail = next.then(() => undefined, () => undefined);
   return next;
@@ -13765,14 +13777,17 @@ function syncSceneryCompiledGroundRenderTiles(camera: THREE.Camera | null | unde
   return true;
 }
 
-async function warmCompiledGroundRenderTilesBeforeRenderLoop(token: number): Promise<void> {
+async function warmCompiledGroundRenderTilesAfterEntry(
+  token: number,
+  shouldContinue: () => boolean,
+): Promise<void> {
   const camera = renderContext?.camera ?? null;
   if (!camera) {
     return;
   }
   let lastLoadedVersion = -1;
   for (let round = 0; round < 64; round += 1) {
-    if (token !== initializeToken) {
+    if (token !== initializeToken || !shouldContinue()) {
       return;
     }
     const updated = syncSceneryCompiledGroundRenderTiles(camera);
@@ -13786,6 +13801,9 @@ async function warmCompiledGroundRenderTilesBeforeRenderLoop(token: number): Pro
     }
     for (let waitFrame = 0; waitFrame < 30; waitFrame += 1) {
       await yieldToMainThread();
+      if (token !== initializeToken || !shouldContinue()) {
+        return;
+      }
       const state = getCompiledGroundRenderWorkState(groundObject);
       if (!state || state.pendingLoads === 0) {
         break;
@@ -13793,63 +13811,10 @@ async function warmCompiledGroundRenderTilesBeforeRenderLoop(token: number): Pro
     }
     const state = getCompiledGroundRenderWorkState(groundObject);
     const loadedVersion = state?.loadedChunkKeysVersion ?? -1;
-    setSceneInitState({
-      stage: 'finalizing',
-      label: '正在预热地形瓦片',
-      detail: `已准备 ${Math.max(0, loadedVersion)} 个地形更新`,
-      stagePercent: Math.min(92, 70 + round),
-      currentIndex: round,
-      currentTotal: 64,
-      currentLabel: '',
-      active: true,
-    });
     if (state?.pendingLoads === 0 && loadedVersion === lastLoadedVersion) {
       return;
     }
     lastLoadedVersion = loadedVersion;
-  }
-}
-
-async function warmCompleteSceneGpuBeforeRenderLoop(
-  renderer: THREE.WebGLRenderer,
-  scene: THREE.Scene,
-  camera: THREE.PerspectiveCamera,
-): Promise<void> {
-  const renderTarget = new THREE.WebGLRenderTarget(1, 1, {
-    depthBuffer: true,
-    stencilBuffer: false,
-  });
-  const previousTarget = renderer.getRenderTarget();
-  const frustumState: Array<{ object: THREE.Object3D; frustumCulled: boolean }> = [];
-  const instancedState: Array<{
-    mesh: THREE.InstancedMesh;
-    count: number;
-  }> = [];
-  const identityMatrix = new THREE.Matrix4();
-  try {
-    scene.traverse((object) => {
-      frustumState.push({ object, frustumCulled: object.frustumCulled });
-      object.frustumCulled = false;
-      const mesh = object as THREE.InstancedMesh;
-      if (mesh.isInstancedMesh && mesh.count <= 0) {
-        instancedState.push({ mesh, count: mesh.count });
-        mesh.count = 1;
-        mesh.setMatrixAt(0, identityMatrix);
-        mesh.instanceMatrix.needsUpdate = true;
-      }
-    });
-    renderer.compile(scene, camera);
-    renderer.setRenderTarget(renderTarget);
-    renderer.render(scene, camera);
-  } finally {
-    instancedState.forEach(({ mesh, count }) => {
-      mesh.count = count;
-    });
-    frustumState.forEach(({ object, frustumCulled }) => {
-      object.frustumCulled = frustumCulled;
-    });
-    renderer.setRenderTarget(previousTarget);
-    renderTarget.dispose();
   }
 }
 
@@ -17096,188 +17061,173 @@ function collectLodPrewarmTargets(): {
   };
 }
 
-async function warmDeferredInstancedAssetsBeforeRenderLoop(
-  resourceCache: ResourceCache | null,
+async function warmDeferredInstancedAssetAfterEntry(
+  candidate: DeferredInstancingWarmupCandidate,
   token: number,
 ): Promise<void> {
   const context = renderContext;
-  if (!resourceCache || !context) {
+  if (!context || token !== initializeToken) {
     return;
   }
-  const candidates = collectDeferredInstancingWarmupCandidates();
-  if (!candidates.length) {
+  const performanceStartedAt = scenePerformanceProbe.enabled
+    ? scenePerformanceProbe.now()
+    : 0;
+  const applied = await applyDeferredInstancingForNode(candidate.nodeId);
+  if (token !== initializeToken || runtimeMemoryGuard.state.state !== 'normal') {
     return;
   }
-  const total = candidates.length;
-  setSceneInitState({
-    stage: 'finalizing',
-    label: '正在预热延迟实例资源',
-    detail: `正在准备 0 / ${total} 个模型组`,
-    stagePercent: 70,
-    currentIndex: 0,
-    currentTotal: total,
-    currentLabel: '',
-    active: true,
+  const group = applied ? getCachedModelObject(candidate.assetId) : null;
+  if (!group) {
+    return;
+  }
+  const warmup = await warmModelGpuResources({
+    renderer: context.renderer,
+    camera: context.camera,
+    object: group.object,
+    meshes: group.meshes,
+    renderScene: context.scene,
   });
-  for (let index = 0; index < total; index += 1) {
-    const candidate = candidates[index];
-    if (!candidate || token !== initializeToken) {
-      return;
-    }
-    setSceneInitState({
-      stage: 'finalizing',
-      label: '正在预热延迟实例资源',
-      detail: `正在准备 ${index + 1} / ${total} 个模型组`,
-      stagePercent: 70 + ((index / total) * 25),
-      currentIndex: index,
-      currentTotal: total,
-      currentLabel: candidate.assetId,
-      active: true,
-    });
-    const performanceStartedAt = scenePerformanceProbe.enabled
-      ? scenePerformanceProbe.now()
-      : 0;
-    try {
-      const applied = await applyDeferredInstancingForNode(candidate.nodeId);
-      const group = applied ? getCachedModelObject(candidate.assetId) : null;
-      if (group) {
-        const warmup = await warmModelGpuResources({
-          renderer: context.renderer,
-          camera: context.camera,
-          object: group.object,
-          meshes: group.meshes,
-          renderScene: context.scene,
-        });
-        if (scenePerformanceProbe.enabled) {
-          scenePerformanceProbe.recordEvent(
-            'lazyAsset.prewarm',
-            scenePerformanceProbe.now() - performanceStartedAt,
-            {
-              assetId: candidate.assetId,
-              meshes: group.meshes.length,
-              applied,
-              ...warmup,
-            },
-          );
-        }
-      }
-    } catch (error) {
-      console.warn('[SceneViewer] Failed to prewarm deferred instancing asset', candidate.assetId, error);
-    }
-    await yieldToMainThread();
+  if (scenePerformanceProbe.enabled) {
+    scenePerformanceProbe.recordEvent(
+      'lazyAsset.prewarm',
+      scenePerformanceProbe.now() - performanceStartedAt,
+      {
+        assetId: candidate.assetId,
+        meshes: group.meshes.length,
+        applied,
+        ...warmup,
+      },
+    );
   }
-  setSceneInitState({
-    stage: 'finalizing',
-    label: '延迟实例资源已预热',
-    detail: `已准备 ${total} 个模型组`,
-    stagePercent: 95,
-    currentIndex: total,
-    currentTotal: total,
-    currentLabel: '',
-    active: true,
+}
+
+async function warmLodModelAfterEntry(
+  target: LodPrewarmModelTarget,
+  resourceCache: ResourceCache,
+  token: number,
+): Promise<void> {
+  const context = renderContext;
+  if (!context || token !== initializeToken) {
+    return;
+  }
+  const group = await ensureModelInstanceGroup(
+    target.assetId,
+    target.sampleNode,
+    resourceCache,
+  );
+  if (!group || token !== initializeToken || runtimeMemoryGuard.state.state !== 'normal') {
+    return;
+  }
+  await warmModelGpuResources({
+    renderer: context.renderer,
+    camera: context.camera,
+    object: group.object,
+    meshes: group.meshes,
+    renderScene: context.scene,
   });
 }
 
-async function warmLodAssetsBeforeRenderLoop(
-  resourceCache: ResourceCache | null,
+async function warmLodBillboardAfterEntry(
+  assetId: string,
+  resourceCache: ResourceCache,
   token: number,
 ): Promise<void> {
   const context = renderContext;
-  if (!resourceCache || !context) {
+  if (!context || token !== initializeToken) {
     return;
   }
-  const targets = collectLodPrewarmTargets();
-  const total = targets.models.length + targets.billboards.length;
-  if (!total) {
+  const group = await ensureBillboardInstanceGroup(assetId, resourceCache);
+  if (!group || token !== initializeToken || runtimeMemoryGuard.state.state !== 'normal') {
     return;
   }
-  setSceneInitState({
-    stage: 'finalizing',
-    label: '正在预热 LOD 资源',
-    detail: `正在准备 0 / ${total} 个 LOD 资源`,
-    stagePercent: 82,
-    currentIndex: 0,
-    currentTotal: total,
-    currentLabel: '',
-    active: true,
+  await warmModelGpuResources({
+    renderer: context.renderer,
+    camera: context.camera,
+    object: group.mesh,
+    meshes: [group.mesh],
+    renderScene: context.scene,
   });
-  let currentIndex = 0;
-  for (const target of targets.models) {
-    if (token !== initializeToken) {
+}
+
+function enqueueOptionalPostEntryWarmup(
+  taskId: string,
+  token: number,
+  run: () => Promise<void>,
+  estimatedBytes = 0,
+): void {
+  sceneEntryWarmupQueue.enqueue(taskId, async ({ isCancelled }) => {
+    if (isCancelled() || token !== initializeToken) {
       return;
     }
-    setSceneInitState({
-      stage: 'finalizing',
-      label: '正在预热 LOD 资源',
-      detail: `正在准备 ${currentIndex + 1} / ${total} 个 LOD 资源`,
-      stagePercent: 82 + ((currentIndex / total) * 12),
-      currentIndex,
-      currentTotal: total,
-      currentLabel: target.assetId,
-      active: true,
-    });
-    try {
-      const group = await ensureModelInstanceGroup(
-        target.assetId,
-        target.sampleNode,
-        resourceCache,
-      );
-      if (group) {
-        await warmModelGpuResources({
-          renderer: context.renderer,
-          camera: context.camera,
-          object: group.object,
-          meshes: group.meshes,
-          renderScene: context.scene,
-        });
-      }
-    } catch (error) {
-      console.warn('[SceneViewer] Failed to prewarm LOD model asset', target.assetId, error);
-    }
-    currentIndex += 1;
-    await yieldToMainThread();
+    await run();
+  }, { estimatedBytes });
+}
+
+/**
+ * Queues only work that is not required to enter and operate the scene.
+ * The render loop must already be running before this queue is started.
+ */
+function startPostEntrySceneWarmup(
+  resourceCache: ResourceCache | null,
+  token: number,
+): void {
+  sceneEntryWarmupQueue.reset();
+  if (!resourceCache || !renderContext) {
+    return;
   }
-  for (const assetId of targets.billboards) {
-    if (token !== initializeToken) {
-      return;
+  const resourceEntriesById = new Map(
+    (currentDocument?.resourceSummary?.assets ?? []).map((entry) => [entry.assetId, entry]),
+  );
+  const estimateAssetBytes = (assetId: string): number => {
+    const entry = resourceEntriesById.get(assetId);
+    const encodedBytes = entry && Number.isFinite(entry.bytes) ? Math.max(0, entry.bytes) : 0;
+    if (encodedBytes <= 0) {
+      return 16 * 1024 * 1024;
     }
-    setSceneInitState({
-      stage: 'finalizing',
-      label: '正在预热 LOD 资源',
-      detail: `正在准备 ${currentIndex + 1} / ${total} 个 LOD 资源`,
-      stagePercent: 82 + ((currentIndex / total) * 12),
-      currentIndex,
-      currentTotal: total,
-      currentLabel: assetId,
-      active: true,
-    });
-    try {
-      const group = await ensureBillboardInstanceGroup(assetId, resourceCache);
-      if (group) {
-        await warmModelGpuResources({
-          renderer: context.renderer,
-          camera: context.camera,
-          object: group.mesh,
-          meshes: [group.mesh],
-          renderScene: context.scene,
-        });
-      }
-    } catch (error) {
-      console.warn('[SceneViewer] Failed to prewarm LOD billboard asset', assetId, error);
+    if (entry?.type === 'image' || entry?.type === 'texture' || entry?.type === 'hdri') {
+      return estimateTextureBytes({ encodedBytes, kind: entry.type === 'hdri' ? 'hdri' : 'standard' });
     }
-    currentIndex += 1;
-    await yieldToMainThread();
-  }
-  setSceneInitState({
-    stage: 'finalizing',
-    label: 'LOD 资源已预热',
-    detail: `已准备 ${total} 个 LOD 资源`,
-    stagePercent: 95,
-    currentIndex: total,
-    currentTotal: total,
-    currentLabel: '',
-    active: true,
+    return Math.ceil(encodedBytes * 4);
+  };
+
+  collectDeferredInstancingWarmupCandidates().forEach((candidate) => {
+    enqueueOptionalPostEntryWarmup(
+      `deferred-instancing:${candidate.assetId}:${candidate.nodeId}`,
+      token,
+      () => warmDeferredInstancedAssetAfterEntry(candidate, token),
+      estimateAssetBytes(candidate.assetId),
+    );
   });
+
+  const lodTargets = collectLodPrewarmTargets();
+  lodTargets.models.forEach((target) => {
+    enqueueOptionalPostEntryWarmup(
+      `lod-model:${target.assetId}`,
+      token,
+      () => warmLodModelAfterEntry(target, resourceCache, token),
+      estimateAssetBytes(target.assetId),
+    );
+  });
+  lodTargets.billboards.forEach((assetId) => {
+    enqueueOptionalPostEntryWarmup(
+      `lod-billboard:${assetId}`,
+      token,
+      () => warmLodBillboardAfterEntry(assetId, resourceCache, token),
+      estimateAssetBytes(assetId),
+    );
+  });
+
+  enqueueOptionalPostEntryWarmup(
+    'compiled-ground:nearby-tiles',
+    token,
+    () => warmCompiledGroundRenderTilesAfterEntry(
+      token,
+      () => runtimeMemoryGuard.state.state === 'normal',
+    ),
+      isWeChatMiniProgram ? 8 * 1024 * 1024 : 32 * 1024 * 1024,
+  );
+
+  sceneEntryWarmupQueue.start();
 }
 
 function updateLazyPlaceholders(_delta: number): void {
@@ -28715,6 +28665,7 @@ function resetSceneDownloadState(): void {
 }
 
 function resetScenePreviewRuntimeState(): void {
+  sceneEntryWarmupQueue.cancel('scene-preview-cleared');
   resetGameplayInputBlock();
   resetCharacterControlLocks();
   teardownRenderer();
@@ -28840,6 +28791,8 @@ async function startRenderIfReady() {
   warnings.value = [];
   initializeToken += 1;
   const token = initializeToken;
+  sceneEntryWarmupQueue.cancel('scene-initialization');
+  sceneEntryWarmupQueue.reset();
   beginSceneSwitchTransition(token);
 
   try {
@@ -30013,7 +29966,7 @@ async function mountGraphAndSyncSubsystems(
   });
   refreshAnimationControllers(root);
   refreshSkinRuntime();
-  await verifySceneRuntimeAssetsReadyForEntry(payload.document, root, token);
+  verifySceneRuntimeAssetsReadyForEntry(payload.document, token);
   if (token !== initializeToken) {
     return;
   }
@@ -30549,6 +30502,7 @@ function startRenderLoop(
 }
 
 function cleanupForUnrelatedSceneSwitch(): void {
+  sceneEntryWarmupQueue.cancel('scene-switch');
   viewerEnvironmentSwitchToken += 1;
   viewerEnvironmentSwitchPhase.value = 'idle';
   viewerEnvironmentSwitchProgress.value = 0;
@@ -30818,16 +30772,6 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
 
   // Phase 4: mount the graph and synchronously initialize scene-dependent subsystems.
   await mountGraphAndSyncSubsystems(payload, graph.root, resourceCache, canvas, camera, token);
-  if (runtimeMemoryGuard.state.state !== 'critical') {
-    await warmDeferredInstancedAssetsBeforeRenderLoop(resourceCache, token);
-    if (token !== initializeToken || sceneGraphRoot !== graph.root) {
-      return;
-    }
-    await warmLodAssetsBeforeRenderLoop(resourceCache, token);
-    if (token !== initializeToken || sceneGraphRoot !== graph.root) {
-      return;
-    }
-  }
   applyNominateOverridesForCurrentScene();
   await flushPendingRuntimePrefabSpawnRequests();
 
@@ -30841,37 +30785,13 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
   guideWaypointMenuContextRevision.value += 1;
   void refreshGuideWaypointMenuDestinations(true);
   updateCharacterFollowCamera(0, { immediate: true });
-  await warmCompiledGroundRenderTilesBeforeRenderLoop(token);
-  if (token !== initializeToken || sceneGraphRoot !== graph.root) {
-    return;
-  }
   markInstancedCullingDirty();
 
-  // Phase 6: prewarm GPU programs/buffers for cached instanced model groups
-  // before the interactive render loop starts. Shader compilation and buffer
-  // setup are one-time costs; paying them here (behind the loading state)
-  // avoids a hitch on the first visible frame after a node's LOD model loads.
-  try {
-    await yieldToMainThread();
-    const performancePrecompileStartedAt = scenePerformanceProbe.enabled
-      ? scenePerformanceProbe.now()
-      : 0;
-    precompileModelInstanceGroup(renderer, camera);
-    if (scenePerformanceProbe.enabled) {
-      scenePerformanceProbe.recordEvent(
-        'gpu.compile.initialCachedModelGroups',
-        scenePerformanceProbe.now() - performancePrecompileStartedAt,
-      );
-    }
-    if (!isWeChatMiniProgram) {
-      await warmCompleteSceneGpuBeforeRenderLoop(renderer, scene, camera);
-    }
-  } catch (caughtError) {
-    console.warn('[SceneViewer] Failed to precompile model instance groups', caughtError);
-  }
-
-  // Phase 7: start the render loop.
+  // Entry is interactive once required assets are valid. GPU and optional asset
+  // warmup runs afterwards so it cannot hold the loading overlay or create a
+  // whole-scene decode/upload peak before the first usable frame.
   startRenderLoop(result, renderer, scene, camera, controls);
+  startPostEntrySceneWarmup(resourceCache, token);
 }
 
 const handleResize: WindowResizeCallback = (_result: unknown) => {
@@ -31255,6 +31175,7 @@ defineExpose({
 
 function cleanupRuntime(): void {
   resetSkinSelectionWaitState();
+  sceneEntryWarmupQueue.cancel('viewer-unmounted');
   runtimeMemoryGuard.stop();
   dismissBehaviorBubble({ type: 'continue' });
   removeBehaviorRuntimeListener(behaviorRuntimeListener);

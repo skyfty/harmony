@@ -1,14 +1,14 @@
 import type {
   Camera,
   InstancedMesh,
+  Light,
   Material,
   Mesh,
   Object3D,
-  Scene,
   Texture,
   WebGLRenderer,
 } from 'three'
-import { Matrix4, WebGLRenderTarget } from 'three'
+import { Matrix4, Scene, WebGLRenderTarget } from 'three'
 
 export interface ModelGpuWarmupInput {
   renderer: WebGLRenderer
@@ -81,9 +81,9 @@ export async function warmModelGpuResources(
   for (const target of compileTargets) {
     try {
       if (typeof renderer.compileAsync === 'function') {
-        await renderer.compileAsync(target, camera)
+        await renderer.compileAsync(target, camera, input.renderScene)
       } else {
-        renderer.compile(target, camera)
+        renderer.compile(target, camera, input.renderScene)
       }
       result.compiledObjects += 1
     } catch {
@@ -109,14 +109,47 @@ export async function warmModelGpuResources(
       stencilBuffer: false,
     })
     const previousTarget = renderer.getRenderTarget()
-    const objectParent = object.parent
-    const objectState = {
-      visible: object.visible,
-      frustumCulled: object.frustumCulled,
-      positionX: object.position.x,
-      positionY: object.position.y,
-      positionZ: object.position.z,
+    // Render only the asset being warmed. Rendering input.renderScene here
+    // draws every visible object in the main scene again for each optional
+    // asset, multiplying first-entry GPU work and transient memory.
+    const warmupScene = new Scene()
+    input.renderScene.traverseVisible((child) => {
+      const light = child as Light
+      if (light.isLight) {
+        warmupScene.add(light.clone(false))
+      }
+    })
+    const targetState: Array<{
+      target: Object3D
+      parent: Object3D | null
+      childIndex: number
+    }> = []
+    const isDescendantOfObject = (target: Object3D): boolean => {
+      let ancestor: Object3D | null = target.parent
+      while (ancestor) {
+        if (ancestor === object) {
+          return true
+        }
+        ancestor = ancestor.parent
+      }
+      return false
     }
+    const warmupTargets = Array.from(new Set<Object3D>([
+      object,
+      ...meshes.filter((mesh) => mesh !== object && !isDescendantOfObject(mesh)),
+    ]))
+    warmupTargets.forEach((target) => {
+      const parent = target.parent
+      targetState.push({
+        target,
+        parent,
+        childIndex: parent ? parent.children.indexOf(target) : -1,
+      })
+    })
+    targetState.forEach(({ target, parent }) => {
+      parent?.remove(target)
+      warmupScene.add(target)
+    })
     const descendantState: Array<{
       object: Object3D
       visible: boolean
@@ -136,15 +169,9 @@ export async function warmModelGpuResources(
       count: (mesh as InstancedMesh).count,
       visible: mesh.visible,
       frustumCulled: mesh.frustumCulled,
-      parent: mesh.parent,
     }))
     const identity = new Matrix4()
     try {
-      if (!objectParent) {
-        object.position.set(0, 0, 0)
-        object.updateMatrix()
-        input.renderScene.add(object)
-      }
       meshState.forEach(({ mesh, count }) => {
         mesh.visible = true
         mesh.frustumCulled = false
@@ -153,30 +180,30 @@ export async function warmModelGpuResources(
           mesh.setMatrixAt(0, identity)
           mesh.instanceMatrix.needsUpdate = true
         }
-        if (!mesh.parent) {
-          input.renderScene!.add(mesh)
-        }
       })
       renderer.setRenderTarget(renderTarget)
-      renderer.render(input.renderScene, camera)
+      renderer.render(warmupScene, camera)
       result.renderedFrames += 1
     } catch {
       result.compileErrors += 1
     } finally {
       renderer.setRenderTarget(previousTarget)
-      meshState.forEach(({ mesh, count, visible, frustumCulled, parent }) => {
+      meshState.forEach(({ mesh, count, visible, frustumCulled }) => {
         mesh.count = count
         mesh.visible = visible
         mesh.frustumCulled = frustumCulled
-        if (!parent) {
-          input.renderScene?.remove(mesh)
+      })
+      targetState.forEach(({ target, parent, childIndex }) => {
+        warmupScene.remove(target)
+        if (parent) {
+          parent.add(target)
+          const restoredIndex = parent.children.indexOf(target)
+          if (restoredIndex >= 0 && childIndex >= 0 && restoredIndex !== childIndex) {
+            parent.children.splice(restoredIndex, 1)
+            parent.children.splice(Math.min(childIndex, parent.children.length), 0, target)
+          }
         }
       })
-      if (!objectParent) {
-        input.renderScene.remove(object)
-        object.position.set(objectState.positionX, objectState.positionY, objectState.positionZ)
-        object.updateMatrix()
-      }
       descendantState.forEach(({ object: child, visible, frustumCulled }) => {
         child.visible = visible
         child.frustumCulled = frustumCulled
