@@ -481,6 +481,7 @@
         :scene-init="sceneInit"
         :scene-download="sceneDownload"
         :resource-preload="resourcePreload"
+        :error-message="error"
       />
       <view
         v-if="controlNodeSwitchBusy"
@@ -503,9 +504,6 @@
         <view class="viewer-control-switch-label">
           <view class="viewer-control-switch-spinner" aria-hidden="true"></view>
         </view>
-      </view>
-      <view v-if="error" class="viewer-overlay error">
-        <text>{{ error }}</text>
       </view>
       <view
         v-for="entry in purposeControlEntries"
