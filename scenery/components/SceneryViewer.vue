@@ -5090,6 +5090,16 @@ type ActiveViewerGuideNetworkJourney = {
 };
 let viewerGuideNetworkDriveInput: ViewerGuideNetworkDriveInput | null = null;
 let activeViewerGuideNetworkJourney: ActiveViewerGuideNetworkJourney | null = null;
+let viewerGuideNetworkFrameDriver: (() => void) | null = null;
+let viewerGuideNetworkEvaluation: ReturnType<typeof evaluateGuideRouteStopNetwork> | null = null;
+const viewerGuideTickPosition = new THREE.Vector3();
+const viewerGuideTickQuaternion = new THREE.Quaternion();
+const viewerGuideTickForward = new THREE.Vector3();
+const viewerGuideTickCameraFrame = { forwardX: 0, forwardZ: 1, rightX: 1, rightZ: 0 };
+const viewerGuideTickIntent = {
+  moveX: 0, moveZ: 0, turn: 0, gait: 'analog' as const,
+  jump: false, crouch: false, interact: false,
+};
 let guideRouteJourneyActivationTimer: ReturnType<typeof setTimeout> | null = null;
 let guideRouteJourneyActivationRetryCount = 0;
 const guideWaypointMenuActorNodeId = computed(() => {
@@ -12371,7 +12381,7 @@ function collectGuideRouteJourneyActors(): GuideRouteJourneyActor[] {
 }
 
 function resolveViewerGuideNetworkPoint(pointId: string, routeNodeId?: string): THREE.Vector3 | null {
-  const evaluated = evaluateGuideRouteStopNetwork({
+  const evaluated = viewerGuideNetworkEvaluation ?? evaluateGuideRouteStopNetwork({
     iterNodes: () => previewNodeMap.values(),
     nodeObjectMap,
   });
@@ -12389,10 +12399,11 @@ function buildViewerGuideNetworkRoutePoints(
   endDistanceM: number,
   direction: -1 | 1,
 ): THREE.Vector3[] | null {
-  const route = evaluateGuideRouteStopNetwork({
+  const evaluated = viewerGuideNetworkEvaluation ?? evaluateGuideRouteStopNetwork({
     iterNodes: () => previewNodeMap.values(),
     nodeObjectMap,
-  }).routes.find((entry) => entry.nodeId === routeNodeId);
+  });
+  const route = evaluated.routes.find((entry) => entry.nodeId === routeNodeId);
   if (!route?.samples.length) return null;
   const samples = route.samples.slice().sort((a, b) => a.routeDistanceM - b.routeDistanceM);
   const total = Math.max(0, route.totalLengthM);
@@ -12439,59 +12450,91 @@ function driveViewerGuideNetworkActor(
 ): void {
   const waypoints = points.map((point) => point.clone());
   let index = 0;
-  let frame = 0;
   let cancelled = false;
   let settling = false;
   let settleFrames = 0;
   const settlePosition = new THREE.Vector3();
-  const clear = () => { if (viewerGuideNetworkDriveInput?.nodeId === journey.actorNodeId) viewerGuideNetworkDriveInput = null; };
-  journey.cancel = () => { cancelled = true; cancelAnimationFrame(frame); clear(); };
+  const clear = () => {
+    if (viewerGuideNetworkFrameDriver === tick) viewerGuideNetworkFrameDriver = null;
+    if (viewerGuideNetworkDriveInput?.nodeId === journey.actorNodeId) viewerGuideNetworkDriveInput = null;
+  };
+  journey.cancel = () => { cancelled = true; clear(); };
   const tick = () => {
     if (cancelled || activeViewerGuideNetworkJourney !== journey) return;
-    const pose = getMoveToSubjectCurrentPose(journey.actorNodeId);
+    const hasPose = readMoveToSubjectCurrentPose(
+      journey.actorNodeId,
+      viewerGuideTickPosition,
+      viewerGuideTickQuaternion,
+    );
     const target = waypoints[index];
-    if (!pose || !target) { clear(); activeViewerGuideNetworkJourney = null; uni.showToast({ title: 'Guide Route 导览无法继续', icon: 'none' }); return; }
-    const dx = target.x - pose.position.x; const dz = target.z - pose.position.z;
+    if (!hasPose || !target) {
+      clear(); activeViewerGuideNetworkJourney = null; uni.showToast({ title: 'Guide Route 导览无法继续', icon: 'none' }); return;
+    }
+    const dx = target.x - viewerGuideTickPosition.x; const dz = target.z - viewerGuideTickPosition.z;
     const planarDistance = Math.hypot(dx, dz);
+    const isFinalWaypoint = index + 1 >= waypoints.length;
     if (planarDistance <= 0.28 && index + 1 < waypoints.length) {
       index += 1;
-      frame = requestAnimationFrame(tick); return;
+      settling = false;
+      settleFrames = 0;
+      viewerGuideNetworkFrameDriver = tick; return;
     }
-    if (planarDistance <= 0.55) settling = true;
+    if (isFinalWaypoint && planarDistance <= 0.55) settling = true;
     const binding = resolveMoveToSubjectBinding(journey.actorNodeId);
     const forward = resolveMoveToWorldForwardFromQuaternion(
-      pose.quaternion,
+      viewerGuideTickQuaternion,
       resolveMoveToSubjectForwardAxis(journey.actorNodeId, binding?.bindingKind ?? null),
-      new THREE.Vector3(),
+      viewerGuideTickForward,
     );
     forward.y = 0;
     if (forward.lengthSq() <= 1e-8) forward.set(0, 0, 1); else forward.normalize();
-    const intent = resolveCharacterGuideSteeringInput({
-      position: pose.position,
-      forwardX: forward.x,
-      forwardZ: forward.z,
-      targetX: target.x,
-      targetZ: target.z,
-      stop: settling,
-    });
-    viewerGuideNetworkDriveInput = {
-      nodeId: journey.actorNodeId,
-      moveX: intent.moveX,
-      moveZ: intent.moveZ,
-      turn: intent.turn,
-    };
+    if (nonPhysicsCharacterStates.has(journey.actorNodeId)) {
+      if (settling) {
+        viewerGuideTickIntent.moveX = 0
+        viewerGuideTickIntent.moveZ = 0
+        viewerGuideTickIntent.turn = 0
+      } else {
+        const desiredX = planarDistance > 1e-6 ? dx / planarDistance : 0
+        const desiredZ = planarDistance > 1e-6 ? dz / planarDistance : 0
+        resolveCharacterCameraMoveFrame(viewerGuideTickCameraFrame)
+        const moveX = desiredX * viewerGuideTickCameraFrame.rightX + desiredZ * viewerGuideTickCameraFrame.rightZ
+        const moveZ = desiredX * viewerGuideTickCameraFrame.forwardX + desiredZ * viewerGuideTickCameraFrame.forwardZ
+        const magnitude = Math.hypot(moveX, moveZ)
+        viewerGuideTickIntent.moveX = magnitude > 1e-6 ? moveX / magnitude : 0
+        viewerGuideTickIntent.moveZ = magnitude > 1e-6 ? moveZ / magnitude : 0
+        viewerGuideTickIntent.turn = 0
+      }
+    } else {
+      const intent = resolveCharacterGuideSteeringInput({
+        position: viewerGuideTickPosition,
+        forwardX: forward.x,
+        forwardZ: forward.z,
+        targetX: target.x,
+        targetZ: target.z,
+        stop: settling,
+      })
+      viewerGuideTickIntent.moveX = intent.moveX
+      viewerGuideTickIntent.moveZ = intent.moveZ
+      viewerGuideTickIntent.turn = intent.turn
+    }
+    if (!viewerGuideNetworkDriveInput || viewerGuideNetworkDriveInput.nodeId !== journey.actorNodeId) {
+      viewerGuideNetworkDriveInput = { nodeId: journey.actorNodeId, moveX: 0, moveZ: 0, turn: 0 }
+    }
+    viewerGuideNetworkDriveInput.moveX = viewerGuideTickIntent.moveX
+    viewerGuideNetworkDriveInput.moveZ = viewerGuideTickIntent.moveZ
+    viewerGuideNetworkDriveInput.turn = viewerGuideTickIntent.turn
     if (settling) {
-      if (settleFrames === 0) settlePosition.copy(pose.position);
-      const settled = pose.position.distanceToSquared(settlePosition) <= 0.0004;
+      if (settleFrames === 0) settlePosition.copy(viewerGuideTickPosition);
+      const settled = viewerGuideTickPosition.distanceToSquared(settlePosition) <= 0.0004;
       settleFrames = settled ? settleFrames + 1 : 1;
-      if (!settled) settlePosition.copy(pose.position);
-      if (index + 1 >= waypoints.length && settleFrames >= 8 && planarDistance <= 0.45) {
+      if (!settled) settlePosition.copy(viewerGuideTickPosition);
+      if (isFinalWaypoint && settleFrames >= 8 && planarDistance <= 0.55) {
         clear(); journey.cancel = null; onComplete(); return;
       }
     }
-    frame = requestAnimationFrame(tick);
+    viewerGuideNetworkFrameDriver = tick;
   };
-  frame = requestAnimationFrame(tick);
+  viewerGuideNetworkFrameDriver = tick;
 }
 
 function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney): void {
@@ -12500,6 +12543,7 @@ function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney)
   if (!step) {
     activeViewerGuideNetworkJourney = null;
     viewerGuideNetworkDriveInput = null;
+    viewerGuideNetworkEvaluation = null;
     if (journey.plan.outcome === 'reached-nearest-stop') uni.showToast({ title: '目标不可达，已前往最近 Stop', icon: 'none' });
     return;
   }
@@ -12518,6 +12562,9 @@ function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney)
       state.grounded = true;
       state.lastGroundProbePointY = destination.y;
     }
+    resetMoveToCharacterMotionTelemetry(journey.actorNodeId, object);
+    resetProtagonistPoseState();
+    updateCharacterFollowCamera(0, { immediate: true });
     queueMicrotask(advance); return;
   }
   if (step.kind === 'physical-link') {
@@ -12525,13 +12572,44 @@ function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney)
     if (!destination) { activeViewerGuideNetworkJourney = null; return; }
     driveViewerGuideNetworkActor(journey, [destination], advance); return;
   }
-  const points = buildViewerGuideNetworkRoutePoints(step.routeNodeId, step.startDistanceM, step.endDistanceM, step.direction);
+  // Preview merges consecutive route slices that belong to the same authored
+  // traversal. Driving them separately makes every slice look like a final
+  // destination and forces a full settling stop between waypoints.
+  let endStepIndex = journey.stepIndex;
+  let endDistanceM = step.endDistanceM;
+  while (endStepIndex + 1 < journey.plan.steps.length) {
+    const next = journey.plan.steps[endStepIndex + 1];
+    if (
+      next?.kind !== 'route'
+      || next.routeNodeId !== step.routeNodeId
+      || next.direction !== step.direction
+      || next.viaBranch !== step.viaBranch
+      || Math.abs(next.startDistanceM - endDistanceM) > 1e-4
+    ) {
+      break;
+    }
+    endStepIndex += 1;
+    endDistanceM = next.endDistanceM;
+  }
+  const points = buildViewerGuideNetworkRoutePoints(
+    step.routeNodeId,
+    step.startDistanceM,
+    endDistanceM,
+    step.direction,
+  );
   if (!points) { activeViewerGuideNetworkJourney = null; return; }
-  driveViewerGuideNetworkActor(journey, points, advance);
+  driveViewerGuideNetworkActor(journey, points, () => {
+    journey.stepIndex = endStepIndex + 1;
+    executeViewerGuideNetworkStep(journey);
+  });
 }
 
 function beginViewerGuideNetworkJourney(plan: GuideRouteNetworkJourneyPlan, actorNodeId: string): void {
   activeViewerGuideNetworkJourney?.cancel?.();
+  viewerGuideNetworkEvaluation = evaluateGuideRouteStopNetwork({
+    iterNodes: () => previewNodeMap.values(),
+    nodeObjectMap,
+  });
   const journey: ActiveViewerGuideNetworkJourney = { plan, actorNodeId, stepIndex: 0, cancel: null };
   activeViewerGuideNetworkJourney = journey;
   characterPlayerControlNodeIdOverride.value = actorNodeId;
@@ -22293,6 +22371,21 @@ function getMoveToSubjectCurrentPose(subjectNodeId: string): { position: THREE.V
   };
 }
 
+function readMoveToSubjectCurrentPose(
+  subjectNodeId: string,
+  position: THREE.Vector3,
+  quaternion: THREE.Quaternion,
+): boolean {
+  const object = resolveMoveToSubjectObject(subjectNodeId);
+  if (!object) {
+    return false;
+  }
+  object.updateWorldMatrix(true, false);
+  object.getWorldPosition(position);
+  object.getWorldQuaternion(quaternion);
+  return true;
+}
+
 function setCharacterExactWorldOrientationOverride(
   subjectNodeId: string,
   worldQuaternion: THREE.Quaternion,
@@ -25825,7 +25918,14 @@ function updateCharacterFollowCamera(
         targetForward: placement.targetForward * (1 - frontCameraBlend),
       }
     : placement;
-  const characterSteeringActive = characterDesiredInputYaw !== null
+  const guideNetworkSteeringActive = viewerGuideNetworkDriveInput?.nodeId === controlledNodeId
+    && (
+      Math.abs(viewerGuideNetworkDriveInput.moveX) > 1e-3
+      || Math.abs(viewerGuideNetworkDriveInput.moveZ) > 1e-3
+      || Math.abs(viewerGuideNetworkDriveInput.turn) > 1e-4
+    );
+  const characterSteeringActive = guideNetworkSteeringActive
+    || characterDesiredInputYaw !== null
     || Math.abs(characterAuthorityInput.moveZ) > 1e-3
     || Math.abs(characterAuthorityInput.turn) > 1e-4;
   let characterCameraChaseHeadingSpeed = 0;
@@ -25927,7 +26027,7 @@ function updateCharacterFollowCamera(
         headingLerpSpeed: characterSteeringActive
           ? Math.max(characterCameraChaseHeadingSpeed, 1e-4)
           : SUMMER_AFTERNOON_CAMERA_INACTIVE_ROTATION_RATE_PER_SECOND,
-        targetLerpSpeed: isWeChatMiniProgram
+        targetLerpSpeed: !guideNetworkSteeringActive && isWeChatMiniProgram
           ? SUMMER_AFTERNOON_CAMERA_TARGET_LERP_MOBILE_RATE_PER_SECOND
           : SUMMER_AFTERNOON_CAMERA_TARGET_LERP_RATE_PER_SECOND,
         positionLerpSpeed: 0,
@@ -30034,6 +30134,10 @@ function startRenderLoop(
 
         syncGameplayInputBlockState();
         const deltaSeconds = frameRateResult.accumulatedDeltaSeconds;
+        // Guide Route steering shares the main render cadence. Running it in a
+        // second rAF loop adds another full-rate callback and lets camera and
+        // character updates observe stale input for a frame.
+        viewerGuideNetworkFrameDriver?.();
 
         if (debugEnabled.value) {
           updateDebugFps(deltaSeconds);

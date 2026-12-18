@@ -269,6 +269,16 @@ function openPlanningDialog() {
                       </span>
                     </template>
                   </v-list-item>
+                  <v-divider />
+                  <v-list-item
+                    class="menu-list-item"
+                    @click="handleMenuAction('SignboardCheckpoints')"
+                  >
+                    <template #prepend>
+                      <v-icon size="18">mdi-sign-direction</v-icon>
+                    </template>
+                    打卡点
+                  </v-list-item>
               </v-list>
             </v-menu>
             <v-btn

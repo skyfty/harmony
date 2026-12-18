@@ -22,7 +22,9 @@ import { type ProjectCreateParams } from '@/types/project-summary'
 import { createProjectWithDefaultScene } from '@/stores/useProjectCreation'
 import SceneExportDialog from '@/components/layout/SceneExportDialog.vue'
 import DeviceAdaptationRulesDialog from '@/components/layout/DeviceAdaptationRulesDialog.vue'
+import SignboardCheckpointsDialog from '@/components/layout/SignboardCheckpointsDialog.vue'
 import { PROJECT_MANAGER_OVERLAY_CLOSE_KEY } from '@/injectionKeys'
+import type { HierarchyRevealRequest } from '@/types/hierarchy-reveal-request'
 import { useAuthStore } from '@/stores/authStore'
 import { isLocalEditEnabled } from '@/utils/localEdit'
 import type {
@@ -148,6 +150,9 @@ const panelPlacement = computed<PanelPlacementState>(() => {
 const isSceneManagerOpen = ref(false)
 const isPublishDialogOpen = ref(false)
 const isDeviceAdaptationRulesDialogOpen = ref(false)
+const isSignboardCheckpointsDialogOpen = ref(false)
+const hierarchyRevealRequest = ref<HierarchyRevealRequest | null>(null)
+let hierarchyRevealRequestId = 0
 const isExporting = ref(false)
 const exportProgress = ref(0)
 const exportProgressMessage = ref('')
@@ -1809,8 +1814,23 @@ async function exportCurrentScene() {
   URL.revokeObjectURL(url)
 }
 
+function handleLocateSignboardCheckpoint(nodeId: string) {
+  if (!sceneStore.getNodeById(nodeId)) {
+    return
+  }
+  sceneStore.setPanelVisibility('hierarchy', true)
+  sceneStore.setSelection([nodeId], { primaryId: nodeId })
+  hierarchyRevealRequest.value = {
+    nodeId,
+    requestId: ++hierarchyRevealRequestId,
+  }
+}
+
 async function handleAction(action: string) {
   switch (action) {
+    case 'SignboardCheckpoints':
+      isSignboardCheckpointsDialogOpen.value = true
+      break
     case 'SceneDeviceAdaptation':
       isDeviceAdaptationRulesDialogOpen.value = true
       break
@@ -2534,6 +2554,7 @@ onBeforeUnmount(() => {
         <section v-if="showHierarchyDocked" class="panel hierarchy-panel">
           <HierarchyPanel
             :floating="false"
+            :reveal-request="hierarchyRevealRequest"
             @collapse="hierarchyOpen = false"
             @toggle-placement="togglePanelPlacement('hierarchy')"
             @activate-house-rig="activateHouseRigFromHierarchy"
@@ -2595,6 +2616,7 @@ onBeforeUnmount(() => {
           <div v-if="showHierarchyFloating" class="floating-panel hierarchy-floating">
             <HierarchyPanel
               :floating="true"
+              :reveal-request="hierarchyRevealRequest"
               @collapse="hierarchyOpen = false"
               @toggle-placement="togglePanelPlacement('hierarchy')"
               @activate-house-rig="activateHouseRigFromHierarchy"
@@ -2755,6 +2777,10 @@ onBeforeUnmount(() => {
       @cancel="handlePublishDialogCancel"
     />
     <DeviceAdaptationRulesDialog v-model="isDeviceAdaptationRulesDialogOpen" />
+    <SignboardCheckpointsDialog
+      v-model="isSignboardCheckpointsDialogOpen"
+      @locate="handleLocateSignboardCheckpoint"
+    />
 
     <v-dialog
       v-model="isExportDiagnosticsDialogOpen"

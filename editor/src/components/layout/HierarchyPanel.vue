@@ -14,6 +14,7 @@ import { useUiStore } from '@/stores/uiStore'
 import { useBuildToolsStore } from '@/stores/buildToolsStore'
 import { ASSET_DRAG_MIME } from '@/components/editor/constants'
 import type { HierarchyTreeItem } from '@/types/hierarchy-tree-item'
+import type { HierarchyRevealRequest } from '@/types/hierarchy-reveal-request'
 import type { ProjectAsset } from '@/types/project-asset'
 import type { SceneNode } from '@schema/core'
 import { isLightweightImportNode } from '@schema/core'
@@ -31,7 +32,10 @@ import {
   type SceneAssetReferenceSummary,
 } from '@/utils/sceneAssetDiagnostics'
 
-const props = defineProps<{ floating?: boolean }>()
+const props = defineProps<{
+  floating?: boolean
+  revealRequest?: HierarchyRevealRequest | null
+}>()
 
 const emit = defineEmits<{
   (event: 'collapse'): void
@@ -2093,6 +2097,20 @@ async function revealSelectedNodeInHierarchy() {
   }
   await revealNodeInHierarchy(nodeId)
 }
+
+watch(
+  () => props.revealRequest?.requestId,
+  async () => {
+    const request = props.revealRequest
+    if (!request || !sceneStore.getNodeById(request.nodeId)) {
+      return
+    }
+    clearAndHideSearch()
+    await nextTick()
+    await revealNodeInHierarchy(request.nodeId)
+  },
+  { immediate: true },
+)
 
 function handleAssetReferenceResultClick(result: AssetReferenceSearchResult) {
   if (!result.nodeId) {
