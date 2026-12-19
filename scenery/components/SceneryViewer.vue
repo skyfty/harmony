@@ -391,7 +391,11 @@
         </view>
       </view>
       <view
-        v-if="autoTourMotionIndicator.visible && !watchExclusiveUiActive"
+        v-if="
+          autoTourMotionIndicator.visible
+          && !watchExclusiveUiActive
+          && (!viewerTransientPrompt || viewerTransientPrompt.kind === 'punch')
+        "
         class="viewer-auto-tour-motion-indicator"
         :class="`viewer-auto-tour-motion-indicator--${autoTourMotionIndicator.phase}`"
         role="status"
@@ -419,7 +423,11 @@
         class="viewer-transient-prompt-layer"
         aria-live="polite"
       >
-        <view class="viewer-transient-prompt viewer-success-prompt" role="status">
+        <view
+          v-if="viewerTransientPrompt.kind === 'punch'"
+          class="viewer-transient-prompt viewer-success-prompt"
+          role="status"
+        >
           <text class="viewer-success-prompt__eyebrow">{{ viewerTransientPrompt.eyebrow }}</text>
           <text class="viewer-success-prompt__title">{{ viewerTransientPrompt.title }}</text>
           <view class="viewer-success-prompt__divider" aria-hidden="true">
@@ -430,6 +438,9 @@
           <view class="viewer-success-prompt__status">
             <text class="viewer-success-prompt__status-text">{{ viewerTransientPrompt.status }}</text>
           </view>
+        </view>
+        <view v-else class="viewer-auto-tour-transient-status" role="status">
+          <text class="viewer-auto-tour-transient-status__text">{{ viewerTransientPrompt.message }}</text>
         </view>
       </view>
       <view
@@ -4261,7 +4272,6 @@ function beginAutoTourNotice(
   const notice = autoTourNoticeTracker.begin(key);
   autoTourMotionSessionActive.value = true;
   autoTourPaused.value = false;
-  viewerTransientPromptScheduler.submitTourNotice(notice);
   return notice;
 }
 
@@ -32949,6 +32959,32 @@ onUnmounted(() => {
   animation: none;
 }
 
+.viewer-auto-tour-transient-status {
+  position: absolute;
+  bottom: calc(88px + var(--viewer-safe-area-bottom, 0px));
+  left: 50%;
+  padding: 8rpx 12rpx;
+  box-sizing: border-box;
+  color: #effff9;
+  font-size: 30rpx;
+  font-weight: 800;
+  letter-spacing: 4rpx;
+  line-height: 1.25;
+  text-align: center;
+  text-shadow:
+    0 2rpx 7rpx rgba(3, 43, 45, 0.82),
+    0 0 18rpx rgba(94, 238, 211, 0.52);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  animation: viewer-auto-tour-indicator-enter 300ms cubic-bezier(0.2, 0.9, 0.25, 1.1) both;
+  pointer-events: none;
+}
+
+.viewer-auto-tour-transient-status__text {
+  display: block;
+  animation: viewer-auto-tour-indicator-text-glow 1.6s ease-in-out infinite;
+}
+
 @keyframes viewer-auto-tour-indicator-enter {
   from {
     opacity: 0;
@@ -33109,6 +33145,8 @@ onUnmounted(() => {
   .viewer-success-prompt__status,
   .viewer-auto-tour-motion-indicator,
   .viewer-auto-tour-motion-indicator__label,
+  .viewer-auto-tour-transient-status,
+  .viewer-auto-tour-transient-status__text,
   .viewer-auto-tour-motion-indicator__orbit,
   .viewer-auto-tour-motion-indicator__wave,
   .viewer-auto-tour-motion-indicator__core {
