@@ -48,6 +48,7 @@ interface SignboardVisibilityCacheEntry {
   anchorPosition: THREE.Vector3
   checkedGeneration: number
   anchorChangedAtMs: number
+  inFrustum: boolean
   visible: boolean
 }
 
@@ -226,6 +227,11 @@ function resolveSignboardVisibilityMap(params: {
       signboardVisibilityCache.delete(nodeId)
       cached = undefined
     }
+    const inFrustum = isSignboardNodeInCameraFrustum(
+      object,
+      signboardAnchorScratch,
+      params.camera,
+    )
     if (cached) {
       if (
         cached.anchorPosition.distanceToSquared(signboardAnchorScratch)
@@ -234,27 +240,41 @@ function resolveSignboardVisibilityMap(params: {
         cached.anchorPosition.copy(signboardAnchorScratch)
         cached.anchorChangedAtMs = nowMs
         cached.checkedGeneration = -1
+        cached.inFrustum = false
       }
-      visibilityByNodeId.set(nodeId, cached.visible)
-    } else {
-      visibilityByNodeId.set(nodeId, false)
     }
-
-    if (scheduling.moving || !scheduling.settled) {
+    if (!inFrustum) {
+      visibilityByNodeId.set(nodeId, false)
       return
     }
     if (
       cached
+      && cached.inFrustum
       && cached.checkedGeneration === scheduling.generation
     ) {
+      visibilityByNodeId.set(nodeId, cached.visible)
       return
     }
+
+    // Frustum membership is cheap and is refreshed every frame. The occlusion
+    // raycast is deliberately deferred while the camera moves because it walks
+    // the scene bounds and BVH data. Keep newly in-view cards visible during that
+    // window while preserving a previously confirmed occlusion result.
     if (
-      cached
-      && nowMs - cached.anchorChangedAtMs < SIGNBOARD_VISIBILITY_SETTLE_MS
+      scheduling.moving
+      || !scheduling.settled
+      || (
+        cached
+        && nowMs - cached.anchorChangedAtMs < SIGNBOARD_VISIBILITY_SETTLE_MS
+      )
     ) {
+      visibilityByNodeId.set(
+        nodeId,
+        !(cached && !cached.visible && cached.inFrustum),
+      )
       return
     }
+    visibilityByNodeId.set(nodeId, true)
     pending.push({
       nodeId,
       object,
@@ -276,18 +296,6 @@ function resolveSignboardVisibilityMap(params: {
     ))
     .slice(0, SIGNBOARD_VISIBILITY_QUERY_BUDGET)
     .forEach((entry) => {
-      if (!isSignboardNodeInCameraFrustum(entry.object, entry.anchorPosition, params.camera)) {
-        signboardVisibilityCache.set(entry.nodeId, {
-          object: entry.object,
-          anchorPosition: entry.anchorPosition,
-          checkedGeneration: scheduling.generation,
-          anchorChangedAtMs: nowMs,
-          visible: false,
-        })
-        visibilityByNodeId.set(entry.nodeId, false)
-        return
-      }
-
       let visible = true
       try {
         visible = evaluateSignboardNodeVisibility(
@@ -304,6 +312,7 @@ function resolveSignboardVisibilityMap(params: {
         anchorPosition: entry.anchorPosition,
         checkedGeneration: scheduling.generation,
         anchorChangedAtMs: nowMs,
+        inFrustum: true,
         visible,
       })
       visibilityByNodeId.set(entry.nodeId, visible)
@@ -716,6 +725,9 @@ export function syncSignboardBillboards(params: {
     distanceMeters: number
     showLabel: boolean
     showDistance: boolean
+    nearHideDistance: number
+    directionGuidanceMinDistance: number
+    cardVisible: boolean
   }> = []
 
   for (const [nodeId, entry] of signboardEntries) {
@@ -745,19 +757,22 @@ export function syncSignboardBillboards(params: {
     if (
       !displayOptions.showDirectionGuidance
       || !object
-      || !nodeVisibleForCamera
       || !isSignboardObjectEffectivelyVisible(object)
     ) {
       return
     }
     resolveSignboardBillboardAnchor(object, signboardAnchorScratch)
+    const distanceMeters = signboardAnchorScratch.distanceTo(resolvedDistanceReference)
     guidanceCandidates.push({
       nodeId,
       label: resolveLabel(nodeId),
       anchorWorld: signboardAnchorScratch.clone(),
-      distanceMeters: signboardAnchorScratch.distanceTo(resolvedDistanceReference),
+      distanceMeters,
       showLabel: displayOptions.showLabel,
       showDistance: displayOptions.showDistance,
+      nearHideDistance: displayOptions.nearHideDistance,
+      directionGuidanceMinDistance: displayOptions.directionGuidanceMinDistance,
+      cardVisible: nodeVisibleForCamera && distanceMeters <= SIGNBOARD_MAX_DISTANCE,
     })
   })
 

@@ -5,8 +5,11 @@ import {
   cloneSignboardComponentProps,
 } from '@schema/components/definitions/signboardComponent'
 import {
+  SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
+  SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX,
   SIGNBOARD_NEAR_HIDE_DISTANCE,
   SIGNBOARD_NEAR_HIDE_DISTANCE_MAX,
+  resolveSignboardDirectionGuidanceMinDistance,
   resolveSignboardNearHideDistance,
 } from '@schema/overlay'
 
@@ -20,6 +23,7 @@ describe('Signboard component display props', () => {
       showDirectionGuidance: true,
       hideWhenNotVisible: true,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
+      directionGuidanceMinDistance: SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
     })
   })
 
@@ -32,6 +36,7 @@ describe('Signboard component display props', () => {
       showDirectionGuidance: false,
       hideWhenNotVisible: false,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
+      directionGuidanceMinDistance: 24.5,
     })).toEqual({
       label: 'Lookout',
       showLabel: false,
@@ -40,6 +45,7 @@ describe('Signboard component display props', () => {
       showDirectionGuidance: false,
       hideWhenNotVisible: false,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
+      directionGuidanceMinDistance: 24.5,
     })
   })
 
@@ -59,5 +65,34 @@ describe('Signboard component display props', () => {
     expect(resolveSignboardNearHideDistance(12.5)).toBe(12.5)
     expect(resolveSignboardNearHideDistance(SIGNBOARD_NEAR_HIDE_DISTANCE_MAX + 10))
       .toBe(SIGNBOARD_NEAR_HIDE_DISTANCE_MAX)
+  })
+
+  it('normalizes the direction guidance threshold into its supported range', () => {
+    expect(resolveSignboardDirectionGuidanceMinDistance(undefined))
+      .toBe(SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE)
+    expect(resolveSignboardDirectionGuidanceMinDistance(''))
+      .toBe(SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE)
+    expect(resolveSignboardDirectionGuidanceMinDistance('not-a-number'))
+      .toBe(SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE)
+    expect(resolveSignboardDirectionGuidanceMinDistance(-4)).toBe(0)
+    expect(resolveSignboardDirectionGuidanceMinDistance('12.5')).toBe(12.5)
+    expect(resolveSignboardDirectionGuidanceMinDistance(120)).toBe(120)
+    expect(resolveSignboardDirectionGuidanceMinDistance(
+      SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX + 10,
+    )).toBe(SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX)
+  })
+
+  it('preserves an independent direction guidance threshold per component', () => {
+    const first = clampSignboardComponentProps({
+      label: 'First',
+      directionGuidanceMinDistance: 10,
+    })
+    const second = clampSignboardComponentProps({
+      label: 'Second',
+      directionGuidanceMinDistance: 85.5,
+    })
+
+    expect(first.directionGuidanceMinDistance).toBe(10)
+    expect(second.directionGuidanceMinDistance).toBe(85.5)
   })
 })

@@ -3,8 +3,11 @@ import { Component, type ComponentRuntimeContext } from '../Component'
 import { componentManager, type ComponentDefinition } from '../componentManager'
 import type { SceneNode, SceneNodeComponentState } from '../../index'
 import {
+  SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
+  SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX,
   SIGNBOARD_NEAR_HIDE_DISTANCE,
   SIGNBOARD_NEAR_HIDE_DISTANCE_MAX,
+  resolveSignboardDirectionGuidanceMinDistance,
   resolveSignboardNearHideDistance,
   type SignboardPresentationOptions,
 } from '../../signboardOverlay'
@@ -26,6 +29,9 @@ export function clampSignboardComponentProps(
     showDirectionGuidance: props?.showDirectionGuidance !== false,
     hideWhenNotVisible: props?.hideWhenNotVisible !== false,
     nearHideDistance: resolveSignboardNearHideDistance(props?.nearHideDistance),
+    directionGuidanceMinDistance: resolveSignboardDirectionGuidanceMinDistance(
+      props?.directionGuidanceMinDistance,
+    ),
   }
 }
 
@@ -38,6 +44,9 @@ export function cloneSignboardComponentProps(props: SignboardComponentProps): Si
     showDirectionGuidance: props.showDirectionGuidance !== false,
     hideWhenNotVisible: props.hideWhenNotVisible !== false,
     nearHideDistance: resolveSignboardNearHideDistance(props.nearHideDistance),
+    directionGuidanceMinDistance: resolveSignboardDirectionGuidanceMinDistance(
+      props.directionGuidanceMinDistance,
+    ),
   }
 }
 
@@ -101,6 +110,14 @@ const signboardComponentDefinition: ComponentDefinition<SignboardComponentProps>
         { kind: 'boolean', key: 'showDistance', label: 'Show Distance' },
         { kind: 'boolean', key: 'showPunchBadge', label: 'Show Completion Badge' },
         { kind: 'boolean', key: 'showDirectionGuidance', label: 'Show Direction Guidance' },
+        {
+          kind: 'number',
+          key: 'directionGuidanceMinDistance',
+          label: 'Direction Guidance Min Distance (m)',
+          min: 0,
+          max: SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX,
+          step: 0.5,
+        },
         { kind: 'boolean', key: 'hideWhenNotVisible', label: 'Hide When Not Visible' },
         {
           kind: 'number',
@@ -125,6 +142,7 @@ const signboardComponentDefinition: ComponentDefinition<SignboardComponentProps>
       showDirectionGuidance: true,
       hideWhenNotVisible: true,
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
+      directionGuidanceMinDistance: SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
     }
   },
   createInstance(context) {
@@ -148,6 +166,8 @@ export function createSignboardComponentState(
     showDirectionGuidance: overrides?.showDirectionGuidance ?? defaults.showDirectionGuidance,
     hideWhenNotVisible: overrides?.hideWhenNotVisible ?? defaults.hideWhenNotVisible,
     nearHideDistance: overrides?.nearHideDistance ?? defaults.nearHideDistance,
+    directionGuidanceMinDistance:
+      overrides?.directionGuidanceMinDistance ?? defaults.directionGuidanceMinDistance,
   })
   return {
     id: options.id ?? '',

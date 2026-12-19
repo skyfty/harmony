@@ -5,6 +5,8 @@ type Vector3Like = { x: number; y: number; z: number }
 
 export const SIGNBOARD_WORLD_Y_OFFSET = 0.35
 export const SIGNBOARD_MAX_DISTANCE = 120
+export const SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE = 10
+export const SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX = SIGNBOARD_MAX_DISTANCE
 export const SIGNBOARD_FADE_START_DISTANCE = 78
 export const SIGNBOARD_FULL_SCALE_DISTANCE = 10
 export const SIGNBOARD_CLOSE_FADE_DISTANCE = 3
@@ -42,6 +44,7 @@ export interface SignboardDisplayOptions {
 
 export interface SignboardPresentationOptions extends SignboardDisplayOptions {
   nearHideDistance: number
+  directionGuidanceMinDistance: number
 }
 
 export const DEFAULT_SIGNBOARD_DISPLAY_OPTIONS: Readonly<SignboardDisplayOptions> = Object.freeze({
@@ -55,6 +58,7 @@ export const DEFAULT_SIGNBOARD_DISPLAY_OPTIONS: Readonly<SignboardDisplayOptions
 export const DEFAULT_SIGNBOARD_PRESENTATION_OPTIONS: Readonly<SignboardPresentationOptions> = Object.freeze({
   ...DEFAULT_SIGNBOARD_DISPLAY_OPTIONS,
   nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
+  directionGuidanceMinDistance: SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
 })
 
 export interface SignboardOverlayPlacement {
@@ -112,6 +116,9 @@ export interface SignboardGuidanceCandidate {
   showDistance?: boolean
   estimatedWidthPx?: number
   estimatedHeightPx?: number
+  nearHideDistance?: number
+  directionGuidanceMinDistance?: number
+  cardVisible?: boolean
 }
 
 export interface SignboardGuidanceEntry {
@@ -165,6 +172,7 @@ const signboardVisibilityDirection = new THREE.Vector3()
 const signboardVisibilityRaycaster = new THREE.Raycaster()
 const SIGNBOARD_OCCLUSION_DISTANCE_BIAS = 0.15
 const SIGNBOARD_OCCLUSION_MIN_OPACITY = 0.5
+const SIGNBOARD_GUIDANCE_CARD_POINTER_OFFSET_PX = 44
 
 function copyVector3(target: THREE.Vector3, source: THREE.Vector3 | Vector3Like): THREE.Vector3 {
   target.set(source.x, source.y, source.z)
@@ -200,6 +208,21 @@ export function resolveSignboardNearHideDistance(value: unknown): number {
     return SIGNBOARD_NEAR_HIDE_DISTANCE
   }
   return Math.min(Math.max(parsed, 0), SIGNBOARD_NEAR_HIDE_DISTANCE_MAX)
+}
+
+export function resolveSignboardDirectionGuidanceMinDistance(value: unknown): number {
+  if (
+    value === undefined
+    || value === null
+    || (typeof value === 'string' && value.trim().length === 0)
+  ) {
+    return SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE
+  }
+  const parsed = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(parsed)) {
+    return SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE
+  }
+  return Math.min(Math.max(parsed, 0), SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX)
 }
 
 export function computeSignboardDistancePresentation(
@@ -740,10 +763,10 @@ function resolveGuidanceMarkerDimensions(
   candidate: SignboardGuidanceCandidate,
   viewportWidth: number,
   insets: SignboardGuidanceInsets,
+  showLabel = candidate.showLabel !== false,
+  showDistance = candidate.showDistance !== false,
 ): { width: number; height: number } {
   const availableWidth = Math.max(1, viewportWidth - insets.left - insets.right)
-  const showLabel = candidate.showLabel !== false
-  const showDistance = candidate.showDistance !== false
   const estimatedWidth = Number.isFinite(candidate.estimatedWidthPx)
     ? candidate.estimatedWidthPx ?? 0
     : !showLabel && !showDistance
@@ -1106,7 +1129,8 @@ export function computeSignboardGuidanceEntries(params: {
     bottom: normalizeGuidanceInset(params.safeArea?.bottom ?? defaultInset),
     left: normalizeGuidanceInset(params.safeArea?.left ?? defaultInset),
   }
-  const maxDistance = params.maxDistance ?? SIGNBOARD_MAX_DISTANCE
+  const fallbackMinDistance = params.maxDistance
+    ?? SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE
   const requestedMaxEntries = params.maxEntries ?? SIGNBOARD_GUIDANCE_MAX_ENTRIES
   const maxEntries = Number.isFinite(requestedMaxEntries)
     ? Math.max(0, Math.floor(requestedMaxEntries))
@@ -1147,27 +1171,52 @@ export function computeSignboardGuidanceEntries(params: {
     ) {
       continue
     }
-    const presentation = computeSignboardDistancePresentation(candidate.distanceMeters)
+    const presentation = computeSignboardDistancePresentation(
+      candidate.distanceMeters,
+      candidate.nearHideDistance,
+    )
     if (!presentation.visible) {
       continue
     }
-    const showLabel = candidate.showLabel !== false
-    const showDistance = candidate.showDistance !== false
+    const showCardPointer = candidate.cardVisible === true
+      && candidate.distanceMeters <= SIGNBOARD_MAX_DISTANCE
+    const showLabel = candidate.showLabel !== false && !showCardPointer
+    const showDistance = candidate.showDistance !== false && !showCardPointer
 
     if (
       guidanceProjected.x < -1
       || guidanceProjected.x > 1
       || guidanceProjected.y < -1
       || guidanceProjected.y > 1
-      || candidate.distanceMeters <= maxDistance
+      || candidate.distanceMeters <= resolveSignboardDirectionGuidanceMinDistance(
+        candidate.directionGuidanceMinDistance ?? fallbackMinDistance,
+      )
     ) {
       continue
     }
     seenNodeIds.add(candidate.nodeId)
 
-    const { width, height } = resolveGuidanceMarkerDimensions(candidate, viewportWidth, insets)
-    const rawX = (guidanceProjected.x * 0.5 + 0.5) * viewportWidth
-    const rawY = (1 - (guidanceProjected.y * 0.5 + 0.5)) * viewportHeight
+    const { width, height } = resolveGuidanceMarkerDimensions(
+      candidate,
+      viewportWidth,
+      insets,
+      showLabel,
+      showDistance,
+    )
+    const projectedX = (guidanceProjected.x * 0.5 + 0.5) * viewportWidth
+    const projectedY = (1 - (guidanceProjected.y * 0.5 + 0.5)) * viewportHeight
+    const rawX = showCardPointer
+      ? Math.min(
+          Math.max(projectedX, insets.left + width / 2),
+          viewportWidth - insets.right - width / 2,
+        )
+      : projectedX
+    const rawY = showCardPointer
+      ? Math.max(
+          insets.top + height / 2,
+          projectedY - SIGNBOARD_GUIDANCE_CARD_POINTER_OFFSET_PX,
+        )
+      : projectedY
     guidanceCameraSpace
       .set(candidate.anchorWorld.x, candidate.anchorWorld.y, candidate.anchorWorld.z)
       .applyMatrix4(params.camera.matrixWorldInverse)

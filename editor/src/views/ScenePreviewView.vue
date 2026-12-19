@@ -605,6 +605,7 @@ import {
   computePurposeOverlayPlacement,
   resolvePurposeOverlayAnchorWorldPosition,
   resolvePurposeOverlayPlacements,
+  resolveSignboardDirectionGuidanceMinDistance,
   resolveSignboardNearHideDistance,
   type PurposeOverlayPlacement,
   type SignboardGuidanceEntry,
@@ -4070,6 +4071,9 @@ function resolveSceneSignboardPresentationOptions(nodeId: string): SignboardPres
 		showDirectionGuidance: signboardState?.props?.showDirectionGuidance !== false,
 		hideWhenNotVisible: signboardState?.props?.hideWhenNotVisible !== false,
 		nearHideDistance: resolveSignboardNearHideDistance(signboardState?.props?.nearHideDistance),
+		directionGuidanceMinDistance: resolveSignboardDirectionGuidanceMinDistance(
+			signboardState?.props?.directionGuidanceMinDistance,
+		),
 	}
 }
 

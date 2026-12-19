@@ -1714,7 +1714,10 @@ import type {
   SignboardGuidanceEntry,
   SignboardPresentationOptions,
 } from '@harmony/schema/overlay';
-import { resolveSignboardNearHideDistance } from '@harmony/schema/overlay';
+import {
+  resolveSignboardDirectionGuidanceMinDistance,
+  resolveSignboardNearHideDistance,
+} from '@harmony/schema/overlay';
 import {
   addBehaviorRuntimeListener,
   getBehaviorNodeVisible,
@@ -10074,6 +10077,9 @@ function resolveSceneSignboardPresentationOptions(nodeId: string): SignboardPres
     showDirectionGuidance: signboardState?.props?.showDirectionGuidance !== false,
     hideWhenNotVisible: signboardState?.props?.hideWhenNotVisible !== false,
     nearHideDistance: resolveSignboardNearHideDistance(signboardState?.props?.nearHideDistance),
+    directionGuidanceMinDistance: resolveSignboardDirectionGuidanceMinDistance(
+      signboardState?.props?.directionGuidanceMinDistance,
+    ),
   };
 }
 
@@ -30457,13 +30463,17 @@ function startRenderLoop(
           : Date.now();
         const cameraFrameSnapshot = refreshCameraFrameSnapshot(camera, instancingNow);
         const shouldSyncOverlayUi = shouldRunOverlaySync(cameraFrameSnapshot);
-        let overlayReference: ReturnType<typeof resolvePunchBadgeReference> | null = null;
+        const overlayReference = resolvePunchBadgeReference(camera, cameraFrameSnapshot);
         if (shouldSyncOverlayUi) {
-          overlayReference = resolvePunchBadgeReference(camera, cameraFrameSnapshot);
           updatePunchBadgeOverlayEntries(camera, deltaSeconds, overlayReference);
-          syncSceneSignboardsWithReference(overlayReference);
           updatePurposeControlsPlacement(camera);
         }
+        // Signboards are screen-space HUD elements. Updating them on the
+        // throttled background-overlay cadence makes their projection visibly
+        // step behind the per-frame camera motion. Canvas text redraws remain
+        // throttled inside syncSignboardBillboards; only placement follows
+        // every rendered frame.
+        syncSceneSignboardsWithReference(overlayReference);
         markPerformanceStage('behaviorAndOverlayPlacement');
         applyFogSettings(activeEnvironmentSettings, camera);
         ensureSlowroadsEnvironmentRuntime();
@@ -32887,6 +32897,7 @@ onUnmounted(() => {
   transform: translate(-50%, -50%);
   box-sizing: border-box;
   transition: opacity 0.12s ease;
+  will-change: transform, opacity;
 }
 
 .viewer-signboard-guidance__float {

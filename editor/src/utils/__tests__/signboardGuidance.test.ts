@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   SIGNBOARD_CARD_FAR_OPACITY,
   SIGNBOARD_CARD_FAR_SCALE,
+  SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
   SIGNBOARD_GUIDANCE_MIN_OPACITY,
   SIGNBOARD_GUIDANCE_MIN_SCALE,
   SIGNBOARD_MAX_DISTANCE,
@@ -374,28 +375,90 @@ describe('Signboard visibility scheduling', () => {
 })
 
 describe('Signboard guidance overlay', () => {
-  it('keeps visible nearby targets in the existing card mode', () => {
+  it('shows an arrow-only pointer for visible cards beyond the default 10 m threshold', () => {
     const anchor = new THREE.Vector3(0, 2, -50)
     expect(isSignboardAnchorInView(anchor, createCamera())).toBe(true)
-    expect(resolve([candidate('near', 0, 2, -50, 50)])).toEqual([])
+    const [entry] = resolve([{
+      ...candidate('near', 0, 2, -50, 50),
+      cardVisible: true,
+    }])
+
+    expect(entry).toMatchObject({
+      nodeId: 'near',
+      arrowAngleDeg: 0,
+      showLabel: false,
+      showDistance: false,
+      estimatedWidthPx: 48,
+    })
+    expect(entry?.anchorXPercent).toBeCloseTo(50, 4)
+    expect(entry?.xPercent).toBeCloseTo(50, 4)
+    expect(entry?.yPercent).toBeLessThan(50)
   })
 
-  it('handles the card-to-guidance boundary at 120 m', () => {
+  it('uses a strict default direction threshold at 10 m', () => {
     expect(resolve([
-      candidate('card-boundary', 0, 2, -SIGNBOARD_MAX_DISTANCE, SIGNBOARD_MAX_DISTANCE),
+      candidate(
+        'at-threshold',
+        0,
+        2,
+        -SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
+        SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
+      ),
     ])).toEqual([])
 
     const entries = resolve([
-      candidate('guidance-boundary', 0, 2, -SIGNBOARD_MAX_DISTANCE - 0.01, SIGNBOARD_MAX_DISTANCE + 0.01),
+      candidate(
+        'beyond-threshold',
+        0,
+        2,
+        -SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE - 0.01,
+        SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE + 0.01,
+      ),
     ])
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({
-      nodeId: 'guidance-boundary',
+      nodeId: 'beyond-threshold',
     })
     expect(entries[0]?.anchorXPercent).toBeCloseTo(50, 4)
     expect(entries[0]?.anchorYPercent).toBeCloseTo(50, 4)
-    expect(entries[0]?.opacity).toBeLessThan(SIGNBOARD_CARD_FAR_OPACITY)
-    expect(entries[0]?.scale).toBeLessThan(SIGNBOARD_CARD_FAR_SCALE)
+  })
+
+  it('uses each signboard direction threshold independently', () => {
+    const entries = resolve([
+      {
+        ...candidate('early', 0, 2, -50, 50),
+        directionGuidanceMinDistance: 20,
+      },
+      {
+        ...candidate('late', 20, 2, -50, 50),
+        directionGuidanceMinDistance: 60,
+      },
+    ])
+
+    expect(entries.map((entry) => entry.nodeId)).toEqual(['early'])
+  })
+
+  it('uses explicit compute options as fallback and candidate values as overrides', () => {
+    const entries = computeSignboardGuidanceEntries({
+      candidates: [
+        {
+          ...candidate('explicit-override', 0, 2, -50, 50),
+          directionGuidanceMinDistance: 20,
+        },
+        candidate('fallback-below', -10, 2, -50, 50),
+        candidate('fallback-above', 10, 2, -80, 80),
+      ],
+      camera: createCamera(),
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      safeArea: VIEWPORT.safeArea,
+      maxDistance: 75,
+    })
+
+    expect(entries.map((entry) => entry.nodeId)).toEqual([
+      'explicit-override',
+      'fallback-above',
+    ])
   })
 
   it('carries per-signboard content visibility into guidance entries', () => {
@@ -531,6 +594,14 @@ describe('Signboard guidance overlay', () => {
 
   it('does not show an offscreen marker inside the near hide radius', () => {
     expect(resolve([candidate('near-offscreen', 100, 2, -6, 7)])).toEqual([])
+  })
+
+  it('still respects the per-signboard near hide distance when the pointer threshold is zero', () => {
+    expect(resolve([{
+      ...candidate('near-hidden', 0, 2, -11, 11),
+      nearHideDistance: 12,
+      directionGuidanceMinDistance: 0,
+    }])).toEqual([])
   })
 
   it('does not show far targets outside the current camera viewport', () => {

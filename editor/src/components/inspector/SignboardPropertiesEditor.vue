@@ -4,8 +4,11 @@ import type { SceneNodeComponentState } from '@schema/core'
 import { useSceneStore } from '@/stores/sceneStore'
 import { SIGNBOARD_COMPONENT_TYPE, type SignboardComponentProps } from '@schema/components'
 import {
+  SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE,
+  SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX,
   SIGNBOARD_NEAR_HIDE_DISTANCE,
   SIGNBOARD_NEAR_HIDE_DISTANCE_MAX,
+  resolveSignboardDirectionGuidanceMinDistance,
   resolveSignboardNearHideDistance,
   type SignboardDisplayOptions,
 } from '@schema/overlay'
@@ -26,8 +29,13 @@ const signboardComponent = computed(() => {
 
 const localLabel = ref('')
 const localNearHideDistance = ref(String(SIGNBOARD_NEAR_HIDE_DISTANCE))
+const localDirectionGuidanceMinDistance = ref(String(SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE))
 
 function formatNearHideDistance(value: number): string {
+  return String(Number(value.toFixed(2)))
+}
+
+function formatDirectionGuidanceMinDistance(value: number): string {
   return String(Number(value.toFixed(2)))
 }
 
@@ -37,6 +45,9 @@ watch(
     localLabel.value = componentProps?.label ?? ''
     localNearHideDistance.value = formatNearHideDistance(
       resolveSignboardNearHideDistance(componentProps?.nearHideDistance),
+    )
+    localDirectionGuidanceMinDistance.value = formatDirectionGuidanceMinDistance(
+      resolveSignboardDirectionGuidanceMinDistance(componentProps?.directionGuidanceMinDistance),
     )
   },
   { immediate: true, deep: true },
@@ -84,6 +95,25 @@ function handleNearHideSubmit() {
     return
   }
   updateProps({ nearHideDistance: normalized })
+}
+
+function handleDirectionGuidanceMinDistanceInput(value: string) {
+  localDirectionGuidanceMinDistance.value = value
+}
+
+function handleDirectionGuidanceMinDistanceSubmit() {
+  const component = signboardComponent.value
+  if (!component) {
+    return
+  }
+  const normalized = resolveSignboardDirectionGuidanceMinDistance(
+    localDirectionGuidanceMinDistance.value,
+  )
+  localDirectionGuidanceMinDistance.value = formatDirectionGuidanceMinDistance(normalized)
+  if (component.props.directionGuidanceMinDistance === normalized) {
+    return
+  }
+  updateProps({ directionGuidanceMinDistance: normalized })
 }
 
 </script>
@@ -156,10 +186,26 @@ function handleNearHideSubmit() {
         :disabled="props.disabled"
         @update:model-value="handleDisplayToggle('showDirectionGuidance', $event)"
       />
+      <v-text-field
+        :model-value="localDirectionGuidanceMinDistance"
+        label="Direction Guidance Min Distance (m)"
+        hint="Pointers appear beyond this distance; 0 adds no threshold (Near Hide still applies)"
+        :min="0"
+        :max="SIGNBOARD_DIRECTION_GUIDANCE_MIN_DISTANCE_MAX"
+        step="0.5"
+        type="number"
+        persistent-hint
+        density="compact"
+        variant="underlined"
+        :disabled="props.disabled || signboardComponent?.props.showDirectionGuidance === false"
+        @update:modelValue="handleDirectionGuidanceMinDistanceInput"
+        @blur="handleDirectionGuidanceMinDistanceSubmit"
+        @keydown.enter.prevent="handleDirectionGuidanceMinDistanceSubmit"
+      />
       <v-switch
         :model-value="signboardComponent?.props.hideWhenNotVisible !== false"
         label="Hide When Not Visible"
-        messages="Hides all signboard content when the node leaves the view or is occluded."
+        messages="Hides the world-space signboard when it leaves view or is occluded. Direction guidance is not affected."
         persistent-hint
         color="primary"
         density="compact"

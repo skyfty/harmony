@@ -34,6 +34,7 @@ function createNode(
               showDirectionGuidance: true,
               hideWhenNotVisible: true,
               nearHideDistance: 0,
+              directionGuidanceMinDistance: 10,
             },
           } as SceneNodeComponentState<SignboardComponentProps>,
         }
