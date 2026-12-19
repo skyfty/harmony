@@ -19,7 +19,12 @@
     />
 
     <view v-else class="loading-state">
-      <SceneLoadingVignette :error="loadError" />
+      <view class="loading-state__card">
+        <text class="loading-state__title">
+          {{ loadError ? '这次出发遇到了一点小状况' : loadingCopy }}
+        </text>
+        <text v-if="loadError" class="loading-state__desc">{{ loadError }}</text>
+      </view>
     </view>
   </view>
 </template>
@@ -31,9 +36,9 @@ import type { ExternalControllableAsset } from './schema/core';
 import { createPunchRecord, getPunchProgress, listControllableAssets } from './utils/miniClient';
 import { getDownloadCdnBaseUrl } from './utils/http';
 import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue?async';
-import SceneLoadingVignette from './uni_modules/scenery/components/SceneLoadingVignette.vue';
 import { createSceneryPhysicsBridge } from './createSceneryPhysicsBridge';
 import { ensureSchemaRuntime } from './uni_modules/scenery/common/schemaRuntime';
+import { useSceneLoadingCopy } from './uni_modules/scenery/composables/useSceneLoadingCopy';
 
 const projectId = ref<string>('');
 const packageUrl = ref<string>('');
@@ -49,6 +54,7 @@ const resolvedPhysicsEngine = ref<'ammo' | 'cannon' | 'auto' | undefined>(undefi
 const loadError = ref<string>('');
 const pageReady = ref(false);
 const actorResolutionMode = ref<'player' | 'local-debug'>('local-debug');
+const { message: loadingCopy } = useSceneLoadingCopy(() => !pageReady.value && !loadError.value);
 
 const nominateStateMap = computed(() => {
   const vehicleIdentifier = selectedVehicleIdentifier.value.trim();
@@ -219,12 +225,29 @@ onUnload(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
-  box-sizing: border-box;
-  background:
-    radial-gradient(circle at 18% 16%, rgba(105, 200, 184, 0.2), transparent 34%),
-    radial-gradient(circle at 86% 86%, rgba(255, 182, 112, 0.22), transparent 36%),
-    linear-gradient(155deg, #f3f8ee 0%, #e7f3e7 48%, #fbefdb 100%);
+  background: linear-gradient(180deg, #f5f7fb 0%, #eef3fa 100%);
+}
+
+.loading-state__card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  padding: 20px 24px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 10px 30px rgba(31, 47, 77, 0.12);
+}
+
+.loading-state__title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #202531;
+}
+
+.loading-state__desc {
+  font-size: 13px;
+  color: #667085;
 }
 </style>
 

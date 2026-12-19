@@ -1,28 +1,53 @@
 <template>
-  <view
-    v-if="overlayVisible"
-    class="scene-load-overlay"
-    :class="{ 'is-departing': isDeparting, 'has-error': errorActive }"
-  >
+  <view v-if="overlayActive" class="viewer-overlay">
     <view
       v-if="sceneSwitchOverlayVisible"
-      class="scene-load-overlay__flash"
+      class="viewer-overlay__flash"
       :class="{ 'is-active': sceneSwitchFlashActive }"
     ></view>
-    <view v-if="showSceneCard" class="scene-load-overlay__backdrop" aria-hidden="true"></view>
-    <view v-if="showSceneCard" class="scene-load-overlay__content">
-      <SceneLoadingVignette
-        :progress="displayedProgress"
-        :stage="displayedStage"
-        :error="errorActive ? errorMessage : ''"
-      />
+    <view v-if="overlayCardActive" class="viewer-overlay__backdrop" aria-hidden="true">
+      <view class="viewer-overlay__aurora viewer-overlay__aurora--cyan"></view>
+      <view class="viewer-overlay__aurora viewer-overlay__aurora--amber"></view>
+      <view class="viewer-overlay__grid"></view>
+      <view class="viewer-overlay__scanline"></view>
+    </view>
+    <view v-if="overlayCardActive" class="viewer-overlay__content viewer-overlay__card">
+      <view class="viewer-loader" aria-hidden="true">
+        <view class="viewer-loader__halo viewer-loader__halo--outer"></view>
+        <view class="viewer-loader__halo viewer-loader__halo--mid"></view>
+        <view class="viewer-loader__ring viewer-loader__ring--a"></view>
+        <view class="viewer-loader__ring viewer-loader__ring--b"></view>
+        <view class="viewer-loader__ring viewer-loader__ring--c"></view>
+        <view class="viewer-loader__core">
+          <view class="viewer-loader__core-pulse"></view>
+          <view class="viewer-loader__core-dot"></view>
+        </view>
+        <view class="viewer-loader__particle viewer-loader__particle--1"></view>
+        <view class="viewer-loader__particle viewer-loader__particle--2"></view>
+        <view class="viewer-loader__particle viewer-loader__particle--3"></view>
+        <view class="viewer-loader__particle viewer-loader__particle--4"></view>
+      </view>
+      <text v-if="overlayTitle" class="viewer-overlay__title">{{ overlayTitle }}</text>
+      <view class="viewer-progress">
+        <view class="viewer-progress__bar" :class="{ 'is-indeterminate': overlayIndeterminate }">
+          <view
+            class="viewer-progress__bar-fill"
+            :class="{ 'is-indeterminate': overlayIndeterminate }"
+            :style="overlayProgressStyle"
+          />
+          <view v-if="overlayIndeterminate" class="viewer-progress__bar-glow" />
+        </view>
+        <view v-if="!overlayIndeterminate" class="viewer-progress__stats">
+          <text class="viewer-progress__percent">{{ overlayPercent }}%</text>
+        </view>
+      </view>
     </view>
   </view>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import SceneLoadingVignette from './SceneLoadingVignette.vue';
+import { computed } from 'vue';
+import { useSceneLoadingCopy } from '../composables/useSceneLoadingCopy';
 
 type SceneLoadPhase =
   | 'download'
@@ -88,22 +113,14 @@ type ResourcePreloadState = {
   label: string;
 };
 
-type SceneLoadingStage = 0 | 1 | 2 | 3;
-
-const props = withDefaults(
-  defineProps<{
-    loading: boolean;
-    sceneSwitchOverlayVisible: boolean;
-    sceneSwitchFlashActive: boolean;
-    sceneInit: SceneInitState;
-    sceneDownload: SceneDownloadState;
-    resourcePreload: ResourcePreloadState;
-    errorMessage?: string | null;
-  }>(),
-  {
-    errorMessage: '',
-  },
-);
+const props = defineProps<{
+  loading: boolean;
+  sceneSwitchOverlayVisible: boolean;
+  sceneSwitchFlashActive: boolean;
+  sceneInit: SceneInitState;
+  sceneDownload: SceneDownloadState;
+  resourcePreload: ResourcePreloadState;
+}>();
 
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) {
@@ -112,281 +129,580 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-// Loading stages drive the illustration; they are intentionally not exposed as UI copy.
-function resolveSceneInitStage(stage: SceneInitStage): SceneLoadingStage {
-  switch (stage) {
-    case 'preparing':
-    case 'preparingAppearance':
-    case 'preparingAnimations':
-    case 'preloadingLargeAssets':
-    case 'preloadingTextures':
-      return 1;
-    case 'building':
-    case 'mounting':
-    case 'syncingPreviewIndex':
-    case 'initializingLandscape':
-    case 'syncingPhysics':
-    case 'syncingScatter':
-      return 2;
-    case 'finalizing':
-    case 'ready':
-      return 3;
-    default:
-      return 0;
-  }
-}
+const overlayCardActive = computed(() => props.loading || props.sceneInit.active || props.sceneDownload.active || props.resourcePreload.active);
+const overlayActive = computed(() => overlayCardActive.value || props.sceneSwitchOverlayVisible);
+const { message: loadingCopy } = useSceneLoadingCopy(() => overlayCardActive.value);
 
-const errorActive = computed(() => typeof props.errorMessage === 'string' && props.errorMessage.trim().length > 0);
-const sceneCardActive = computed(
-  () => props.loading || props.sceneInit.active || props.sceneDownload.active || props.resourcePreload.active,
-);
-
-const sceneProgressPercent = computed<number | null>(() => {
+const sceneInitPercent = computed(() => {
   const init = props.sceneInit;
-  if (init.active) {
-    return init.indeterminate ? null : clampPercent(init.percent);
+  if (!init.active) {
+    return Number.isFinite(init.percent) ? Math.max(0, Math.min(100, Math.round(init.percent))) : 0;
   }
+  return Number.isFinite(init.percent) ? Math.max(0, Math.min(100, Math.round(init.percent))) : 0;
+});
 
+const resourcePreloadPercent = computed(() => {
+  const preload = props.resourcePreload;
+  if (preload.totalBytes > 0) {
+    const ratio = Math.min(1, Math.max(0, preload.loadedBytes / preload.totalBytes));
+    return preload.active ? Math.round(ratio * 100) : 100;
+  }
+  if (preload.total > 0) {
+    const ratio = Math.min(1, Math.max(0, preload.loaded / preload.total));
+    return preload.active ? Math.round(ratio * 100) : 100;
+  }
+  return preload.active ? 0 : 100;
+});
+
+const overlayTitle = computed(() => loadingCopy.value);
+
+const overlayPercent = computed(() => {
+  if (props.sceneInit.active) {
+    return sceneInitPercent.value;
+  }
   const load = props.sceneDownload;
   if (load.active) {
     if (load.phase === 'download' && load.total > 0) {
-      return clampPercent((load.loaded / load.total) * 100);
+      const ratio = Math.min(1, Math.max(0, load.loaded / load.total));
+      return Math.round(ratio * 100);
     }
-    return load.indeterminate ? null : clampPercent(load.percent);
-  }
-
-  const preload = props.resourcePreload;
-  if (preload.active) {
-    if (preload.totalBytes > 0) {
-      return clampPercent((preload.loadedBytes / preload.totalBytes) * 100);
+    if (load.phase === 'render' && props.resourcePreload.active) {
+      const base = clampPercent(load.percent);
+      const preloadPercent = clampPercent(resourcePreloadPercent.value);
+      const blended = base + Math.round((100 - base) * (preloadPercent / 100));
+      return Math.max(base, Math.min(100, blended));
     }
-    if (preload.total > 0) {
-      return clampPercent((preload.loaded / preload.total) * 100);
-    }
-    return null;
-  }
-
-  return null;
-});
-
-const activeVisualStage = computed<SceneLoadingStage>(() => {
-  if (props.sceneInit.active) {
-    return resolveSceneInitStage(props.sceneInit.stage);
-  }
-  if (props.sceneDownload.active) {
-    return props.sceneDownload.phase === 'render' ? 2 : 0;
+    return clampPercent(load.percent);
   }
   if (props.resourcePreload.active) {
-    return 1;
+    return resourcePreloadPercent.value;
   }
-  return 0;
+  if (props.loading) {
+    const hasHistory = props.resourcePreload.total > 0 || props.resourcePreload.totalBytes > 0;
+    return hasHistory ? resourcePreloadPercent.value : 0;
+  }
+  return resourcePreloadPercent.value;
 });
 
-const settledProgress = ref<number | null>(null);
-const settledStage = ref<SceneLoadingStage>(0);
-const isDeparting = ref(false);
-let departureTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearDepartureTimer(): void {
-  if (departureTimer !== null) {
-    clearTimeout(departureTimer);
-    departureTimer = null;
+const overlayIndeterminate = computed(() => {
+  if (props.sceneInit.active) {
+    return props.sceneInit.indeterminate;
   }
-}
-
-watch(
-  [sceneCardActive, sceneProgressPercent],
-  ([active, percent]) => {
-    if (!active) {
-      settledProgress.value = null;
-      return;
-    }
-    if (percent !== null) {
-      settledProgress.value = Math.max(settledProgress.value ?? 0, Math.min(96, percent));
-    }
-  },
-  { immediate: true },
-);
-
-watch(
-  [sceneCardActive, activeVisualStage],
-  ([active, stage]) => {
-    if (!active) {
-      settledStage.value = 0;
-      return;
-    }
-    if (stage > settledStage.value) {
-      settledStage.value = stage;
-    }
-  },
-  { immediate: true },
-);
-
-watch(
-  sceneCardActive,
-  (active, wasActive) => {
-    clearDepartureTimer();
-    if (active) {
-      isDeparting.value = false;
-      return;
-    }
-    if (!wasActive || errorActive.value) {
-      isDeparting.value = false;
-      return;
-    }
-
-    isDeparting.value = true;
-    departureTimer = setTimeout(() => {
-      isDeparting.value = false;
-      departureTimer = null;
-      settledStage.value = 0;
-    }, 340);
-  },
-  { flush: 'sync' },
-);
-
-watch(errorActive, (hasError) => {
-  if (!hasError) {
-    return;
+  if (!props.sceneDownload.active) {
+    return false;
   }
-  clearDepartureTimer();
-  isDeparting.value = false;
+  if (props.sceneDownload.phase === 'download' && props.sceneDownload.total > 0) {
+    return false;
+  }
+  return props.sceneDownload.indeterminate;
 });
-
-onBeforeUnmount(clearDepartureTimer);
-
-const displayedProgress = computed<number | null>(() => {
-  if (isDeparting.value) {
-    return 100;
-  }
-  return sceneCardActive.value ? settledProgress.value : null;
-});
-
-const displayedStage = computed<SceneLoadingStage>(() => {
-  if (isDeparting.value) {
-    return 3;
-  }
-  return errorActive.value ? 2 : settledStage.value;
-});
-
-const showSceneCard = computed(() => sceneCardActive.value || isDeparting.value || errorActive.value);
-const overlayVisible = computed(
-  () => showSceneCard.value || props.sceneSwitchOverlayVisible,
-);
+const overlayProgressStyle = computed(() => (overlayIndeterminate.value ? {} : { width: `${overlayPercent.value}%` }));
 </script>
 
 <style scoped>
-.scene-load-overlay {
+.viewer-overlay {
   position: absolute;
-  inset: 0;
-  z-index: 1600;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  padding: 16px;
+  background-color: rgba(29, 30, 34, 0.4);
+  color: #ffffff;
+  font-size: 14px;
+  text-align: center;
+  padding: 12px;
+  z-index: 1600;
 }
 
-.scene-load-overlay__backdrop {
+.viewer-overlay__backdrop {
   position: absolute;
   inset: 0;
-  z-index: 0;
-  background:
-    radial-gradient(circle at 24% 20%, rgba(127, 216, 202, 0.16), transparent 34%),
-    radial-gradient(circle at 82% 82%, rgba(255, 188, 124, 0.13), transparent 32%),
-    rgba(21, 45, 42, 0.34);
-  animation: viewer-overlay-backdrop-in 0.36s ease both;
   pointer-events: none;
+  z-index: 0;
 }
 
-.scene-load-overlay__content {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  animation: viewer-overlay-card-in 0.46s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+.viewer-overlay__aurora {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(16px);
+  opacity: 0.72;
+  mix-blend-mode: screen;
+  animation: viewer-overlay-aurora 9s ease-in-out infinite;
 }
 
-.scene-load-overlay.is-departing .scene-load-overlay__backdrop {
-  animation: viewer-overlay-backdrop-out 0.34s ease both;
+.viewer-overlay__aurora--cyan {
+  top: 8%;
+  left: -12%;
+  width: 56%;
+  height: 34%;
+  background: radial-gradient(circle at 30% 50%, rgba(96, 245, 255, 0.82) 0%, rgba(96, 245, 255, 0.18) 38%, rgba(96, 245, 255, 0) 78%);
 }
 
-.scene-load-overlay.is-departing .scene-load-overlay__content {
-  animation: viewer-overlay-card-out 0.34s cubic-bezier(0.3, 0, 0.2, 1) both;
+.viewer-overlay__aurora--amber {
+  right: -10%;
+  bottom: 4%;
+  width: 52%;
+  height: 30%;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 181, 77, 0.78) 0%, rgba(255, 113, 77, 0.18) 40%, rgba(255, 181, 77, 0) 76%);
+  animation-duration: 11s;
+  animation-direction: reverse;
 }
 
-.scene-load-overlay__flash {
+.viewer-overlay__grid {
   position: absolute;
   inset: 0;
-  z-index: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(circle at 50% 42%, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.66) 34%, transparent 82%);
+  opacity: 0.34;
+  transform: perspective(700px) rotateX(70deg) translateY(24%);
+  transform-origin: center top;
+}
+
+.viewer-overlay__scanline {
+  position: absolute;
+  left: -10%;
+  right: -10%;
+  top: -16%;
+  height: 28%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, rgba(112, 225, 255, 0.06) 42%, rgba(112, 225, 255, 0.24) 50%, rgba(112, 225, 255, 0.06) 58%, rgba(255, 255, 255, 0) 100%);
+  filter: blur(2px);
+  opacity: 0.82;
+  animation: viewer-overlay-scanline 3.8s linear infinite;
+}
+
+.viewer-overlay__flash {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
   background: rgba(255, 255, 255, 0.28);
   opacity: 0;
   transition: opacity 0.18s ease;
   pointer-events: none;
 }
 
-.scene-load-overlay__flash.is-active {
+.viewer-overlay__flash.is-active {
   opacity: 1;
 }
 
-@keyframes viewer-overlay-backdrop-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+.viewer-overlay__content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 80%;
+  max-width: 320px;
+  z-index: 1;
 }
 
-@keyframes viewer-overlay-backdrop-out {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
+.viewer-overlay__card {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(244, 249, 255, 0.72) 100%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(210, 232, 255, 0.08));
+  border: 1px solid rgba(153, 193, 255, 0.22);
+  border-radius: 28px;
+  padding: 24px 22px;
+  box-shadow: 0 24px 60px rgba(52, 87, 128, 0.16), 0 6px 16px rgba(83, 126, 173, 0.08);
+  backdrop-filter: blur(16px) saturate(1.08);
 }
 
-@keyframes viewer-overlay-card-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+.viewer-overlay__card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    radial-gradient(circle at top, rgba(120, 208, 255, 0.18), transparent 34%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.12), transparent 34%, transparent 66%, rgba(157, 229, 143, 0.08));
+  pointer-events: none;
 }
 
-@keyframes viewer-overlay-card-out {
+.viewer-loader {
+  position: relative;
+  width: 160px;
+  height: 160px;
+  margin-bottom: 8px;
+}
+
+.viewer-loader__halo,
+.viewer-loader__ring,
+.viewer-loader__core,
+.viewer-loader__particle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.viewer-loader__halo {
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(111, 233, 255, 0.22) 0%, rgba(111, 233, 255, 0.08) 36%, rgba(111, 233, 255, 0) 72%);
+  animation: viewer-loader-breathe 2.8s ease-in-out infinite;
+}
+
+.viewer-loader__halo--outer {
+  width: 160px;
+  height: 160px;
+}
+
+.viewer-loader__halo--mid {
+  width: 118px;
+  height: 118px;
+  animation-duration: 2.2s;
+  animation-direction: reverse;
+}
+
+.viewer-loader__ring {
+  border-radius: 999px;
+  border: 1px solid rgba(143, 224, 255, 0.28);
+}
+
+.viewer-loader__ring--a {
+  width: 132px;
+  height: 132px;
+  border-style: solid;
+  border-width: 1px 1px 0 0;
+  animation: viewer-loader-spin 2.8s linear infinite;
+}
+
+.viewer-loader__ring--b {
+  width: 104px;
+  height: 104px;
+  border-style: solid;
+  border-width: 0 0 1px 1px;
+  animation: viewer-loader-spin-reverse 2.1s linear infinite;
+}
+
+.viewer-loader__ring--c {
+  width: 78px;
+  height: 78px;
+  border-style: dashed;
+  border-width: 1px;
+  opacity: 0.68;
+  animation: viewer-loader-tilt 2.6s ease-in-out infinite;
+}
+
+.viewer-loader__core {
+  width: 72px;
+  height: 72px;
+  border-radius: 999px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(214, 241, 255, 0.92));
+  box-shadow: 0 0 26px rgba(118, 197, 255, 0.28);
+  overflow: hidden;
+}
+
+.viewer-loader__core-pulse {
+  position: absolute;
+  inset: 20%;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(111, 233, 255, 0.8) 0%, rgba(111, 233, 255, 0.15) 56%, rgba(111, 233, 255, 0) 76%);
+  animation: viewer-loader-core 1.6s ease-in-out infinite;
+}
+
+.viewer-loader__core-dot {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff 0%, rgba(103, 190, 255, 0.98) 100%);
+  box-shadow: 0 0 18px rgba(92, 173, 255, 0.35);
+}
+
+.viewer-loader__particle {
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  margin-top: -6px;
+  border-radius: 999px;
+  box-shadow: 0 0 12px rgba(94, 161, 255, 0.32);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(114, 212, 255, 0.92));
+}
+
+.viewer-loader__particle--1 {
+  animation: viewer-loader-orbit-a 2.4s linear infinite;
+}
+
+.viewer-loader__particle--2 {
+  animation: viewer-loader-orbit-a 2.4s linear infinite;
+  animation-delay: -1.2s;
+}
+
+.viewer-loader__particle--3 {
+  animation: viewer-loader-orbit-b 3.1s linear infinite;
+}
+
+.viewer-loader__particle--4 {
+  animation: viewer-loader-orbit-b 3.1s linear infinite;
+  animation-delay: -1.2s;
+}
+
+.viewer-overlay__title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: #12314d;
+}
+
+.viewer-progress {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.viewer-progress__bar {
+  position: relative;
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(120, 152, 194, 0.12);
+}
+
+.viewer-progress__bar-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  border-radius: inherit;
+  transition: width 0.35s ease;
+  background-image: linear-gradient(90deg, rgba(94, 161, 255, 0.42) 0%, rgba(94, 161, 255, 0.84) 45%, rgba(157, 229, 143, 0.92) 100%);
+  background-size: 200% 100%;
+  animation: viewer-progress-fill 1.8s linear infinite;
+}
+
+.viewer-progress__bar-fill.is-indeterminate {
+  width: 38%;
+  min-width: 120px;
+  transition: none;
+  background-image: linear-gradient(90deg, rgba(78, 221, 255, 0.28) 0%, rgba(94, 161, 255, 0.94) 35%, rgba(157, 229, 143, 0.96) 70%, rgba(114, 247, 255, 0.26) 100%);
+  background-size: 240% 100%;
+  animation: viewer-progress-indeterminate 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  filter: saturate(1.15);
+}
+
+.viewer-progress__bar.is-indeterminate {
+  background: rgba(120, 152, 194, 0.1);
+}
+
+.viewer-progress__bar-glow {
+  position: absolute;
+  inset: -6px;
+  pointer-events: none;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 50%, rgba(124, 188, 255, 0.22) 0%, rgba(124, 188, 255, 0) 72%);
+  animation: viewer-progress-glow 1.6s ease-in-out infinite;
+}
+
+@keyframes viewer-progress-fill {
   0% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  42% {
-    opacity: 1;
-    transform: translateY(-2px) scale(1.035);
+    background-position: 0% 50%;
   }
   100% {
+    background-position: -200% 50%;
+  }
+}
+
+@keyframes viewer-progress-indeterminate {
+  0% {
+    left: -40%;
+    opacity: 0.82;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0.82;
+  }
+}
+
+@keyframes viewer-progress-glow {
+  0%,
+  100% {
+    opacity: 0.34;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.62;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes viewer-overlay-aurora {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, -3%, 0) scale(1.08);
+  }
+}
+
+@keyframes viewer-overlay-scanline {
+  0% {
+    transform: translateY(-18%);
     opacity: 0;
-    transform: translateY(-7px) scale(1.055);
+  }
+  15% {
+    opacity: 0.9;
+  }
+  50% {
+    transform: translateY(98%);
+    opacity: 0.72;
+  }
+  100% {
+    transform: translateY(214%);
+    opacity: 0;
   }
 }
 
-@media (max-height: 560px) {
-  .scene-load-overlay {
-    padding: 10px;
+@keyframes viewer-loader-breathe {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(0.96);
+    opacity: 0.8;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.04);
+    opacity: 1;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .scene-load-overlay__backdrop,
-  .scene-load-overlay__content,
-  .scene-load-overlay.is-departing .scene-load-overlay__backdrop,
-  .scene-load-overlay.is-departing .scene-load-overlay__content {
-    animation: none;
+@keyframes viewer-loader-spin {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes viewer-loader-spin-reverse {
+  from {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+}
+
+@keyframes viewer-loader-tilt {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) rotate(0deg) scale(1);
+  }
+  50% {
+    transform: translate(-50%, -50%) rotate(8deg) scale(1.02);
+  }
+}
+
+@keyframes viewer-loader-core {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.02);
+    opacity: 1;
+  }
+}
+
+@keyframes viewer-loader-orbit-a {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg) translateX(72px) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg) translateX(72px) rotate(-360deg);
+  }
+}
+
+@keyframes viewer-loader-orbit-b {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg) translateX(58px) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(-360deg) translateX(58px) rotate(360deg);
+  }
+}
+
+.viewer-progress__stats {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  font-size: 12px;
+  color: rgba(21, 50, 79, 0.78);
+}
+
+.viewer-progress__percent {
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+
+.viewer-overlay__caption {
+  font-size: 12px;
+  color: rgba(21, 50, 79, 0.68);
+  text-align: center;
+}
+
+.viewer-overlay.error {
+  background-color: rgba(208, 0, 0, 0.6);
+}
+
+@media (max-width: 480px) {
+  .viewer-overlay {
+    padding: 16px;
+  }
+
+  .viewer-overlay__card {
+    padding: 22px 18px;
+    border-radius: 22px;
+  }
+
+  .viewer-loader {
+    width: 132px;
+    height: 132px;
+  }
+
+  .viewer-loader__halo--outer {
+    width: 132px;
+    height: 132px;
+  }
+
+  .viewer-loader__halo--mid {
+    width: 96px;
+    height: 96px;
+  }
+
+  .viewer-loader__ring--a {
+    width: 110px;
+    height: 110px;
+  }
+
+  .viewer-loader__ring--b {
+    width: 84px;
+    height: 84px;
+  }
+
+  .viewer-loader__ring--c {
+    width: 60px;
+    height: 60px;
   }
 }
 </style>
