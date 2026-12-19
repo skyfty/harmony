@@ -223,54 +223,64 @@
               "
               id="viewer-guide-spot-popover"
               class="viewer-guide-spot-popover"
+              :class="{ 'is-checked': selectedGuideSpotChecked }"
               role="dialog"
               :aria-label="`${selectedGuideWaypointItem.name}景点导览`"
               data-control-skip="guide-waypoints"
               @tap.stop.prevent
               @keydown.esc.stop.prevent="closeGuideWaypointMenu"
             >
+              <view class="viewer-guide-spot-popover__showcase" aria-hidden="true">
+                <view class="viewer-guide-spot-popover__glow" />
+                <view class="viewer-guide-spot-popover__ring viewer-guide-spot-popover__ring--outer" />
+                <view class="viewer-guide-spot-popover__ring viewer-guide-spot-popover__ring--inner" />
+                <image
+                  class="viewer-guide-spot-popover__orbit viewer-guide-spot-popover__orbit--primary"
+                  :src="checkinHeartRedIcon"
+                  mode="aspectFit"
+                  draggable="false"
+                />
+                <image
+                  class="viewer-guide-spot-popover__orbit viewer-guide-spot-popover__orbit--secondary"
+                  :src="checkinHeartYellowIcon"
+                  mode="aspectFit"
+                  draggable="false"
+                />
+                <view class="viewer-guide-spot-popover__hero">
+                  <view class="viewer-guide-spot-popover__pulse" />
+                  <image
+                    class="viewer-guide-spot-popover__hero-image"
+                    :src="checkinHeartYellowIcon"
+                    mode="aspectFit"
+                    draggable="false"
+                  />
+                </view>
+                <view class="viewer-guide-spot-popover__spark viewer-guide-spot-popover__spark--one" />
+                <view class="viewer-guide-spot-popover__spark viewer-guide-spot-popover__spark--two" />
+              </view>
               <view class="viewer-guide-spot-popover__header">
-                <text class="viewer-guide-spot-popover__eyebrow">景点打卡</text>
-                <text
+                <view
                   class="viewer-guide-spot-popover__state"
                   :class="{ 'is-checked': selectedGuideSpotChecked }"
                 >
-                  {{ selectedGuideSpotChecked ? '已点亮' : '待打卡' }}
-                </text>
-              </view>
-              <view class="viewer-guide-spot-popover__cover">
-                <image
-                  v-if="selectedGuideWaypointItem.imageUrl"
-                  class="viewer-guide-spot-popover__cover-image"
-                  :src="selectedGuideWaypointItem.imageUrl"
-                  mode="aspectFill"
-                  draggable="false"
-                  @error="handleGuideWaypointImageError(selectedGuideWaypointItem)"
-                />
-                <view
-                  v-else
-                  class="viewer-guide-spot-popover__cover-placeholder"
-                  :class="{ 'is-loading': selectedGuideWaypointItem.loading }"
-                >
-                  <view
-                    v-if="selectedGuideWaypointItem.loading"
-                    class="viewer-guide-spot-popover__skeleton"
+                  <image
+                    class="viewer-guide-spot-popover__state-icon"
+                    :src="checkinHeartYellowIcon"
+                    mode="aspectFit"
+                    draggable="false"
                   />
-                  <text>
-                    {{
-                      selectedGuideWaypointItem.loading
-                        ? '正在加载景点图片'
-                        : selectedGuideWaypointItem.imageError || '暂无景点图片'
-                    }}
-                  </text>
+                  <text>{{ selectedGuideSpotChecked ? '已点亮' : '待打卡' }}</text>
                 </view>
               </view>
               <view class="viewer-guide-spot-popover__copy">
                 <text class="viewer-guide-spot-popover__title">
                   {{ selectedGuideWaypointItem.name }}
                 </text>
-                <text class="viewer-guide-spot-popover__meta">
-                  {{ guideSpotTravelLabel(selectedGuideWaypointItem) }}
+                <text
+                  v-if="guideSpotContextLabel(selectedGuideWaypointItem)"
+                  class="viewer-guide-spot-popover__meta"
+                >
+                  {{ guideSpotContextLabel(selectedGuideWaypointItem) }}
                 </text>
               </view>
               <view
@@ -283,7 +293,14 @@
                 @keydown.enter.prevent.stop="handleSelectedGuideWaypointSelect"
                 @keydown.space.prevent.stop="handleSelectedGuideWaypointSelect"
               >
-                <text>
+                <view class="viewer-guide-spot-popover__action-shine" aria-hidden="true" />
+                <image
+                  class="viewer-guide-spot-popover__action-icon"
+                  :src="checkinHeartYellowIcon"
+                  mode="aspectFit"
+                  draggable="false"
+                />
+                <text class="viewer-guide-spot-popover__action-label">
                   {{ isGuideWaypointMenuItemDisabled(selectedGuideWaypointItem) ? '暂不可前往' : '前往' }}
                 </text>
               </view>
@@ -1108,12 +1125,7 @@ import {
 import { runWithConcurrency } from '../common/utils/cooperativeConcurrency';
 import { createAssetDownloadWorkerFactory } from '../common/utils/assetDownloadWorkerHost';
 import {
-  clearWechatWaypointThumbnailFiles,
   isGuideWaypointDestinationDisabled,
-  resolveWaypointThumbnailServerUrl,
-  resolveWaypointThumbnailSourceUrl,
-  resolveWechatWaypointThumbnailRuntime,
-  writeWechatWaypointThumbnailFile,
 } from '../common/utils/waypointThumbnailSource';
 import {
   CHECKIN_HEART_MAX_COLUMNS,
@@ -2281,10 +2293,6 @@ const viewerAdaptivePerformance = createViewerAdaptivePerformanceController({
 let viewerAdaptivePerformanceMode: ViewerAdaptivePerformanceMode = viewerAdaptivePerformance.mode;
 let sceneRenderOptimizer: ViewerRenderOptimizer | null = null;
 configureModelParseConcurrency(isWeChatMiniProgram ? 1 : 2);
-const wechatWaypointThumbnailRuntime = isWeChatMiniProgram
-  ? resolveWechatWaypointThumbnailRuntime()
-  : null;
-
 const scenePersistentStorage = isWeChatMiniProgram && isWeChatFileSystemPersistentAssetStorageSupported()
   ? createWeChatFileSystemPersistentAssetStorage()
   : isIndexedDbPersistentAssetStorageSupported()
@@ -5360,12 +5368,8 @@ const activeAutoTourNodeIds = reactive(new Set<string>());
 const activeCharacterAutoTourNodeIds = reactive(new Set<string>());
 type GuideWaypointMenuItem = PunchScenicDestination & {
   navigationStop: GuideRouteNavigationStop | null;
-  imageUrl: string | null;
-  loading: boolean;
-  imageError: string | null;
 };
 const guideWaypointMenuOpen = ref(false);
-const guideWaypointMenuLoading = ref(false);
 const guideWaypointMenuItems = ref<GuideWaypointMenuItem[]>([]);
 const guideWaypointMenuContextRevision = ref(0);
 const selectedGuideSpotNodeId = ref<string | null>(null);
@@ -6351,7 +6355,6 @@ watch(
     guideWaypointMenuRouteNodeId.value,
   ] as const,
   () => {
-    guideWaypointMenuRefreshRevision += 1;
     void refreshGuideWaypointMenuDestinations(true);
   },
 );
@@ -12269,136 +12272,10 @@ function resolveFloatingAutoTourContext(): {
   return { nodeId, event };
 }
 
-let guideWaypointMenuRefreshRevision = 0;
 let guideWaypointMenuRefreshSignature = '';
-const guideWaypointThumbnailUrlCache = new Map<string, Promise<string | null>>();
 
 function resolveGuideWaypointActorNodeId(): string | null {
   return resolveFloatingAutoTourContext().nodeId;
-}
-
-function resolveGuideWaypointThumbnailRegistryEntry(assetId: string): SceneAssetRegistryEntry | null {
-  return (
-    currentDocument?.sceneOverrideAssets?.[assetId]
-    ?? currentDocument?.projectOverrideAssets?.[assetId]
-    ?? currentDocument?.assetRegistry?.[assetId]
-    ?? null
-  );
-}
-
-async function resolveGuideWaypointThumbnailUrl(assetId: string): Promise<string | null> {
-  const normalizedAssetId = assetId.trim().replace(/^asset:\/\//i, '');
-  if (!normalizedAssetId) {
-    return null;
-  }
-  const cached = guideWaypointThumbnailUrlCache.get(normalizedAssetId);
-  if (cached) {
-    return await cached;
-  }
-  const request = (async () => {
-    if (isExternalAssetReference(normalizedAssetId)) {
-      return resolveWaypointThumbnailSourceUrl({
-        directUrl: normalizedAssetId,
-        isWechatMiniProgram: isWeChatMiniProgram,
-      });
-    }
-
-    const registryEntry = resolveGuideWaypointThumbnailRegistryEntry(normalizedAssetId);
-    if (registryEntry?.sourceType === 'server') {
-      const serverUrl = resolveWaypointThumbnailServerUrl({
-        assetBaseUrl: props.serverAssetBaseUrl,
-        fileKey: registryEntry.fileKey,
-        resolvedUrl: registryEntry.resolvedUrl,
-      });
-      if (serverUrl) {
-        return resolveWaypointThumbnailSourceUrl({
-          directUrl: serverUrl,
-          isWechatMiniProgram: isWeChatMiniProgram,
-        });
-      }
-    }
-    const registryDirectUrl = (
-      registryEntry?.sourceType === 'url'
-        ? registryEntry.url.trim()
-        : ''
-    );
-    if (registryDirectUrl) {
-      return resolveWaypointThumbnailSourceUrl({
-        directUrl: registryDirectUrl,
-        isWechatMiniProgram: isWeChatMiniProgram,
-      });
-    }
-
-    const packageRegistryPath = registryEntry?.sourceType === 'package'
-      && typeof registryEntry.zipPath === 'string'
-      ? registryEntry.zipPath.trim()
-      : '';
-    const packageBytes = packageRegistryPath
-      ? activeScenePackagePkg?.files?.[packageRegistryPath] ?? null
-      : null;
-    const registryFilename = typeof registryEntry?.name === 'string'
-      ? registryEntry.name
-      : packageRegistryPath;
-    const registryMimeType = inferMimeTypeFromAssetId(registryFilename || normalizedAssetId);
-
-    if (isWeChatMiniProgram && packageBytes && wechatWaypointThumbnailRuntime) {
-      // WeChat's Blob URL polyfill is not a source the native <image> can decode.
-      const localFilePath = writeWechatWaypointThumbnailFile({
-        assetId: normalizedAssetId,
-        bytes: packageBytes,
-        filename: registryFilename,
-        mimeType: registryMimeType,
-        runtime: wechatWaypointThumbnailRuntime,
-      });
-      return resolveWaypointThumbnailSourceUrl({
-        isWechatMiniProgram: true,
-        localFilePath,
-      });
-    }
-
-    if (isWeChatMiniProgram) {
-      const entry = await acquireViewerAssetEntry(normalizedAssetId);
-      const directUrl = entry?.downloadUrl?.trim() ?? '';
-      if (directUrl) {
-        return resolveWaypointThumbnailSourceUrl({
-          directUrl,
-          isWechatMiniProgram: true,
-        });
-      }
-      if (wechatWaypointThumbnailRuntime) {
-        const bytes = entry?.bytes
-          ?? (entry?.blob && typeof entry.blob.arrayBuffer === 'function'
-            ? await entry.blob.arrayBuffer()
-            : null);
-        if (bytes) {
-          const localFilePath = writeWechatWaypointThumbnailFile({
-            assetId: normalizedAssetId,
-            bytes,
-            filename: entry?.filename ?? registryFilename,
-            mimeType: entry?.mimeType ?? registryMimeType,
-            runtime: wechatWaypointThumbnailRuntime,
-          });
-          return resolveWaypointThumbnailSourceUrl({
-            isWechatMiniProgram: true,
-            localFilePath,
-          });
-        }
-      }
-      return null;
-    }
-
-    const resolved = await resolveAssetUrlReference(normalizedAssetId);
-    return resolveWaypointThumbnailSourceUrl({
-      directUrl: resolved?.url,
-      isWechatMiniProgram: false,
-      objectUrl: resolved?.url,
-    });
-  })().catch((error) => {
-    console.warn('[SceneryViewer] Failed to resolve scenic image', normalizedAssetId, error);
-    return null;
-  });
-  guideWaypointThumbnailUrlCache.set(normalizedAssetId, request);
-  return await request;
 }
 
 function closeGuideWaypointMenu(): void {
@@ -12406,13 +12283,12 @@ function closeGuideWaypointMenu(): void {
   guideWaypointMenuOpen.value = false;
 }
 
-async function refreshGuideWaypointMenuDestinations(force = false): Promise<void> {
+function refreshGuideWaypointMenuDestinations(force = false): void {
   const signature = `${currentDocument?.updatedAt ?? ''}|${previewNodeMap.size}`;
   if (!force && signature === guideWaypointMenuRefreshSignature) {
     return;
   }
   guideWaypointMenuRefreshSignature = signature;
-  const revision = ++guideWaypointMenuRefreshRevision;
   closeGuideWaypointMenu();
   const evaluation = evaluateGuideRouteStopNetwork({
     iterNodes: () => previewNodeMap.values(),
@@ -12436,34 +12312,9 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
     return {
       ...destination,
       navigationStop,
-      imageUrl: null,
-      loading: Boolean(destination.imageAssetId),
-      imageError: destination.imageAssetId ? null : '未配置景点图片',
     };
   }) satisfies GuideWaypointMenuItem[];
   guideWaypointMenuItems.value = items;
-  if (!items.length) {
-    guideWaypointMenuLoading.value = false;
-    return;
-  }
-  guideWaypointMenuLoading.value = items.some((item) => item.loading);
-  const resolvedItems = await Promise.all(items.map(async (item) => {
-    if (!item.imageAssetId) {
-      return item;
-    }
-    const imageUrl = await resolveGuideWaypointThumbnailUrl(item.imageAssetId);
-    return {
-      ...item,
-      imageUrl,
-      loading: false,
-      imageError: imageUrl ? null : '景点图片资源不可用',
-    };
-  }));
-  if (revision !== guideWaypointMenuRefreshRevision) {
-    return;
-  }
-  guideWaypointMenuItems.value = resolvedItems;
-  guideWaypointMenuLoading.value = false;
 }
 
 function triggerHeartTapAnimation(nodeId: string): void {
@@ -12553,24 +12404,19 @@ function scenicSpotHeartAriaLabel(nodeId: string, checked: boolean): string {
   return `${spot?.name || '景点'}，${checkedLabel}，查看景点导览`;
 }
 
-function guideSpotTravelLabel(item: GuideWaypointMenuItem): string {
+function guideSpotContextLabel(item: GuideWaypointMenuItem): string {
   const stop = item.navigationStop;
   if (!stop) {
-    return '附近没有可用停靠点';
+    return '';
   }
-  const modeLabel = stop.travelMode === 'vehicle'
-    ? '乘车导览'
-    : stop.travelMode === 'character'
-      ? '步行导览'
-      : '步行或乘车导览';
   const targetActorId = resolveGuideWaypointActorForDestination(stop.travelMode);
   if (!targetActorId) {
-    return `${modeLabel} · 当前没有兼容载具`;
+    return '';
   }
   const targetLabel = resolveNodeById(targetActorId)?.name?.trim() || targetActorId;
   return targetActorId === guideWaypointMenuActorNodeId.value
-    ? modeLabel
-    : `${modeLabel} · 将切换到 ${targetLabel}`;
+    ? ''
+    : `将切换至 ${targetLabel}`;
 }
 
 watch(selectedGuideWaypointItem, (item) => {
@@ -12592,14 +12438,6 @@ function handleGuideWaypointSelect(item: GuideWaypointMenuItem): void {
   }
   closeGuideWaypointMenu();
   handleGuideWaypointAutoTourStart(item);
-}
-
-function handleGuideWaypointImageError(item: GuideWaypointMenuItem): void {
-  guideWaypointMenuItems.value = guideWaypointMenuItems.value.map((entry) => (
-    entry.punchNodeId === item.punchNodeId
-      ? { ...entry, imageUrl: null, loading: false, imageError: '景点图片加载失败' }
-      : entry
-  ));
 }
 
 function resolveGuideWaypointActorForDestination(
@@ -31005,7 +30843,6 @@ function cleanupForUnrelatedSceneSwitch(): void {
   disposeEnvironmentResources();
 
   pruneLanternAssets(new Set<string>(), new Set<string>());
-  clearWechatWaypointThumbnailFiles(wechatWaypointThumbnailRuntime);
 
   stopInstancedMeshSubscription?.();
   stopInstancedMeshSubscription = null;
@@ -31070,12 +30907,9 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
 
   // Phase 1: bind state for the new payload.
   currentDocument = payload.document;
-  guideWaypointMenuRefreshRevision += 1;
   guideWaypointMenuRefreshSignature = '';
-  guideWaypointThumbnailUrlCache.clear();
   closeGuideWaypointMenu();
   guideWaypointMenuItems.value = [];
-  guideWaypointMenuLoading.value = false;
   landscapePixelRatioCap = resolveLandscapePixelRatioCap(payload.document);
   setProceduralLandscapeMemoryPressure(false);
   if (isWeChatMiniProgram) {
@@ -31609,14 +31443,11 @@ function cleanupRuntime(): void {
 onUnmounted(() => {
   viewerEnvironmentSwitchToken += 1;
   viewerEnvironmentSwitchPhase.value = 'idle';
-  guideWaypointMenuRefreshRevision += 1;
   const snapshotFilePath = lastWechatWatchSnapshotFilePath;
   lastWechatWatchSnapshotFilePath = '';
   if (snapshotFilePath) {
     void cleanupWechatWatchSnapshotFile(snapshotFilePath);
   }
-  clearWechatWaypointThumbnailFiles(wechatWaypointThumbnailRuntime);
-  guideWaypointThumbnailUrlCache.clear();
   closeGuideWaypointMenu();
   guideWaypointMenuItems.value = [];
   releaseInstancedLodCullingWorker();
@@ -32071,7 +31902,10 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 1459;
-  background: transparent;
+  background: rgba(20, 34, 50, 0.2);
+  backdrop-filter: blur(8rpx) saturate(0.92);
+  -webkit-backdrop-filter: blur(8rpx) saturate(0.92);
+  animation: viewer-guide-spot-backdrop-in 240ms ease-out both;
   pointer-events: auto;
 }
 
@@ -32099,22 +31933,201 @@ onUnmounted(() => {
   z-index: 2400;
   display: flex;
   flex-direction: column;
-  width: 520rpx;
+  width: 500rpx;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
-  padding: 20rpx;
-  overflow: auto;
-  border: 1rpx solid rgba(255, 255, 255, 0.88);
-  border-radius: 30rpx;
-  background: #ffffff;
+  padding: 22rpx 26rpx 26rpx;
+  overflow: hidden;
+  border: 2rpx solid rgba(255, 255, 255, 0.82);
+  border-radius: 38rpx;
+  background:
+    radial-gradient(circle at 16% 4%, rgba(126, 190, 238, 0.32), transparent 32%),
+    radial-gradient(circle at 88% 10%, rgba(123, 151, 181, 0.24), transparent 34%),
+    linear-gradient(150deg, rgba(251, 253, 255, 0.8), rgba(224, 235, 246, 0.66));
   box-shadow:
-    0 18rpx 54rpx rgba(19, 45, 71, 0.24),
-    0 4rpx 14rpx rgba(19, 45, 71, 0.12);
+    0 28rpx 72rpx rgba(20, 40, 62, 0.3),
+    0 8rpx 22rpx rgba(20, 40, 62, 0.14),
+    inset 0 2rpx 0 rgba(255, 255, 255, 0.72);
   color: #17324d;
   box-sizing: border-box;
+  backdrop-filter: blur(38rpx) saturate(1.42);
+  -webkit-backdrop-filter: blur(38rpx) saturate(1.42);
+  isolation: isolate;
   pointer-events: auto;
   transform: translate(-50%, -50%);
-  animation: viewer-guide-spot-pop-in 0.16s ease-out both;
+  animation: viewer-guide-spot-pop-in 520ms cubic-bezier(0.18, 0.9, 0.24, 1.16) both;
+}
+
+.viewer-guide-spot-popover.is-checked {
+  background:
+    radial-gradient(circle at 15% 5%, rgba(77, 157, 223, 0.34), transparent 34%),
+    radial-gradient(circle at 88% 12%, rgba(132, 174, 209, 0.28), transparent 36%),
+    linear-gradient(150deg, rgba(251, 254, 255, 0.82), rgba(214, 230, 245, 0.68));
+}
+
+.viewer-guide-spot-popover__showcase {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 190rpx;
+  flex: none;
+}
+
+.viewer-guide-spot-popover__glow {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 210rpx;
+  height: 210rpx;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(116, 181, 231, 0.38), rgba(130, 155, 181, 0.16) 46%, transparent 72%);
+  transform: translate(-50%, -50%);
+  animation: viewer-guide-spot-glow 2.8s ease-in-out infinite;
+}
+
+.viewer-guide-spot-popover.is-checked .viewer-guide-spot-popover__glow {
+  background: radial-gradient(circle, rgba(56, 142, 214, 0.42), rgba(110, 151, 190, 0.2) 46%, transparent 72%);
+}
+
+.viewer-guide-spot-popover__ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-radius: 50%;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+}
+
+.viewer-guide-spot-popover__ring--outer {
+  width: 172rpx;
+  height: 172rpx;
+  border: 2rpx dashed rgba(83, 132, 174, 0.44);
+  animation: viewer-guide-spot-ring-spin 13s linear infinite;
+}
+
+.viewer-guide-spot-popover__ring--inner {
+  width: 132rpx;
+  height: 132rpx;
+  border: 2rpx solid rgba(247, 251, 255, 0.82);
+  box-shadow:
+    inset 0 0 22rpx rgba(255, 255, 255, 0.52),
+    0 0 20rpx rgba(92, 145, 190, 0.14);
+}
+
+.viewer-guide-spot-popover__hero {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 104rpx;
+  height: 104rpx;
+  animation: viewer-guide-spot-heart-pop 660ms 100ms cubic-bezier(0.2, 0.94, 0.26, 1.24) both;
+}
+
+.viewer-guide-spot-popover__hero-image {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 94rpx;
+  height: 94rpx;
+  filter:
+    grayscale(1)
+    brightness(0.72)
+    sepia(1)
+    hue-rotate(158deg)
+    saturate(4.2)
+    drop-shadow(0 12rpx 16rpx rgba(40, 91, 133, 0.28));
+}
+
+.viewer-guide-spot-popover.is-checked .viewer-guide-spot-popover__hero-image {
+  filter:
+    grayscale(1)
+    brightness(0.62)
+    sepia(1)
+    hue-rotate(164deg)
+    saturate(4.8)
+    drop-shadow(0 12rpx 18rpx rgba(27, 101, 159, 0.34));
+}
+
+.viewer-guide-spot-popover__pulse {
+  position: absolute;
+  inset: 0;
+  border: 3rpx solid rgba(92, 150, 199, 0.44);
+  border-radius: 50%;
+  box-sizing: border-box;
+  animation: viewer-guide-spot-pulse 2.1s 650ms ease-out infinite;
+}
+
+.viewer-guide-spot-popover.is-checked .viewer-guide-spot-popover__pulse {
+  border-color: rgba(52, 129, 194, 0.52);
+}
+
+.viewer-guide-spot-popover__orbit {
+  position: absolute;
+  z-index: 3;
+  display: block;
+  width: 44rpx;
+  height: 44rpx;
+  filter:
+    grayscale(1)
+    brightness(0.76)
+    sepia(1)
+    hue-rotate(158deg)
+    saturate(3.6)
+    drop-shadow(0 6rpx 8rpx rgba(42, 69, 94, 0.16));
+}
+
+.viewer-guide-spot-popover__orbit--primary {
+  --viewer-guide-orbit-angle: -16deg;
+  top: 30rpx;
+  left: 76rpx;
+  transform: rotate(var(--viewer-guide-orbit-angle));
+  animation: viewer-guide-spot-float 2.7s 480ms ease-in-out infinite;
+}
+
+.viewer-guide-spot-popover__orbit--secondary {
+  --viewer-guide-orbit-angle: 14deg;
+  right: 72rpx;
+  bottom: 26rpx;
+  width: 38rpx;
+  height: 38rpx;
+  filter:
+    grayscale(1)
+    brightness(0.86)
+    sepia(1)
+    hue-rotate(178deg)
+    saturate(1.7)
+    drop-shadow(0 6rpx 8rpx rgba(42, 69, 94, 0.14));
+  transform: rotate(var(--viewer-guide-orbit-angle));
+  animation: viewer-guide-spot-float 3.1s 700ms ease-in-out infinite reverse;
+}
+
+.viewer-guide-spot-popover__spark {
+  position: absolute;
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: 4rpx;
+  background: #69b8e8;
+  box-shadow: 0 0 16rpx rgba(92, 169, 222, 0.68);
+  transform: rotate(45deg);
+  animation: viewer-guide-spot-sparkle 1.8s ease-in-out infinite;
+}
+
+.viewer-guide-spot-popover__spark--one {
+  top: 46rpx;
+  right: 128rpx;
+}
+
+.viewer-guide-spot-popover__spark--two {
+  bottom: 38rpx;
+  left: 128rpx;
+  width: 9rpx;
+  height: 9rpx;
+  background: #9eb8cf;
+  animation-delay: -0.8s;
 }
 
 .viewer-guide-spot-popover__header,
@@ -32125,142 +32138,176 @@ onUnmounted(() => {
 
 .viewer-guide-spot-popover__header {
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 12rpx;
-  margin-bottom: 14rpx;
-}
-
-.viewer-guide-spot-popover__eyebrow {
-  color: #60758a;
-  font-size: 22rpx;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  margin-bottom: 8rpx;
+  animation: viewer-guide-spot-content-in 360ms 220ms ease-out both;
 }
 
 .viewer-guide-spot-popover__state {
-  flex: none;
-  padding: 5rpx 14rpx;
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 6rpx 16rpx 6rpx 8rpx;
+  border: 1rpx solid rgba(120, 155, 185, 0.42);
   border-radius: 999rpx;
-  background: #fff3cf;
-  color: #8b6000;
-  font-size: 22rpx;
-  font-weight: 700;
+  background: rgba(224, 235, 245, 0.72);
+  color: #49647d;
+  font-size: 23rpx;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  box-shadow:
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.72),
+    0 5rpx 12rpx rgba(48, 81, 108, 0.08);
+}
+
+.viewer-guide-spot-popover__state-icon {
+  display: block;
+  width: 28rpx;
+  height: 28rpx;
+  flex: none;
+  filter:
+    grayscale(1)
+    brightness(0.86)
+    sepia(1)
+    hue-rotate(174deg)
+    saturate(1.9);
 }
 
 .viewer-guide-spot-popover__state.is-checked {
-  background: #ffe4e1;
-  color: #b42732;
+  border-color: rgba(70, 128, 177, 0.48);
+  background: rgba(195, 222, 244, 0.76);
+  color: #1f5f91;
 }
 
-.viewer-guide-spot-popover__cover {
-  position: relative;
-  width: 100%;
-  height: 232rpx;
-  overflow: hidden;
-  border-radius: 22rpx;
-  background: linear-gradient(145deg, #edf5fc, #dfeaf5);
-}
-
-.viewer-guide-spot-popover__cover-image {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.viewer-guide-spot-popover__cover-placeholder {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  gap: 12rpx;
-  color: #657b90;
-  font-size: 23rpx;
-  text-align: center;
-}
-
-.viewer-guide-spot-popover__cover-placeholder.is-loading {
-  color: #4f6980;
-}
-
-.viewer-guide-spot-popover__cover-placeholder text {
-  position: relative;
-  z-index: 1;
-}
-
-.viewer-guide-spot-popover__skeleton {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    105deg,
-    rgba(255, 255, 255, 0) 32%,
-    rgba(255, 255, 255, 0.72) 48%,
-    rgba(255, 255, 255, 0) 64%
-  );
-  animation: viewer-guide-spot-skeleton 1.25s ease-in-out infinite;
+.viewer-guide-spot-popover__state.is-checked .viewer-guide-spot-popover__state-icon {
+  filter:
+    grayscale(1)
+    brightness(0.68)
+    sepia(1)
+    hue-rotate(164deg)
+    saturate(4);
 }
 
 .viewer-guide-spot-popover__copy {
+  align-items: center;
   flex-direction: column;
-  gap: 6rpx;
-  padding: 16rpx 4rpx 14rpx;
+  gap: 8rpx;
+  padding: 0 6rpx 20rpx;
+  text-align: center;
+  animation: viewer-guide-spot-content-in 400ms 280ms ease-out both;
 }
 
 .viewer-guide-spot-popover__title {
+  max-width: 100%;
   overflow: hidden;
-  color: #17324d;
-  font-size: 34rpx;
-  font-weight: 800;
-  line-height: 1.28;
+  color: #17364f;
+  font-size: 36rpx;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-shadow: 0 2rpx 0 rgba(255, 255, 255, 0.52);
 }
 
 .viewer-guide-spot-popover__meta {
+  max-width: 100%;
   overflow: hidden;
-  color: #667c90;
-  font-size: 24rpx;
+  color: #5b7288;
+  font-size: 23rpx;
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .viewer-guide-spot-popover__action {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 80rpx;
-  border-radius: 22rpx;
-  background: linear-gradient(135deg, #ef4652, #d92f3d);
-  box-shadow: 0 8rpx 18rpx rgba(217, 47, 61, 0.24);
+  gap: 12rpx;
+  min-height: 86rpx;
+  overflow: hidden;
+  border: 1rpx solid rgba(255, 255, 255, 0.34);
+  border-radius: 26rpx;
+  background: linear-gradient(135deg, #4388bc, #28658f 58%, #1c4d70);
+  box-shadow:
+    0 14rpx 28rpx rgba(28, 77, 112, 0.28),
+    inset 0 2rpx 0 rgba(255, 255, 255, 0.24);
   color: #ffffff;
   font-size: 30rpx;
-  font-weight: 800;
+  font-weight: 900;
+  letter-spacing: 0.14em;
   cursor: pointer;
+  box-sizing: border-box;
+  transform: translateZ(0);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+  animation: viewer-guide-spot-content-in 420ms 340ms ease-out both;
+}
+
+.viewer-guide-spot-popover__action-shine {
+  position: absolute;
+  top: -70%;
+  left: -42%;
+  width: 78rpx;
+  height: 230%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+  transform: rotate(20deg);
+  animation: viewer-guide-spot-action-shine 2.8s 720ms ease-in-out infinite;
+  pointer-events: none;
+}
+
+.viewer-guide-spot-popover__action-icon {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 40rpx;
+  height: 40rpx;
+  flex: none;
+  filter:
+    brightness(0)
+    invert(1)
+    drop-shadow(0 4rpx 6rpx rgba(19, 50, 75, 0.3));
+}
+
+.viewer-guide-spot-popover__action-label {
+  position: relative;
+  z-index: 1;
 }
 
 .viewer-guide-spot-popover__action:active {
-  transform: scale(0.985);
+  transform: translateY(2rpx) scale(0.985);
+  box-shadow: 0 6rpx 16rpx rgba(28, 77, 112, 0.24);
 }
 
 .viewer-guide-spot-popover__action.is-unavailable {
-  background: #cbd5df;
-  box-shadow: none;
-  color: #5f7182;
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(148, 165, 180, 0.62);
+  box-shadow: inset 0 1rpx 0 rgba(255, 255, 255, 0.28);
+  color: #eff5fa;
   cursor: default;
+}
+
+.viewer-guide-spot-popover__action.is-unavailable .viewer-guide-spot-popover__action-shine {
+  display: none;
+}
+
+.viewer-guide-spot-popover__action.is-unavailable .viewer-guide-spot-popover__action-icon {
+  opacity: 0.52;
+  filter: grayscale(1);
 }
 
 .viewer-guide-spot-popover__unavailable {
   margin-top: 12rpx;
-  color: #8a4e31;
+  color: #526b82;
   font-size: 23rpx;
   line-height: 1.45;
   text-align: center;
+  animation: viewer-guide-spot-content-in 360ms 380ms ease-out both;
 }
 
-@keyframes viewer-guide-spot-pop-in {
+@keyframes viewer-guide-spot-backdrop-in {
   from {
     opacity: 0;
   }
@@ -32269,12 +32316,110 @@ onUnmounted(() => {
   }
 }
 
-@keyframes viewer-guide-spot-skeleton {
+@keyframes viewer-guide-spot-pop-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -45%) scale(0.72) rotate(-3deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate(-50%, -51%) scale(1.035) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1) rotate(0);
+  }
+}
+
+@keyframes viewer-guide-spot-glow {
+  0%,
+  100% {
+    opacity: 0.68;
+    transform: translate(-50%, -50%) scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+}
+
+@keyframes viewer-guide-spot-ring-spin {
   from {
-    transform: translateX(-100%);
+    transform: translate(-50%, -50%) rotate(0);
   }
   to {
-    transform: translateX(100%);
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes viewer-guide-spot-heart-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(18rpx) scale(0.42) rotate(-14deg);
+  }
+  68% {
+    opacity: 1;
+    transform: translateY(-4rpx) scale(1.14) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0);
+  }
+}
+
+@keyframes viewer-guide-spot-pulse {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.78);
+  }
+  78%,
+  100% {
+    opacity: 0;
+    transform: scale(1.48);
+  }
+}
+
+@keyframes viewer-guide-spot-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(var(--viewer-guide-orbit-angle));
+  }
+  50% {
+    transform: translateY(-12rpx) rotate(var(--viewer-guide-orbit-angle));
+  }
+}
+
+@keyframes viewer-guide-spot-sparkle {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: rotate(45deg) scale(0.66);
+  }
+  50% {
+    opacity: 1;
+    transform: rotate(135deg) scale(1.16);
+  }
+}
+
+@keyframes viewer-guide-spot-content-in {
+  from {
+    opacity: 0;
+    transform: translateY(12rpx);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes viewer-guide-spot-action-shine {
+  0%,
+  45% {
+    left: -42%;
+  }
+  78%,
+  100% {
+    left: 118%;
   }
 }
 
@@ -32990,28 +33135,42 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 18rpx;
-  padding: 8rpx 12rpx;
+  padding: 12rpx 24rpx 12rpx 16rpx;
+  border: 1rpx solid rgba(172, 211, 241, 0.34);
+  border-radius: 999rpx;
+  background:
+    radial-gradient(circle at 12% 12%, rgba(121, 187, 234, 0.2), transparent 42%),
+    rgba(22, 39, 55, 0.48);
+  box-shadow:
+    0 14rpx 34rpx rgba(3, 29, 34, 0.24),
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.16);
   box-sizing: border-box;
-  color: #effff9;
-  font-size: 30rpx;
+  color: #f1f8ff;
+  font-size: 28rpx;
   font-weight: 800;
-  letter-spacing: 4rpx;
+  letter-spacing: 2rpx;
   line-height: 1;
   white-space: nowrap;
   text-shadow:
-    0 2rpx 7rpx rgba(3, 43, 45, 0.82),
-    0 0 18rpx rgba(94, 238, 211, 0.52);
+    0 2rpx 7rpx rgba(13, 31, 47, 0.78),
+    0 0 18rpx rgba(112, 181, 232, 0.48);
   transform: translateX(-50%);
+  backdrop-filter: blur(24rpx) saturate(1.28);
+  -webkit-backdrop-filter: blur(24rpx) saturate(1.28);
   isolation: isolate;
   animation: viewer-auto-tour-indicator-enter 340ms cubic-bezier(0.2, 0.9, 0.25, 1.15) both;
   pointer-events: none;
 }
 
 .viewer-auto-tour-motion-indicator--paused {
-  color: #ffe2a8;
+  border-color: rgba(196, 214, 230, 0.34);
+  background:
+    radial-gradient(circle at 12% 12%, rgba(181, 204, 224, 0.2), transparent 42%),
+    rgba(34, 46, 59, 0.5);
+  color: #dce9f5;
   text-shadow:
-    0 2rpx 7rpx rgba(62, 38, 4, 0.86),
-    0 0 18rpx rgba(255, 204, 113, 0.44);
+    0 2rpx 7rpx rgba(18, 29, 40, 0.82),
+    0 0 18rpx rgba(157, 190, 220, 0.38);
 }
 
 .viewer-auto-tour-motion-indicator__icon {
@@ -33040,18 +33199,18 @@ onUnmounted(() => {
 .viewer-auto-tour-motion-indicator__orbit--outer {
   width: 40rpx;
   height: 40rpx;
-  border-top-color: rgba(231, 255, 249, 0.96);
-  border-right-color: rgba(91, 235, 207, 0.72);
-  filter: drop-shadow(0 0 6rpx rgba(98, 238, 212, 0.64));
+  border-top-color: rgba(244, 250, 255, 0.96);
+  border-right-color: rgba(107, 179, 230, 0.76);
+  filter: drop-shadow(0 0 6rpx rgba(99, 171, 224, 0.64));
   animation: viewer-auto-tour-beacon-orbit 1.15s linear infinite;
 }
 
 .viewer-auto-tour-motion-indicator__orbit--inner {
   width: 27rpx;
   height: 27rpx;
-  border-bottom-color: rgba(133, 235, 255, 0.94);
-  border-left-color: rgba(100, 194, 255, 0.6);
-  filter: drop-shadow(0 0 5rpx rgba(85, 218, 244, 0.56));
+  border-bottom-color: rgba(146, 207, 246, 0.94);
+  border-left-color: rgba(103, 157, 203, 0.64);
+  filter: drop-shadow(0 0 5rpx rgba(88, 160, 214, 0.56));
   animation: viewer-auto-tour-beacon-orbit-reverse 0.92s linear infinite;
 }
 
@@ -33060,9 +33219,9 @@ onUnmounted(() => {
   width: 34rpx;
   height: 34rpx;
   box-sizing: border-box;
-  border: 2rpx solid rgba(143, 250, 225, 0.88);
+  border: 2rpx solid rgba(154, 211, 247, 0.88);
   border-radius: 50%;
-  box-shadow: 0 0 12rpx rgba(94, 238, 211, 0.28);
+  box-shadow: 0 0 12rpx rgba(104, 175, 226, 0.28);
   opacity: 0;
   animation: viewer-auto-tour-beacon-wave 1.6s ease-out infinite;
   transform: scale(0.4);
@@ -33077,10 +33236,10 @@ onUnmounted(() => {
   width: 11rpx;
   height: 11rpx;
   border-radius: 50%;
-  background: #d7fff5;
+  background: #dff2ff;
   box-shadow:
-    0 0 10rpx rgba(214, 255, 245, 0.94),
-    0 0 22rpx rgba(70, 225, 201, 0.78);
+    0 0 10rpx rgba(219, 240, 255, 0.94),
+    0 0 22rpx rgba(80, 157, 218, 0.78);
   animation: viewer-auto-tour-beacon-core 1.15s ease-in-out infinite;
 }
 
@@ -33097,8 +33256,8 @@ onUnmounted(() => {
   width: 7rpx;
   height: 24rpx;
   border-radius: 4rpx;
-  background: #dfa33c;
-  box-shadow: 0 0 12rpx rgba(223, 163, 60, 0.24);
+  background: #b8d2e8;
+  box-shadow: 0 0 12rpx rgba(169, 204, 232, 0.28);
 }
 
 .viewer-auto-tour-motion-indicator--paused .viewer-auto-tour-motion-indicator__beacon {
@@ -33124,19 +33283,27 @@ onUnmounted(() => {
   position: absolute;
   bottom: calc(88px + var(--viewer-safe-area-bottom, 0px));
   left: 50%;
-  padding: 8rpx 12rpx;
+  padding: 12rpx 24rpx;
+  border: 1rpx solid rgba(172, 211, 241, 0.3);
+  border-radius: 999rpx;
+  background: rgba(22, 39, 55, 0.48);
+  box-shadow:
+    0 14rpx 34rpx rgba(3, 29, 34, 0.24),
+    inset 0 1rpx 0 rgba(255, 255, 255, 0.16);
   box-sizing: border-box;
-  color: #effff9;
-  font-size: 30rpx;
+  color: #f1f8ff;
+  font-size: 28rpx;
   font-weight: 800;
-  letter-spacing: 4rpx;
+  letter-spacing: 2rpx;
   line-height: 1.25;
   text-align: center;
   text-shadow:
-    0 2rpx 7rpx rgba(3, 43, 45, 0.82),
-    0 0 18rpx rgba(94, 238, 211, 0.52);
+    0 2rpx 7rpx rgba(13, 31, 47, 0.78),
+    0 0 18rpx rgba(112, 181, 232, 0.48);
   white-space: nowrap;
   transform: translateX(-50%);
+  backdrop-filter: blur(24rpx) saturate(1.24);
+  -webkit-backdrop-filter: blur(24rpx) saturate(1.24);
   animation: viewer-auto-tour-indicator-enter 300ms cubic-bezier(0.2, 0.9, 0.25, 1.1) both;
   pointer-events: none;
 }
@@ -33310,8 +33477,27 @@ onUnmounted(() => {
   .viewer-auto-tour-transient-status__text,
   .viewer-auto-tour-motion-indicator__orbit,
   .viewer-auto-tour-motion-indicator__wave,
-  .viewer-auto-tour-motion-indicator__core {
+  .viewer-auto-tour-motion-indicator__core,
+  .viewer-guide-spot-backdrop,
+  .viewer-guide-spot-popover,
+  .viewer-guide-spot-popover__glow,
+  .viewer-guide-spot-popover__ring,
+  .viewer-guide-spot-popover__hero,
+  .viewer-guide-spot-popover__pulse,
+  .viewer-guide-spot-popover__orbit,
+  .viewer-guide-spot-popover__spark,
+  .viewer-guide-spot-popover__header,
+  .viewer-guide-spot-popover__copy,
+  .viewer-guide-spot-popover__action,
+  .viewer-guide-spot-popover__action-shine,
+  .viewer-guide-spot-popover__unavailable {
     animation: none;
+  }
+  .viewer-guide-spot-popover__action-shine {
+    display: none;
+  }
+  .viewer-guide-spot-popover__pulse {
+    opacity: 0.24;
   }
   .viewer-auto-tour-motion-indicator__wave {
     opacity: 0.28;

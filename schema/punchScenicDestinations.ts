@@ -7,7 +7,6 @@ import {
 export type PunchScenicDestination = {
   punchNodeId: string
   name: string
-  imageAssetId: string | null
 }
 
 export type GuideRouteNavigationStop = {
@@ -60,13 +59,9 @@ export function collectPunchScenicDestinations(
     const signboard = component && component.enabled !== false ? component.props : null
     const signboardLabel = typeof signboard?.label === 'string' ? signboard.label.trim() : ''
     const nodeName = typeof node.name === 'string' ? node.name.trim() : ''
-    const imageAssetId = typeof signboard?.scenicImageAssetId === 'string'
-      ? signboard.scenicImageAssetId.trim() || null
-      : null
     destinations.push({
       punchNodeId: nodeId,
       name: signboardLabel || nodeName || nodeId,
-      imageAssetId,
     })
   }
   return destinations

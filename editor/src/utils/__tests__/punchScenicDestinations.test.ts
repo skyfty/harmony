@@ -9,7 +9,7 @@ import {
 function node(
   id: string,
   name: string,
-  options: { punch?: boolean; signboard?: { enabled?: boolean; label?: string; scenicImageAssetId?: string | null } } = {},
+  options: { punch?: boolean; signboard?: { enabled?: boolean; label?: string } } = {},
 ): SceneNode {
   return {
     id,
@@ -29,7 +29,6 @@ function node(
               enabled: options.signboard.enabled !== false,
               props: {
                 label: options.signboard.label ?? '',
-                scenicImageAssetId: options.signboard.scenicImageAssetId ?? null,
               },
             },
           }
@@ -43,22 +42,22 @@ describe('Punch scenic destinations', () => {
     const destinations = collectPunchScenicDestinations([
       node('punch-b', 'Node fallback', {
         punch: true,
-        signboard: { label: '  喝咖啡  ', scenicImageAssetId: ' image-coffee ' },
+        signboard: { label: '  喝咖啡  ' },
       }),
       node('ordinary', 'Ordinary', { signboard: { label: 'Not scenic' } }),
       node('punch-a', 'Fallback name', { punch: true }),
       node('punch-disabled', 'Disabled', {
         punch: true,
-        signboard: { enabled: false, label: 'Hidden metadata', scenicImageAssetId: 'hidden-image' },
+        signboard: { enabled: false, label: 'Hidden metadata' },
       }),
       node('runtime-only', 'Runtime fallback'),
     ], ['runtime-only'])
 
     expect(destinations).toEqual([
-      { punchNodeId: 'punch-b', name: '喝咖啡', imageAssetId: 'image-coffee' },
-      { punchNodeId: 'punch-a', name: 'Fallback name', imageAssetId: null },
-      { punchNodeId: 'punch-disabled', name: 'Disabled', imageAssetId: null },
-      { punchNodeId: 'runtime-only', name: 'Runtime fallback', imageAssetId: null },
+      { punchNodeId: 'punch-b', name: '喝咖啡' },
+      { punchNodeId: 'punch-a', name: 'Fallback name' },
+      { punchNodeId: 'punch-disabled', name: 'Disabled' },
+      { punchNodeId: 'runtime-only', name: 'Runtime fallback' },
     ])
   })
 

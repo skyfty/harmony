@@ -14,7 +14,6 @@ describe('Signboard component display props', () => {
   it('enables every display option by default for older scenes', () => {
     expect(clampSignboardComponentProps({ label: 'Lookout' })).toEqual({
       label: 'Lookout',
-      scenicImageAssetId: null,
       showLabel: true,
       showDistance: true,
       showPunchBadge: true,
@@ -35,7 +34,6 @@ describe('Signboard component display props', () => {
       nearHideDistance: SIGNBOARD_NEAR_HIDE_DISTANCE,
     })).toEqual({
       label: 'Lookout',
-      scenicImageAssetId: null,
       showLabel: false,
       showDistance: false,
       showPunchBadge: false,
@@ -61,12 +59,5 @@ describe('Signboard component display props', () => {
     expect(resolveSignboardNearHideDistance(12.5)).toBe(12.5)
     expect(resolveSignboardNearHideDistance(SIGNBOARD_NEAR_HIDE_DISTANCE_MAX + 10))
       .toBe(SIGNBOARD_NEAR_HIDE_DISTANCE_MAX)
-  })
-
-  it('normalizes the scenic guide image asset id', () => {
-    expect(clampSignboardComponentProps({ label: 'Lookout', scenicImageAssetId: ' image-1 ' }))
-      .toMatchObject({ scenicImageAssetId: 'image-1' })
-    expect(clampSignboardComponentProps({ label: 'Lookout', scenicImageAssetId: '   ' }))
-      .toMatchObject({ scenicImageAssetId: null })
   })
 })

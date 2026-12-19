@@ -6,12 +6,10 @@ import {
   DISPLAY_BOARD_COMPONENT_TYPE,
   LOD_COMPONENT_TYPE,
   PROCEDURAL_LANDSCAPE_COMPONENT_TYPE,
-  SIGNBOARD_COMPONENT_TYPE,
   WALL_COMPONENT_TYPE,
   type BillboardComponentProps,
   type DisplayBoardComponentProps,
   type LodComponentProps,
-  type SignboardComponentProps,
   type WallComponentProps,
 } from '@schema/components'
 
@@ -159,12 +157,6 @@ export function visitExplicitComponentAssetReferences(
       return
     case WALL_COMPONENT_TYPE:
       visitWallAssetReferences(props as Partial<WallComponentProps> | null | undefined, visit)
-      return
-    case SIGNBOARD_COMPONENT_TYPE:
-      visit({
-        assetId: (props as Partial<SignboardComponentProps> | null | undefined)?.scenicImageAssetId,
-        path: 'scenicImageAssetId',
-      })
       return
     case BEHAVIOR_COMPONENT_TYPE:
       visitBehaviorAssetReferences(props as Partial<BehaviorComponentProps> | null | undefined, visit)

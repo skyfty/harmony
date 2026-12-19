@@ -28,7 +28,6 @@ function createNode(
             enabled: signboard.enabled ?? true,
             props: {
               label: signboard.label ?? '',
-              scenicImageAssetId: null,
               showLabel: true,
               showDistance: true,
               showPunchBadge: true,

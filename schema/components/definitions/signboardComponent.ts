@@ -13,7 +13,6 @@ export const SIGNBOARD_COMPONENT_TYPE = 'signboard'
 
 export interface SignboardComponentProps extends SignboardPresentationOptions {
   label: string
-  scenicImageAssetId: string | null
 }
 
 export function clampSignboardComponentProps(
@@ -21,9 +20,6 @@ export function clampSignboardComponentProps(
 ): SignboardComponentProps {
   return {
     label: typeof props?.label === 'string' ? props.label : '',
-    scenicImageAssetId: typeof props?.scenicImageAssetId === 'string' && props.scenicImageAssetId.trim()
-      ? props.scenicImageAssetId.trim()
-      : null,
     showLabel: props?.showLabel !== false,
     showDistance: props?.showDistance !== false,
     showPunchBadge: props?.showPunchBadge !== false,
@@ -36,7 +32,6 @@ export function clampSignboardComponentProps(
 export function cloneSignboardComponentProps(props: SignboardComponentProps): SignboardComponentProps {
   return {
     label: props.label,
-    scenicImageAssetId: props.scenicImageAssetId ?? null,
     showLabel: props.showLabel !== false,
     showDistance: props.showDistance !== false,
     showPunchBadge: props.showPunchBadge !== false,
@@ -124,7 +119,6 @@ const signboardComponentDefinition: ComponentDefinition<SignboardComponentProps>
   createDefaultProps(_node: SceneNode) {
     return {
       label: '',
-      scenicImageAssetId: null,
       showLabel: true,
       showDistance: true,
       showPunchBadge: true,
@@ -148,7 +142,6 @@ export function createSignboardComponentState(
   const defaults = signboardComponentDefinition.createDefaultProps(node)
   const merged = clampSignboardComponentProps({
     label: overrides?.label ?? defaults.label,
-    scenicImageAssetId: overrides?.scenicImageAssetId ?? defaults.scenicImageAssetId,
     showLabel: overrides?.showLabel ?? defaults.showLabel,
     showDistance: overrides?.showDistance ?? defaults.showDistance,
     showPunchBadge: overrides?.showPunchBadge ?? defaults.showPunchBadge,

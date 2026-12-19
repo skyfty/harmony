@@ -376,26 +376,4 @@ describe('scene asset diagnostics', () => {
       code: 'missing-catalog-entry',
     }))
   })
-
-  it('treats Signboard scenic images as runtime asset references', () => {
-    const scene = createScene([createNode({
-      components: {
-        signboard: {
-          id: 'signboard-component',
-          type: 'signboard',
-          enabled: true,
-          props: {
-            label: 'P1',
-            scenicImageAssetId: 'scenic-image',
-          },
-        },
-      },
-    })])
-
-    const references = collectSceneAssetReferenceRecords(scene)
-    expect(references).toContainEqual(expect.objectContaining({
-      assetId: 'scenic-image',
-      path: expect.stringContaining('scenicImageAssetId'),
-    }))
-  })
 })

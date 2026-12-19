@@ -343,10 +343,6 @@ import {
 } from '@schema/autoTourMotionIndicator'
 import { useAssetCacheStore } from '@/stores/assetCacheStore'
 import { createProceduralLandscapeDemOrthoResolver } from '@/utils/demOrthoTextureLoader'
-import {
-	fetchResourceAsset,
-	mapServerAssetToProjectAsset,
-} from '@/api/resourceAssets'
 import { ComponentManager } from '@schema/components/componentManager'
 import { onlineComponentDefinition } from '@schema/components/definitions/onlineComponent'
 import { preloadableComponentDefinition } from '@schema/components/definitions/preloadableComponent'
@@ -2582,12 +2578,8 @@ let manualDrivePoseHandoff: ManualDrivePoseHandoff | null = null
 const autoTourFollowNodeId = ref<string | null>(null)
 type GuideWaypointMenuItem = PunchScenicDestination & {
 	navigationStop: GuideRouteNavigationStop | null
-	imageUrl: string | null
-	loading: boolean
-	error: string | null
 }
 const guideWaypointMenuOpen = ref(false)
-const guideWaypointMenuLoading = ref(false)
 const guideWaypointMenuItems = ref<GuideWaypointMenuItem[]>([])
 const guideWaypointMenuContextRevision = ref(0)
 type ActiveGuideRouteJourney = {
@@ -5038,77 +5030,19 @@ function resolveCurrentGuideWaypointActorNodeId(): string | null {
 	})
 }
 
-let guideWaypointMenuRefreshRevision = 0
 let guideWaypointMenuRefreshSignature = ''
-const guideWaypointThumbnailUrlCache = new Map<string, Promise<string | null>>()
 const guideWaypointRouteOverrideByNodeId = new Map<string, string>()
-
-async function resolveGuideWaypointThumbnailUrl(assetId: string): Promise<string | null> {
-	const normalizedAssetId = assetId.trim().replace(/^asset:\/\//i, '')
-	if (!normalizedAssetId) {
-		return null
-	}
-	const cached = guideWaypointThumbnailUrlCache.get(normalizedAssetId)
-	if (cached) {
-		return await cached
-	}
-	const request = (async () => {
-		const resolved = await resolveAssetUrlReference(normalizedAssetId)
-		if (resolved?.url) {
-			return resolved.url
-		}
-		const registryEntry = currentDocument?.assetRegistry?.[normalizedAssetId] as
-			| Record<string, unknown>
-			| undefined
-		const resolvedUrl = typeof registryEntry?.resolvedUrl === 'string'
-			? registryEntry.resolvedUrl.trim()
-			: ''
-		if (resolvedUrl) {
-			return resolvedUrl
-		}
-		const directUrl = typeof registryEntry?.url === 'string'
-			? registryEntry.url.trim()
-			: ''
-		if (directUrl) {
-			return directUrl
-		}
-		const summaryUrl = currentDocument?.resourceSummary?.assets
-			?.find((entry) => entry.assetId === normalizedAssetId)
-			?.downloadUrl
-			?.trim() ?? ''
-		if (summaryUrl) {
-			return summaryUrl
-		}
-		const serverAssetId = typeof registryEntry?.serverAssetId === 'string'
-			? registryEntry.serverAssetId.trim()
-			: normalizedAssetId
-		if (!serverAssetId) {
-			return null
-		}
-		try {
-			const serverAsset = await fetchResourceAsset(serverAssetId)
-			const projectAsset = mapServerAssetToProjectAsset(serverAsset)
-			return projectAsset.downloadUrl?.trim() || null
-		} catch (error) {
-			console.warn('[ScenePreviewView] Failed to fetch scenic image metadata', normalizedAssetId, error)
-			return null
-		}
-	})()
-	guideWaypointThumbnailUrlCache.set(normalizedAssetId, request)
-	return await request
-}
 
 function closeGuideWaypointMenu(): void {
 	guideWaypointMenuOpen.value = false
 }
 
-async function refreshGuideWaypointMenuDestinations(force = false): Promise<void> {
+function refreshGuideWaypointMenuDestinations(force = false): void {
 	const signature = `${currentDocument?.updatedAt ?? ''}|${previewNodeMap.size}`
 	if (!force && signature === guideWaypointMenuRefreshSignature) {
 		return
 	}
 	guideWaypointMenuRefreshSignature = signature
-	const revision = ++guideWaypointMenuRefreshRevision
 	closeGuideWaypointMenu()
 	const evaluation = evaluateGuideRouteStopNetwork({
 		iterNodes: () => previewNodeMap.values(),
@@ -5132,44 +5066,9 @@ async function refreshGuideWaypointMenuDestinations(force = false): Promise<void
 		return {
 			...destination,
 			navigationStop,
-			imageUrl: null,
-			loading: Boolean(destination.imageAssetId),
-			error: destination.imageAssetId ? null : '未配置景点图片',
 		}
 	}) satisfies GuideWaypointMenuItem[]
 	guideWaypointMenuItems.value = items
-	if (!items.length) {
-		guideWaypointMenuLoading.value = false
-		return
-	}
-	guideWaypointMenuLoading.value = items.some((item) => item.loading)
-	const resolvedItems = await Promise.all(items.map(async (item) => {
-		if (!item.imageAssetId) {
-			return item
-		}
-		try {
-			const imageUrl = await resolveGuideWaypointThumbnailUrl(item.imageAssetId)
-			return {
-				...item,
-				imageUrl,
-				loading: false,
-				error: imageUrl ? null : '景点图片资源不可用',
-			}
-		} catch (error) {
-			console.warn('[ScenePreviewView] Failed to resolve Punch scenic image', item.imageAssetId, error)
-			return {
-				...item,
-				imageUrl: null,
-				loading: false,
-				error: '景点图片资源加载失败',
-			}
-		}
-	}))
-	if (revision !== guideWaypointMenuRefreshRevision) {
-		return
-	}
-	guideWaypointMenuItems.value = resolvedItems
-	guideWaypointMenuLoading.value = false
 }
 
 function toggleGuideWaypointMenu(): void {
@@ -5196,14 +5095,6 @@ function handleGuideWaypointSelect(item: GuideWaypointMenuItem): void {
 	}
 	closeGuideWaypointMenu()
 	void handleGuideWaypointAutoTourStart(item)
-}
-
-function handleGuideWaypointImageError(item: GuideWaypointMenuItem): void {
-	guideWaypointMenuItems.value = guideWaypointMenuItems.value.map((entry) => (
-		entry.punchNodeId === item.punchNodeId
-			? { ...entry, imageUrl: null, loading: false, error: '景点图片加载失败' }
-			: entry
-	))
 }
 
 function resolveGuideWaypointActorForDestination(
@@ -20865,12 +20756,9 @@ async function updateScene(document: SceneJsonExportDocument) {
 	previewTraceCaptureUntilMs = 0
 	previewPerformanceMonitor.reset()
 	scenePreviewDriveBindingsReady.value = false
-	guideWaypointMenuRefreshRevision += 1
 	guideWaypointMenuRefreshSignature = ''
-	guideWaypointThumbnailUrlCache.clear()
 	closeGuideWaypointMenu()
 	guideWaypointMenuItems.value = []
-	guideWaypointMenuLoading.value = false
 	activeCharacterAutoTourNodeIds.clear()
 	characterPlayerControlNodeIdOverride.value = null
 	resetAssetResolutionCaches()
@@ -21787,8 +21675,6 @@ onBeforeUnmount(() => {
 	clearPreviewTestInput()
 	previewTraceCaptureUntilMs = 0
 	previewEnvironmentSwitchPhase.value = 'idle'
-	guideWaypointMenuRefreshRevision += 1
-	guideWaypointThumbnailUrlCache.clear()
 	closeGuideWaypointMenu()
 	guideWaypointMenuItems.value = []
 	cancelMoveToTransition()
@@ -22365,36 +22251,14 @@ watch(watchExclusiveUiActive, (active) => {
 						:disabled="isGuideWaypointMenuItemDisabled(item)"
 						@click="handleGuideWaypointSelect(item)"
 					>
-						<span class="scene-preview__waypoint-menu-thumbnail">
-							<img
-								v-if="item.imageUrl"
-								:src="item.imageUrl"
-								:alt="item.name"
-								loading="lazy"
-								@error="handleGuideWaypointImageError(item)"
-							/>
-							<v-progress-circular
-								v-else-if="item.loading"
-								indeterminate
-								size="22"
-								width="2"
-							/>
-							<v-icon v-else icon="mdi-image-broken-variant" size="22" />
-						</span>
 						<span class="scene-preview__waypoint-menu-copy">
 							<span class="scene-preview__waypoint-menu-item-title">{{ item.name }}</span>
 							<span class="scene-preview__waypoint-menu-item-meta">
-								{{ item.loading ? '正在加载景点图片' : !item.navigationStop ? '附近没有可用停靠点' : punchedNodeIds.has(item.punchNodeId) ? '已打卡' : guideWaypointTravelModeLabel(item) }}
+								{{ !item.navigationStop ? '附近没有可用停靠点' : punchedNodeIds.has(item.punchNodeId) ? '已打卡' : guideWaypointTravelModeLabel(item) }}
 							</span>
 						</span>
 						<v-icon icon="mdi-chevron-right" size="20" />
 					</button>
-					<div
-						v-if="guideWaypointMenuLoading && !guideWaypointMenuItems.some((item) => item.imageUrl)"
-						class="scene-preview__waypoint-menu-loading"
-					>
-						正在准备景点图片…
-					</div>
 				</div>
 			</div>
 		</div>
@@ -24397,12 +24261,12 @@ watch(watchExclusiveUiActive, (active) => {
 
 .scene-preview__waypoint-menu-item {
 	display: grid;
-	grid-template-columns: 78px minmax(0, 1fr) auto;
+	grid-template-columns: minmax(0, 1fr) auto;
 	align-items: center;
 	gap: 11px;
 	width: 100%;
-	min-height: 66px;
-	padding: 7px 9px 7px 7px;
+	min-height: 56px;
+	padding: 9px 11px;
 	border: 1px solid rgba(255, 255, 255, 0.08);
 	border-radius: 13px;
 	background: rgba(255, 255, 255, 0.045);
@@ -24431,24 +24295,6 @@ watch(watchExclusiveUiActive, (active) => {
 	border-color: rgba(255, 166, 120, 0.16);
 }
 
-.scene-preview__waypoint-menu-thumbnail {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 78px;
-	height: 50px;
-	overflow: hidden;
-	border-radius: 9px;
-	background: rgba(0, 0, 0, 0.3);
-	color: rgba(226, 241, 252, 0.68);
-}
-
-.scene-preview__waypoint-menu-thumbnail img {
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
-}
-
 .scene-preview__waypoint-menu-copy {
 	display: flex;
 	min-width: 0;
@@ -24470,13 +24316,6 @@ watch(watchExclusiveUiActive, (active) => {
 	font-size: 0.68rem;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-}
-
-.scene-preview__waypoint-menu-loading {
-	padding: 10px;
-	color: rgba(221, 238, 250, 0.62);
-	font-size: 0.74rem;
-	text-align: center;
 }
 
 .scene-preview__stats {
