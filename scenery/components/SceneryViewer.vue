@@ -1,7 +1,14 @@
 <template>
-  <view class="viewer-page">
+  <view
+    class="viewer-page"
+    :class="{ 'is-scene-presentation-backdrop': scenePresentationPhase === 'revealing' }"
+  >
     <view
       class="viewer-canvas-wrapper"
+      :class="{
+        'is-scene-presentation-obscured': scenePresentationPhase === 'loading' || scenePresentationPhase === 'settling',
+        'is-scene-presentation-revealing': scenePresentationPhase === 'revealing',
+      }"
       @touchstart.capture="handleControlPadTouchStart"
       @touchmove.capture="handleControlPadTouchMove"
       @touchend.capture="handleControlPadTouchEnd"
@@ -534,6 +541,8 @@
         :scene-init="sceneInit"
         :scene-download="sceneDownload"
         :resource-preload="resourcePreload"
+        :hold-visible="scenePresentationPhase === 'settling'"
+        :exiting="scenePresentationPhase === 'settling'"
       />
       <view
         v-if="controlNodeSwitchBusy"
@@ -2437,6 +2446,90 @@ const sceneSwitchFlashActive = ref(false);
 let hasRenderedSceneOnce = false;
 
 let initializeToken = 0;
+type ScenePresentationPhase = 'loading' | 'settling' | 'revealing' | 'ready';
+const scenePresentationPhase = ref<ScenePresentationPhase>('loading');
+const SCENE_PRESENTATION_CARD_EXIT_MS = 180;
+const SCENE_PRESENTATION_REVEAL_MS = 620;
+const SCENE_PRESENTATION_REDUCED_REVEAL_MS = 150;
+let scenePresentationTimer: ReturnType<typeof setTimeout> | null = null;
+let scenePresentationSettledToken = -1;
+let scenePresentationFrameToken = -1;
+
+function clearScenePresentationTimer(): void {
+  if (scenePresentationTimer !== null) {
+    clearTimeout(scenePresentationTimer);
+    scenePresentationTimer = null;
+  }
+}
+
+function prefersReducedScenePresentationMotion(): boolean {
+  return typeof matchMedia === 'function'
+    && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function beginScenePresentationLoading(): void {
+  clearScenePresentationTimer();
+  scenePresentationSettledToken = -1;
+  scenePresentationFrameToken = -1;
+  scenePresentationPhase.value = 'loading';
+}
+
+function resetScenePresentation(): void {
+  clearScenePresentationTimer();
+  scenePresentationSettledToken = -1;
+  scenePresentationFrameToken = -1;
+  scenePresentationPhase.value = 'loading';
+}
+
+function tryBeginScenePresentationExit(): void {
+  const token = initializeToken;
+  if (
+    scenePresentationPhase.value !== 'loading'
+    || scenePresentationSettledToken !== token
+    || scenePresentationFrameToken !== token
+    || error.value
+  ) {
+    return;
+  }
+
+  clearScenePresentationTimer();
+  scenePresentationPhase.value = 'settling';
+  scenePresentationTimer = setTimeout(() => {
+    scenePresentationTimer = null;
+    if (token !== initializeToken || error.value || scenePresentationPhase.value !== 'settling') {
+      return;
+    }
+
+    scenePresentationPhase.value = 'revealing';
+    const revealDurationMs = prefersReducedScenePresentationMotion()
+      ? SCENE_PRESENTATION_REDUCED_REVEAL_MS
+      : SCENE_PRESENTATION_REVEAL_MS;
+    scenePresentationTimer = setTimeout(() => {
+      scenePresentationTimer = null;
+      if (token !== initializeToken || scenePresentationPhase.value !== 'revealing') {
+        return;
+      }
+      scenePresentationPhase.value = 'ready';
+    }, revealDurationMs);
+  }, SCENE_PRESENTATION_CARD_EXIT_MS);
+}
+
+function settleScenePresentationInitialization(token: number): void {
+  if (token !== initializeToken || error.value) {
+    return;
+  }
+  scenePresentationSettledToken = token;
+  tryBeginScenePresentationExit();
+}
+
+function acknowledgeScenePresentationFrame(token: number): void {
+  if (token !== initializeToken || error.value || scenePresentationFrameToken === token) {
+    return;
+  }
+  scenePresentationFrameToken = token;
+  tryBeginScenePresentationExit();
+}
+
 let skinAssetsPrewarmedForInitializationToken = 0;
 let pendingRestartAfterCurrentInit = false;
 let skinSelectionWaitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -29018,6 +29111,7 @@ async function startRenderIfReady() {
   }
   if (shouldWaitForSkinSelection(props.skinsReady, skinSelectionGateTimedOut)) {
     loading.value = true;
+    resetScenePresentation();
     setSceneInitState({
       stage: 'preparing',
       label: '正在读取角色外观',
@@ -29033,6 +29127,7 @@ async function startRenderIfReady() {
     // A newer payload arrived while we're initializing. Cancel the current init and restart after it settles.
     pendingRestartAfterCurrentInit = true;
     initializeToken += 1;
+    resetScenePresentation();
     return;
   }
 
@@ -29042,6 +29137,7 @@ async function startRenderIfReady() {
   warnings.value = [];
   initializeToken += 1;
   const token = initializeToken;
+  beginScenePresentationLoading();
   sceneEntryWarmupQueue.cancel('scene-initialization');
   sceneEntryWarmupQueue.reset();
   beginSceneSwitchTransition(token);
@@ -29071,6 +29167,7 @@ async function startRenderIfReady() {
     const rendered = await commitSceneEntryRendering(preparedPayload, canvas, token);
     if (rendered) {
       hasRenderedSceneOnce = true;
+      settleScenePresentationInitialization(token);
       emit('loaded');
     } else {
     }
@@ -29253,6 +29350,7 @@ function disposeJoystickOverlays(): void {
 
 function teardownRenderer() {
   scenePerformanceProbe.flush('renderer-teardown');
+  resetScenePresentation();
   autoTourNoticeTracker.clear();
   autoTourMotionSessionActive.value = false;
   viewerTransientPromptScheduler.clear();
@@ -30309,6 +30407,7 @@ function startRenderLoop(
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
   controls: OrbitControls,
+  presentationToken: number,
 ): void {
   if (!renderScope) {
     renderScope = effectScope();
@@ -30316,11 +30415,16 @@ function startRenderLoop(
 
   const frameRateLimiter = createViewerFrameRateLimiter(effectiveViewerMaxFps);
   let previousPerformanceMoving: boolean | null = null;
+  let presentationFramePending = false;
 
   renderScope.run(() => {
     watchEffect((onCleanup) => {
       const { cancel } = result.useFrame((delta: number) => {
         const frameNowMs = resolveMonotonicNowMs();
+        if (presentationFramePending) {
+          presentationFramePending = false;
+          acknowledgeScenePresentationFrame(presentationToken);
+        }
         const frameRateResult = frameRateLimiter.beginFrame({
           nowMs: frameNowMs,
           deltaSeconds: normalizeFrameDelta(delta),
@@ -30632,6 +30736,7 @@ function startRenderLoop(
           });
         }
         renderer.render(scene, camera);
+        presentationFramePending = true;
         markPerformanceStage('render');
         // Pull renderer.info after rendering so calls/triangles reflect the current frame.
         if (debugEnabled.value && debugMode.value === 'full') {
@@ -31076,7 +31181,7 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
   // Entry is interactive once required assets are valid. GPU and optional asset
   // warmup runs afterwards so it cannot hold the loading overlay or create a
   // whole-scene decode/upload peak before the first usable frame.
-  startRenderLoop(result, renderer, scene, camera, controls);
+  startRenderLoop(result, renderer, scene, camera, controls, token);
   startPostEntrySceneWarmup(resourceCache, token);
 }
 
@@ -31556,6 +31661,10 @@ onUnmounted(() => {
   background-color: #f5f5f5;
 }
 
+.viewer-page.is-scene-presentation-backdrop {
+  background-color: #8d9095;
+}
+
 .back-button,
 
 .viewer-overlay__content {
@@ -31592,6 +31701,56 @@ onUnmounted(() => {
   -webkit-user-select: none;
   background-color: #e9eef5;
   isolation: isolate;
+}
+
+.viewer-canvas-wrapper.is-scene-presentation-obscured::after,
+.viewer-canvas-wrapper.is-scene-presentation-revealing::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1595;
+  background-color: #d7dce2;
+  pointer-events: auto;
+}
+
+.viewer-canvas-wrapper.is-scene-presentation-revealing {
+  animation: viewer-scene-presentation-iris 0.62s cubic-bezier(0.22, 0.8, 0.24, 1) both;
+  clip-path: circle(0 at 50% 50%);
+}
+
+.viewer-canvas-wrapper.is-scene-presentation-revealing::after {
+  background-color: transparent;
+}
+
+@keyframes viewer-scene-presentation-iris {
+  from {
+    clip-path: circle(0 at 50% 50%);
+  }
+  to {
+    clip-path: circle(75vmax at 50% 50%);
+  }
+}
+
+@keyframes viewer-scene-presentation-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@supports not (clip-path: circle(0 at 50% 50%)) {
+  .viewer-canvas-wrapper.is-scene-presentation-revealing {
+    animation: viewer-scene-presentation-fade 0.15s ease both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viewer-canvas-wrapper.is-scene-presentation-revealing {
+    animation: viewer-scene-presentation-fade 0.15s ease both;
+    clip-path: none;
+  }
 }
 
 .viewer-environment-dismiss {

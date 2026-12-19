@@ -1,5 +1,5 @@
 <template>
-  <view v-if="overlayActive" class="viewer-overlay">
+  <view v-if="overlayActive" class="viewer-overlay" :class="{ 'is-exiting': exiting }">
     <view
       v-if="sceneSwitchOverlayVisible"
       class="viewer-overlay__flash"
@@ -120,6 +120,8 @@ const props = defineProps<{
   sceneInit: SceneInitState;
   sceneDownload: SceneDownloadState;
   resourcePreload: ResourcePreloadState;
+  holdVisible?: boolean;
+  exiting?: boolean;
 }>();
 
 function clampPercent(value: number): number {
@@ -129,7 +131,9 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-const overlayCardActive = computed(() => props.loading || props.sceneInit.active || props.sceneDownload.active || props.resourcePreload.active);
+const overlayCardActive = computed(
+  () => props.holdVisible || props.loading || props.sceneInit.active || props.sceneDownload.active || props.resourcePreload.active,
+);
 const overlayActive = computed(() => overlayCardActive.value || props.sceneSwitchOverlayVisible);
 const { message: loadingCopy } = useSceneLoadingCopy(() => overlayCardActive.value);
 
@@ -291,6 +295,15 @@ const overlayProgressStyle = computed(() => (overlayIndeterminate.value ? {} : {
 
 .viewer-overlay__flash.is-active {
   opacity: 1;
+}
+
+.viewer-overlay.is-exiting .viewer-overlay__content {
+  animation: viewer-overlay-card-exit 0.18s ease-in both;
+}
+
+.viewer-overlay.is-exiting .viewer-overlay__content *,
+.viewer-overlay.is-exiting .viewer-overlay__backdrop * {
+  animation-play-state: paused !important;
 }
 
 .viewer-overlay__content {
@@ -540,6 +553,17 @@ const overlayProgressStyle = computed(() => (overlayIndeterminate.value ? {} : {
   50% {
     opacity: 0.62;
     transform: scale(1.03);
+  }
+}
+
+@keyframes viewer-overlay-card-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
   }
 }
 
