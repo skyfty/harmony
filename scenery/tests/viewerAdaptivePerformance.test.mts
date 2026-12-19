@@ -116,3 +116,29 @@ test('still downgrades a capped viewer when sustained performance falls material
     'reduced-shadows',
   ])
 })
+
+test('restores full quality only after a sustained healthy recovery window', () => {
+  const controller = createViewerAdaptivePerformanceController({
+    recoveryCooldownMs: 2000,
+    consecutiveHealthyWindows: 3,
+  })
+  const slow = observeSequence(controller, {
+    startMs: 0,
+    endMs: 6000,
+    frameMs: 40,
+    moving: true,
+    visible: true,
+  })
+  assert.equal(slow.at(-1)?.to, 'reduced-shadows')
+  const healthy = observeSequence(controller, {
+    startMs: 6040,
+    endMs: 13_000,
+    frameMs: 16,
+    moving: true,
+    visible: true,
+  })
+  assert.equal(healthy.length, 1)
+  assert.equal(healthy[0]?.from, 'reduced-shadows')
+  assert.equal(healthy[0]?.to, 'full')
+  assert.equal(controller.mode, 'full')
+})

@@ -188,12 +188,21 @@ export function useDebugOverlay() {
     calls: 0,
     triangles: 0,
     renderTriangles: 0,
+    renderInstances: 0,
     geometries: 0,
     textures: 0,
     programs: 0,
     width: 0,
     height: 0,
     pixelRatio: 1,
+    optimizationTier: 'off',
+    batchCount: 0,
+    batchSourceMeshCount: 0,
+    instancedBatchCount: 0,
+    instancedBatchSourceMeshCount: 0,
+    suppressedShadowCasters: 0,
+    shadowUpdatesFrozen: false,
+    auditSummary: '',
   });
 
 
@@ -348,6 +357,16 @@ export function useDebugOverlay() {
     const info = renderer.info;
     rendererDebug.calls = info?.render?.calls ?? 0;
     rendererDebug.renderTriangles = info?.render?.triangles ?? 0;
+    let renderInstances = 0;
+    scene.traverseVisible((object) => {
+      const mesh = object as THREE.Mesh & { count?: number }
+      if (mesh.isMesh === true) {
+        renderInstances += Number.isFinite(mesh.count)
+          ? Math.max(0, Math.trunc(mesh.count as number))
+          : 1
+      }
+    });
+    rendererDebug.renderInstances = renderInstances;
     const sceneTriangles = estimateSceneTriangleCount(scene);
     rendererDebug.triangles = sceneTriangles > 0 ? sceneTriangles : rendererDebug.renderTriangles;
     rendererDebug.geometries = info?.memory?.geometries ?? 0;

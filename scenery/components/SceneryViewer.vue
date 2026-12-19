@@ -391,6 +391,48 @@
         </view>
       </view>
       <view
+        v-if="autoTourMotionIndicator.visible && !watchExclusiveUiActive"
+        class="viewer-auto-tour-motion-indicator"
+        :class="`viewer-auto-tour-motion-indicator--${autoTourMotionIndicator.phase}`"
+        role="status"
+        aria-live="polite"
+        :aria-label="autoTourMotionIndicator.label"
+      >
+        <view class="viewer-auto-tour-motion-indicator__icon" aria-hidden="true">
+          <view class="viewer-auto-tour-motion-indicator__beacon">
+            <view class="viewer-auto-tour-motion-indicator__orbit viewer-auto-tour-motion-indicator__orbit--outer" />
+            <view class="viewer-auto-tour-motion-indicator__orbit viewer-auto-tour-motion-indicator__orbit--inner" />
+            <view class="viewer-auto-tour-motion-indicator__wave" />
+            <view class="viewer-auto-tour-motion-indicator__wave" />
+            <view class="viewer-auto-tour-motion-indicator__core" />
+          </view>
+          <view class="viewer-auto-tour-motion-indicator__pause">
+            <view />
+            <view />
+          </view>
+        </view>
+        <text class="viewer-auto-tour-motion-indicator__label">{{ autoTourMotionIndicator.label }}</text>
+      </view>
+      <view
+        v-if="viewerTransientPrompt"
+        :key="viewerTransientPrompt.id"
+        class="viewer-transient-prompt-layer"
+        aria-live="polite"
+      >
+        <view class="viewer-transient-prompt viewer-success-prompt" role="status">
+          <text class="viewer-success-prompt__eyebrow">{{ viewerTransientPrompt.eyebrow }}</text>
+          <text class="viewer-success-prompt__title">{{ viewerTransientPrompt.title }}</text>
+          <view class="viewer-success-prompt__divider" aria-hidden="true">
+            <view class="viewer-success-prompt__rule" />
+            <view class="viewer-success-prompt__diamond" />
+            <view class="viewer-success-prompt__rule" />
+          </view>
+          <view class="viewer-success-prompt__status">
+            <text class="viewer-success-prompt__status-text">{{ viewerTransientPrompt.status }}</text>
+          </view>
+        </view>
+      </view>
+      <view
         v-if="infoBoardOverlayVisible"
         class="viewer-info-board-overlay"
         aria-live="polite"
@@ -639,7 +681,12 @@
           <text v-else-if="sceneMemoryDebug.totalMb > 0"> | mem est: {{ sceneMemoryDebug.totalMb }} MB</text>
         </view>
         <template v-if="debugMode === 'full'">
-          <text class="viewer-debug-line">Renderer: {{ rendererDebug.width }}x{{ rendererDebug.height }} @PR {{ rendererDebug.pixelRatio }}, calls {{ rendererDebug.calls }}, tris {{ rendererDebug.triangles }}, r-tris {{ rendererDebug.renderTriangles }}</text>
+          <text class="viewer-debug-line">Renderer: {{ rendererDebug.width }}x{{ rendererDebug.height }} @PR {{ rendererDebug.pixelRatio }}, calls {{ rendererDebug.calls }}, scene-tris {{ rendererDebug.triangles }}, submitted-tris {{ rendererDebug.renderTriangles }}</text>
+          <text class="viewer-debug-line">Render submit: instances {{ rendererDebug.renderInstances }}, budget {{ rendererDebug.optimizationTier }}, batches {{ rendererDebug.batchCount }}/{{ rendererDebug.batchSourceMeshCount }}, instanced {{ rendererDebug.instancedBatchCount }}/{{ rendererDebug.instancedBatchSourceMeshCount }}, shadow off {{ rendererDebug.suppressedShadowCasters }}, frozen {{ rendererDebug.shadowUpdatesFrozen ? 'yes' : 'no' }}</text>
+          <view class="viewer-debug-line">
+            <button size="mini" @click.stop="runRendererRenderAuditInViewer">审计渲染</button>
+            <text v-if="rendererDebug.auditSummary"> {{ rendererDebug.auditSummary }}</text>
+          </view>
           <text class="viewer-debug-line">Resources: geo {{ rendererDebug.geometries }}, tex {{ rendererDebug.textures }}, prog {{ rendererDebug.programs }}</text>
           <view class="viewer-debug-line">
             <text>Mem est: {{ sceneMemoryDebug.totalMb }} MB (tex {{ sceneMemoryDebug.texturesMb }}, geo {{ sceneMemoryDebug.geometriesMb }}, cache {{ sceneMemoryDebug.cacheMb }})</text>
@@ -1022,6 +1069,15 @@ import {
   createViewerAdaptivePerformanceController,
   type ViewerAdaptivePerformanceMode,
 } from '../common/utils/viewerAdaptivePerformance';
+import { ViewerRenderOptimizer } from '../common/utils/viewerRenderOptimizer';
+import {
+  resolveViewerRenderOptimizationBudget,
+  type ViewerRenderOptimizationBudget,
+} from '../common/utils/viewerRenderOptimization';
+import {
+  countViewerVisibleRenderInstances,
+  runViewerRendererRenderAudit,
+} from '../common/utils/viewerRenderAudit';
 import { warmModelGpuResources } from '../common/utils/modelGpuWarmup';
 import {
   SceneEntryWarmupQueue,
@@ -1253,6 +1309,17 @@ import {
   resolvePunchSuccessPromptContent,
   shouldShowPunchSuccessPrompt,
 } from '@harmony/schema/behaviors/punchSuccessPrompt';
+import {
+  AutoTourNoticeTracker,
+  type AutoTourNotice,
+} from '@harmony/schema/autoTourNotice';
+import {
+  resolveAutoTourMotionIndicator,
+} from '@harmony/schema/autoTourMotionIndicator';
+import {
+  ViewerTransientPromptScheduler,
+  type ViewerTransientPrompt,
+} from '../common/utils/viewerTransientPromptScheduler';
 import { warpGateComponentDefinition } from '@harmony/schema/components/definitions/warpGateComponent';
 import { setGroundTextureSourceResolver } from '@harmony/schema/groundTextureSourceResolver';
 import {
@@ -1695,6 +1762,8 @@ type SceneryProps = {
   runtimePrefabSpawns?: RuntimePrefabSpawnRequest[];
   /** Maximum rendered FPS. WeChat defaults to 30; zero disables the limit. */
   maxFps?: number;
+  /** Runtime-only render optimization. Authored scene data is never changed. */
+  renderOptimization?: boolean;
 };
 
 type WatchSnapshotSavedPayload = {
@@ -1710,6 +1779,7 @@ const props = withDefaults(defineProps<SceneryProps>(), {
   // Boolean prop. Viewer callers do not provide this Tour-only gate.
   skinsReady: true,
   maxFps: undefined,
+  renderOptimization: true,
 });
 const emit = defineEmits<{
   loaded: [];
@@ -2187,6 +2257,7 @@ const viewerAdaptivePerformance = createViewerAdaptivePerformanceController({
   targetFps: effectiveViewerMaxFps,
 });
 let viewerAdaptivePerformanceMode: ViewerAdaptivePerformanceMode = viewerAdaptivePerformance.mode;
+let sceneRenderOptimizer: ViewerRenderOptimizer | null = null;
 configureModelParseConcurrency(isWeChatMiniProgram ? 1 : 2);
 const wechatWaypointThumbnailRuntime = isWeChatMiniProgram
   ? resolveWechatWaypointThumbnailRuntime()
@@ -2879,6 +2950,49 @@ function applyViewerRenderBudget(): void {
   context.renderer.setPixelRatio(budget.pixelRatio);
   context.renderer.shadowMap.enabled = budget.shadowsEnabled
     && viewerAdaptivePerformanceMode === 'full';
+}
+
+function resolveCurrentRenderOptimizationBudget(): ViewerRenderOptimizationBudget {
+  return resolveViewerRenderOptimizationBudget({
+    adaptiveMode: viewerAdaptivePerformanceMode,
+    profileQuality: activeDeviceAdaptationProfile?.quality ?? null,
+    memoryState: runtimeMemoryGuard.state.state,
+    webgl2: !isWeChatMiniProgram && renderContext?.renderer.capabilities.isWebGL2 === true,
+    enabled: props.renderOptimization !== false,
+  });
+}
+
+function disposeSceneRenderOptimizer(): void {
+  sceneRenderOptimizer?.dispose();
+  sceneRenderOptimizer = null;
+}
+
+function ensureSceneRenderOptimizer(): ViewerRenderOptimizer | null {
+  if (sceneRenderOptimizer || !sceneGraphRoot || !renderContext || isWeChatMiniProgram) {
+    return sceneRenderOptimizer;
+  }
+  if (
+    props.renderOptimization === false
+    || runtimeMemoryGuard.state.state !== 'normal'
+    || renderContext.renderer.capabilities.isWebGL2 !== true
+  ) {
+    return null;
+  }
+  sceneRenderOptimizer = new ViewerRenderOptimizer(sceneGraphRoot, renderContext.renderer);
+  return sceneRenderOptimizer;
+}
+
+function runRendererRenderAuditInViewer(): void {
+  const context = renderContext;
+  if (!context) {
+    return
+  }
+  try {
+    const audit = runViewerRendererRenderAudit(context.renderer, context.scene, context.camera)
+    rendererDebug.auditSummary = `main ${audit.noShadow.calls}/${audit.noShadow.triangles}, shadow +${audit.shadowDelta.calls}/+${audit.shadowDelta.triangles}`
+  } catch (error) {
+    rendererDebug.auditSummary = `审计失败: ${error instanceof Error ? error.message : String(error)}`
+  }
 }
 
 function supportsFloatTextureLinearFiltering(): boolean {
@@ -4108,12 +4222,65 @@ const behaviorBubbleMessage = behaviorBubble.message;
 const behaviorBubbleEyebrow = behaviorBubble.eyebrow;
 const behaviorBubbleTitle = behaviorBubble.title;
 const behaviorBubbleStatus = behaviorBubble.status;
+const behaviorBubbleToken = behaviorBubble.token;
 const behaviorBubbleVariant = behaviorBubble.variant;
 const behaviorBubbleAnimation = behaviorBubble.animation;
 const behaviorBubbleAnchorMode = behaviorBubble.anchorMode;
 const behaviorBubbleAnchorXPercent = behaviorBubble.anchorXPercent;
 const behaviorBubbleAnchorYPercent = behaviorBubble.anchorYPercent;
 const behaviorBubbleStyle = behaviorBubble.style;
+
+const autoTourNoticeTracker = new AutoTourNoticeTracker();
+const autoTourMotionSessionActive = ref(false);
+const viewerTransientPrompt = ref<ViewerTransientPrompt | null>(null);
+const behaviorBubbleBlocksTransientTours = (): boolean => (
+  behaviorBubbleToken.value !== null && !behaviorBubbleTransient.value
+);
+const viewerTransientPromptScheduler = new ViewerTransientPromptScheduler({
+  onChange: (prompt) => {
+    viewerTransientPrompt.value = prompt;
+  },
+  behaviorBubbleBlocked: behaviorBubbleBlocksTransientTours(),
+});
+
+watch(
+  behaviorBubbleBlocksTransientTours,
+  (blocked) => {
+    viewerTransientPromptScheduler.setBehaviorBubbleBlocked(blocked);
+  },
+);
+
+function beginAutoTourNotice(
+  key: string,
+  options: { replaceCurrent?: boolean } = {},
+): AutoTourNotice {
+  if (options.replaceCurrent) {
+    autoTourNoticeTracker.clear();
+    viewerTransientPromptScheduler.cancelTour();
+  }
+  const notice = autoTourNoticeTracker.begin(key);
+  autoTourMotionSessionActive.value = true;
+  autoTourPaused.value = false;
+  viewerTransientPromptScheduler.submitTourNotice(notice);
+  return notice;
+}
+
+function completeAutoTourNotice(key: string, sessionId?: number): void {
+  const notice = autoTourNoticeTracker.complete(key, sessionId);
+  if (notice) {
+    autoTourMotionSessionActive.value = false;
+    viewerTransientPromptScheduler.submitTourNotice(notice);
+  }
+}
+
+function cancelAutoTourNotice(key: string, sessionId?: number): void {
+  const activeSessionId = autoTourNoticeTracker.getSessionId(key);
+  if (activeSessionId !== null && (sessionId === undefined || activeSessionId === sessionId)) {
+    autoTourMotionSessionActive.value = false;
+    viewerTransientPromptScheduler.cancelTour(activeSessionId);
+  }
+  autoTourNoticeTracker.cancel(key, sessionId);
+}
 
 const infoBoardOverlayVisible = ref(false);
 const infoBoardOverlayLoading = ref(false);
@@ -5123,6 +5290,7 @@ type ActiveViewerGuideNetworkJourney = {
   actorNodeId: string;
   stepIndex: number;
   cancel: (() => void) | null;
+  noticeSessionId: number;
 };
 let viewerGuideNetworkDriveInput: ViewerGuideNetworkDriveInput | null = null;
 let activeViewerGuideNetworkJourney: ActiveViewerGuideNetworkJourney | null = null;
@@ -5213,6 +5381,10 @@ let manualDrivePoseHandoff: ManualDrivePoseHandoff | null = null;
 // Auto-tour pause only affects auto-tour playback and vehicles driven by auto-tour.
 // It does NOT change manual driving (`vehicleDriveActive`) behavior or global playback.
 const autoTourPaused = ref(false);
+const autoTourMotionIndicator = computed(() => resolveAutoTourMotionIndicator(
+  autoTourMotionSessionActive.value,
+  autoTourPaused.value,
+));
 const targetStopHeldVehicleNodeId = ref<string | null>(null);
 
 const autoTourFollowNodeId = ref<string | null>(null);
@@ -9208,7 +9380,6 @@ function handleLanternTouchCancel(): void {
 
 const dismissBehaviorBubble = behaviorBubble.dismiss;
 const presentBehaviorBubble = behaviorBubble.present;
-const presentTransientBehaviorBubble = behaviorBubble.presentTransient;
 
 function resolveBehaviorBubbleAnchorNodeId(event: Extract<BehaviorRuntimeEvent, { type: 'show-bubble' }>): string | null {
   const targetNodeId = event.params.targetNodeId?.trim();
@@ -10137,9 +10308,13 @@ function resolveSceneryCharacterAnimationInput(nodeId: string): {
       || Math.abs(characterAuthorityInput.moveZ) > 0.05
       || Math.abs(characterAuthorityInput.turn) > 0.05)
   ) {
+    const cancelledJourney = activeViewerGuideNetworkJourney;
     activeViewerGuideNetworkJourney?.cancel?.();
     activeViewerGuideNetworkJourney = null;
     viewerGuideNetworkDriveInput = null;
+    if (cancelledJourney) {
+      cancelAutoTourNotice('primary', cancelledJourney.noticeSessionId);
+    }
   }
   if (viewerGuideNetworkDriveInput?.nodeId === nodeId) {
     return {
@@ -10274,6 +10449,7 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
         return;
       }
       if (context.isTourTarget && activeCharacterAutoTourNodeIds.has(nodeId)) {
+        completeAutoTourNotice('primary');
         void completeAutoTourTargetManualDriveTakeover(nodeId);
       }
     },
@@ -10454,6 +10630,7 @@ function updateCharacterPathFollow(deltaSeconds: number): void {
         return;
       }
       if (context.isTourTarget && activeCharacterAutoTourNodeIds.has(nodeId)) {
+        completeAutoTourNotice('primary');
         void completeAutoTourTargetManualDriveTakeover(nodeId);
       }
     },
@@ -12475,7 +12652,11 @@ function driveViewerGuideNetworkActor(
     );
     const target = waypoints[index];
     if (!hasPose || !target) {
-      clear(); activeViewerGuideNetworkJourney = null; uni.showToast({ title: 'Guide Route 导览无法继续', icon: 'none' }); return;
+      clear();
+      activeViewerGuideNetworkJourney = null;
+      cancelAutoTourNotice('primary', journey.noticeSessionId);
+      uni.showToast({ title: 'Guide Route 导览无法继续', icon: 'none' });
+      return;
     }
     const dx = target.x - viewerGuideTickPosition.x; const dz = target.z - viewerGuideTickPosition.z;
     const planarDistance = Math.hypot(dx, dz);
@@ -12551,14 +12732,23 @@ function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney)
     activeViewerGuideNetworkJourney = null;
     viewerGuideNetworkDriveInput = null;
     viewerGuideNetworkEvaluation = null;
-    if (journey.plan.outcome === 'reached-nearest-stop') uni.showToast({ title: '目标不可达，已前往最近 Stop', icon: 'none' });
+    if (journey.plan.outcome === 'reached-nearest-stop') {
+      cancelAutoTourNotice('primary', journey.noticeSessionId);
+      uni.showToast({ title: '目标不可达，已前往最近 Stop', icon: 'none' });
+    } else {
+      completeAutoTourNotice('primary', journey.noticeSessionId);
+    }
     return;
   }
   const advance = () => { journey.stepIndex += 1; executeViewerGuideNetworkStep(journey); };
   if (step.kind === 'teleport-link') {
     const destination = resolveViewerGuideNetworkPoint(step.to.stopId, step.to.routeNodeId);
     const object = nodeObjectMap.get(journey.actorNodeId);
-    if (!destination || !object) { activeViewerGuideNetworkJourney = null; return; }
+    if (!destination || !object) {
+      activeViewerGuideNetworkJourney = null;
+      cancelAutoTourNotice('primary', journey.noticeSessionId);
+      return;
+    }
     const state = nonPhysicsCharacterStates.get(journey.actorNodeId);
     const rootDestination = destination.clone();
     if (state) rootDestination.y += state.capsule.segment.distance() * 0.5 + state.capsule.radius;
@@ -12576,7 +12766,11 @@ function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney)
   }
   if (step.kind === 'physical-link') {
     const destination = resolveViewerGuideNetworkPoint(step.to.stopId, step.to.routeNodeId);
-    if (!destination) { activeViewerGuideNetworkJourney = null; return; }
+    if (!destination) {
+      activeViewerGuideNetworkJourney = null;
+      cancelAutoTourNotice('primary', journey.noticeSessionId);
+      return;
+    }
     driveViewerGuideNetworkActor(journey, [destination], advance); return;
   }
   // Preview merges consecutive route slices that belong to the same authored
@@ -12604,7 +12798,11 @@ function executeViewerGuideNetworkStep(journey: ActiveViewerGuideNetworkJourney)
     endDistanceM,
     step.direction,
   );
-  if (!points) { activeViewerGuideNetworkJourney = null; return; }
+  if (!points) {
+    activeViewerGuideNetworkJourney = null;
+    cancelAutoTourNotice('primary', journey.noticeSessionId);
+    return;
+  }
   driveViewerGuideNetworkActor(journey, points, () => {
     journey.stepIndex = endStepIndex + 1;
     executeViewerGuideNetworkStep(journey);
@@ -12617,7 +12815,14 @@ function beginViewerGuideNetworkJourney(plan: GuideRouteNetworkJourneyPlan, acto
     iterNodes: () => previewNodeMap.values(),
     nodeObjectMap,
   });
-  const journey: ActiveViewerGuideNetworkJourney = { plan, actorNodeId, stepIndex: 0, cancel: null };
+  const notice = beginAutoTourNotice('primary', { replaceCurrent: true });
+  const journey: ActiveViewerGuideNetworkJourney = {
+    plan,
+    actorNodeId,
+    stepIndex: 0,
+    cancel: null,
+    noticeSessionId: notice.sessionId,
+  };
   activeViewerGuideNetworkJourney = journey;
   characterPlayerControlNodeIdOverride.value = actorNodeId;
   const start = () => executeViewerGuideNetworkStep(journey);
@@ -12666,7 +12871,7 @@ function activateActiveGuideRouteJourneySpan(spanIndex: number): void {
     destinationStopId: travelWindow.destinationStopId,
     travelWindow,
     speedMultiplier: VIEWER_GUIDE_AUTO_TOUR_SPEED_MULTIPLIER,
-  }, pendingVehicleDriveEvent.value);
+  }, pendingVehicleDriveEvent.value, 'continue');
 }
 
 function scheduleActiveGuideRouteJourneySpan(
@@ -12755,7 +12960,7 @@ function recoverActiveGuideRouteJourney(journey: ActiveGuideRouteJourney): void 
     destinationStopId: candidate.travelWindow.destinationStopId,
     travelWindow: candidate.travelWindow,
     speedMultiplier: VIEWER_GUIDE_AUTO_TOUR_SPEED_MULTIPLIER,
-  })
+  }, null, 'continue')
   if (
     activeGuideRouteJourney === journey
     && !activeCharacterAutoTourNodeIds.has(finalSpan.actorNodeId)
@@ -12846,6 +13051,7 @@ const autoTourRuntime = createAutoTourRuntime({
     if (handleActiveGuideRouteJourneyTerminal(nodeId, reason)) {
       return;
     }
+    completeAutoTourNotice('primary');
     if (!vehicleDriveActive.value) {
       void completeAutoTourTargetManualDriveTakeover(nodeId);
     }
@@ -12859,6 +13065,7 @@ const autoTourRuntime = createAutoTourRuntime({
       && activeAutoTourNodeIds.has(nodeId)
       && !vehicleDriveActive.value
     ) {
+      completeAutoTourNotice('primary');
       void completeAutoTourTargetManualDriveTakeover(nodeId);
     }
   },
@@ -21313,7 +21520,12 @@ function finishGuideTransition(
   }
   pendingVehicleDriveEvent.value = buildFloatingAutoTourDriveEvent(nextNodeId, null);
   guideWaypointMenuContextRevision.value += 1;
-  startGuideWaypointAutoTour(nextNodeId, undefined, pendingVehicleDriveEvent.value);
+  startGuideWaypointAutoTour(
+    nextNodeId,
+    undefined,
+    pendingVehicleDriveEvent.value,
+    'continue',
+  );
 }
 
 function syncBehaviorCollisionCandidate(nodeId: string): void {
@@ -26413,7 +26625,15 @@ function commitManualDrivePoseHandoffToPhysics(handoff: ManualDrivePoseHandoff |
   });
 }
 
-function handleCharacterAutoTourComplete(nodeId: string): void {
+function handleCharacterAutoTourComplete(
+  nodeId: string,
+  reason: 'completed' | 'route-unavailable' | 'route-unsupported',
+): void {
+  if (reason === 'completed') {
+    completeAutoTourNotice('primary');
+  } else {
+    cancelAutoTourNotice('primary');
+  }
   void completeAutoTourTargetManualDriveTakeover(nodeId);
 }
 
@@ -26762,6 +26982,7 @@ function startGuideWaypointAutoTour(
   targetNodeId: string,
   waypointTarget?: GuideRouteTourTargetOptions,
   sourceEvent: SceneryVehicleDriveEvent | null = null,
+  noticeMode: 'begin' | 'continue' = 'begin',
 ): void {
   if (vehicleDrivePromptBusy.value || !targetNodeId) {
     return;
@@ -26782,6 +27003,9 @@ function startGuideWaypointAutoTour(
     characterAutoTourRuntime.deactivate(activeNodeId);
   });
   activeCharacterAutoTourNodeIds.clear();
+  if (noticeMode === 'begin') {
+    cancelAutoTourNotice('primary');
+  }
 
   const node = resolveNodeById(targetNodeId);
   const autoTourComponent = resolveAutoTourComponent(node);
@@ -26810,11 +27034,14 @@ function startGuideWaypointAutoTour(
       clearVehicleDriveCameraHandoff();
       resetVehicleDriveInputs();
       setVehicleDriveUiOverride('hide');
-      if (!startCharacterAutoTourFromPrompt(targetNodeId, sourceEvent, waypointTarget)) {
+      const characterTourStarted = startCharacterAutoTourFromPrompt(targetNodeId, sourceEvent, waypointTarget);
+      if (!characterTourStarted) {
         uni.showToast({
           title: waypointTarget ? '角色已在目标点或导览路线未就绪' : '角色自动导览尚未准备就绪',
           icon: 'none',
         });
+      } else if (noticeMode === 'begin') {
+        beginAutoTourNotice('primary');
       }
     } finally {
       vehicleDrivePromptBusy.value = false;
@@ -26872,6 +27099,9 @@ function startGuideWaypointAutoTour(
     autoTourFollowNodeId.value = targetNodeId;
     resetAutoTourCameraFollowState();
     autoTourRotationOnlyHold.value = false;
+    if (noticeMode === 'begin') {
+      beginAutoTourNotice('primary');
+    }
 
     const pendingEvent = pendingVehicleDriveEvent.value;
     if (pendingEvent && (pendingEvent.targetNodeId ?? pendingEvent.nodeId ?? null) === targetNodeId) {
@@ -26916,6 +27146,15 @@ function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): void {
   });
   if (!plan) {
     uni.showToast({ title: '当前类型无法规划到目标停靠点', icon: 'none' });
+    return;
+  }
+  if (
+    plan.outcome === 'reached-target'
+    && !plan.entry.approachRequired
+    && plan.entry.distanceToRouteM <= 0.05
+    && plan.steps.length === 0
+  ) {
+    uni.showToast({ title: '控制节点已经在目标导航点', icon: 'none' });
     return;
   }
   Array.from(activeAutoTourNodeIds).forEach((nodeId) => autoTourRuntime.stopTour(nodeId));
@@ -27294,11 +27533,13 @@ function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }
   }
   if (shouldShowPunchSuccessPrompt(event.showSuccessPrompt, event.repeatSuccessPrompt, wasAlreadyPunched)) {
     const displayName = resolveSceneSignboardLabel(event.nodeId);
-    presentTransientBehaviorBubble({
-      ...resolvePunchSuccessPromptContent(displayName === event.nodeId ? '' : displayName),
-      durationSeconds: event.successPromptDurationSeconds,
-      variant: 'success',
-      animation: 'float',
+    const content = resolvePunchSuccessPromptContent(
+      displayName === event.nodeId ? '' : displayName,
+    );
+    dismissBehaviorBubble({ type: 'continue' });
+    viewerTransientPromptScheduler.submitPunch({
+      ...content,
+      durationMs: Math.max(0, event.successPromptDurationSeconds) * 1000,
     });
   }
   if (punchNodeIds.has(event.nodeId)) {
@@ -29000,6 +29241,9 @@ function disposeJoystickOverlays(): void {
 
 function teardownRenderer() {
   scenePerformanceProbe.flush('renderer-teardown');
+  autoTourNoticeTracker.clear();
+  autoTourMotionSessionActive.value = false;
+  viewerTransientPromptScheduler.clear();
   resetSceneAssetCache();
   disposeJoystickOverlays();
   renderScope?.stop();
@@ -29126,6 +29370,7 @@ function teardownRenderer() {
   stopBillboardMeshSubscription = null;
   disposeSignboardBillboards(renderContext?.scene ?? null);
   signboardGuidanceEntries.value = [];
+  disposeSceneRenderOptimizer();
   clearInstancedMeshes();
   clearSceneryCompiledGroundRenderRuntime();
   disposeObject(scene);
@@ -30362,11 +30607,31 @@ function startRenderLoop(
         markPerformanceStage('assetStreamingAndBillboards');
         // Re-assert the authored shot after follow/drive systems update the camera.
         updateCameraShotRuntime(0);
+        const renderOptimizer = ensureSceneRenderOptimizer();
+        const renderOptimizationBudget = renderOptimizer
+          ? resolveCurrentRenderOptimizationBudget()
+          : null;
+        if (renderOptimizer && renderOptimizationBudget) {
+          renderOptimizer.update({
+            camera,
+            budget: renderOptimizationBudget,
+            nowMs: scenePerformanceProbe.now(),
+            shadowsEnabled: renderer.shadowMap.enabled,
+          });
+        }
         renderer.render(scene, camera);
         markPerformanceStage('render');
         // Pull renderer.info after rendering so calls/triangles reflect the current frame.
         if (debugEnabled.value && debugMode.value === 'full') {
           syncRendererDebug(renderer, scene, canvasResult?.canvas ?? null);
+          const optimizationStats = renderOptimizer?.stats();
+          rendererDebug.optimizationTier = renderOptimizationBudget?.tier ?? 'off';
+          rendererDebug.batchCount = optimizationStats?.batching.activeBatchCount ?? 0;
+          rendererDebug.batchSourceMeshCount = optimizationStats?.batching.sourceMeshCount ?? 0;
+          rendererDebug.instancedBatchCount = optimizationStats?.instancedBatching.activeBatchCount ?? 0;
+          rendererDebug.instancedBatchSourceMeshCount = optimizationStats?.instancedBatching.sourceMeshCount ?? 0;
+          rendererDebug.suppressedShadowCasters = optimizationStats?.shadows.disabledCasterCount ?? 0;
+          rendererDebug.shadowUpdatesFrozen = optimizationStats?.shadows.frozenUpdate ?? false;
         }
         markPerformanceStage('debugOverlay');
         const performanceMoving = Boolean(
@@ -30456,6 +30721,16 @@ function startRenderLoop(
             memoryState: runtimeMemoryGuard.state.state,
             memoryExtreme: runtimeMemoryGuard.state.extreme,
             warnings: warnings.value.length,
+            renderCalls: renderInfo.render.calls,
+            renderTriangles: renderInfo.render.triangles,
+            renderInstances: countViewerVisibleRenderInstances(scene),
+            renderOptimizationTier: renderOptimizationBudget?.tier ?? null,
+            renderBatchCount: renderOptimizer?.stats()?.batching.activeBatchCount ?? 0,
+            renderBatchSourceMeshes: renderOptimizer?.stats()?.batching.sourceMeshCount ?? 0,
+            instancedBatchCount: renderOptimizer?.stats()?.instancedBatching.activeBatchCount ?? 0,
+            instancedBatchSourceMeshes: renderOptimizer?.stats()?.instancedBatching.sourceMeshCount ?? 0,
+            shadowCastersSuppressed: renderOptimizer?.stats()?.shadows.disabledCasterCount ?? 0,
+            shadowUpdatesFrozen: renderOptimizer?.stats()?.shadows.frozenUpdate ?? false,
           });
           scenePerformanceProbe.finishFrame(performanceFrameStartedAt, {
             deltaMs: Math.round(deltaSeconds * 1000 * 100) / 100,
@@ -30619,6 +30894,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
   stopInstancedMeshSubscription = null;
   stopBillboardMeshSubscription?.();
   stopBillboardMeshSubscription = null;
+  disposeSceneRenderOptimizer();
   clearInstancedMeshes();
   const groundNode = resolveCurrentGroundNode();
   clearGroundCollisionRuntimeHost(groundNode ? (nodeObjectMap.get(groundNode.id) ?? null) : null);
@@ -32535,6 +32811,253 @@ onUnmounted(() => {
   letter-spacing: 6rpx;
 }
 
+.viewer-auto-tour-motion-indicator {
+  position: absolute;
+  bottom: calc(88px + var(--viewer-safe-area-bottom, 0px));
+  left: 50%;
+  z-index: 2180;
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+  padding: 8rpx 12rpx;
+  box-sizing: border-box;
+  color: #effff9;
+  font-size: 30rpx;
+  font-weight: 800;
+  letter-spacing: 4rpx;
+  line-height: 1;
+  white-space: nowrap;
+  text-shadow:
+    0 2rpx 7rpx rgba(3, 43, 45, 0.82),
+    0 0 18rpx rgba(94, 238, 211, 0.52);
+  transform: translateX(-50%);
+  isolation: isolate;
+  animation: viewer-auto-tour-indicator-enter 340ms cubic-bezier(0.2, 0.9, 0.25, 1.15) both;
+  pointer-events: none;
+}
+
+.viewer-auto-tour-motion-indicator--paused {
+  color: #ffe2a8;
+  text-shadow:
+    0 2rpx 7rpx rgba(62, 38, 4, 0.86),
+    0 0 18rpx rgba(255, 204, 113, 0.44);
+}
+
+.viewer-auto-tour-motion-indicator__icon {
+  position: relative;
+  z-index: 1;
+  width: 48rpx;
+  height: 40rpx;
+  flex: 0 0 48rpx;
+}
+
+.viewer-auto-tour-motion-indicator__beacon {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer-auto-tour-motion-indicator__orbit {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2rpx solid transparent;
+  border-radius: 50%;
+}
+
+.viewer-auto-tour-motion-indicator__orbit--outer {
+  width: 40rpx;
+  height: 40rpx;
+  border-top-color: rgba(231, 255, 249, 0.96);
+  border-right-color: rgba(91, 235, 207, 0.72);
+  filter: drop-shadow(0 0 6rpx rgba(98, 238, 212, 0.64));
+  animation: viewer-auto-tour-beacon-orbit 1.15s linear infinite;
+}
+
+.viewer-auto-tour-motion-indicator__orbit--inner {
+  width: 27rpx;
+  height: 27rpx;
+  border-bottom-color: rgba(133, 235, 255, 0.94);
+  border-left-color: rgba(100, 194, 255, 0.6);
+  filter: drop-shadow(0 0 5rpx rgba(85, 218, 244, 0.56));
+  animation: viewer-auto-tour-beacon-orbit-reverse 0.92s linear infinite;
+}
+
+.viewer-auto-tour-motion-indicator__wave {
+  position: absolute;
+  width: 34rpx;
+  height: 34rpx;
+  box-sizing: border-box;
+  border: 2rpx solid rgba(143, 250, 225, 0.88);
+  border-radius: 50%;
+  box-shadow: 0 0 12rpx rgba(94, 238, 211, 0.28);
+  opacity: 0;
+  animation: viewer-auto-tour-beacon-wave 1.6s ease-out infinite;
+  transform: scale(0.4);
+}
+
+.viewer-auto-tour-motion-indicator__wave:nth-child(4) {
+  animation-delay: -0.8s;
+}
+
+.viewer-auto-tour-motion-indicator__core {
+  position: absolute;
+  width: 11rpx;
+  height: 11rpx;
+  border-radius: 50%;
+  background: #d7fff5;
+  box-shadow:
+    0 0 10rpx rgba(214, 255, 245, 0.94),
+    0 0 22rpx rgba(70, 225, 201, 0.78);
+  animation: viewer-auto-tour-beacon-core 1.15s ease-in-out infinite;
+}
+
+.viewer-auto-tour-motion-indicator__pause {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8rpx;
+}
+
+.viewer-auto-tour-motion-indicator__pause > view {
+  width: 7rpx;
+  height: 24rpx;
+  border-radius: 4rpx;
+  background: #dfa33c;
+  box-shadow: 0 0 12rpx rgba(223, 163, 60, 0.24);
+}
+
+.viewer-auto-tour-motion-indicator--paused .viewer-auto-tour-motion-indicator__beacon {
+  display: none;
+}
+
+.viewer-auto-tour-motion-indicator--paused .viewer-auto-tour-motion-indicator__pause {
+  display: flex;
+}
+
+.viewer-auto-tour-motion-indicator__label {
+  position: relative;
+  z-index: 1;
+  display: block;
+  animation: viewer-auto-tour-indicator-text-glow 1.6s ease-in-out infinite;
+}
+
+.viewer-auto-tour-motion-indicator--paused .viewer-auto-tour-motion-indicator__label {
+  animation: none;
+}
+
+@keyframes viewer-auto-tour-indicator-enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 18rpx) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes viewer-auto-tour-beacon-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes viewer-auto-tour-beacon-orbit-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes viewer-auto-tour-beacon-wave {
+  0%,
+  8% {
+    opacity: 0;
+    transform: scale(0.38);
+  }
+  28% {
+    opacity: 0.82;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.28);
+  }
+}
+
+@keyframes viewer-auto-tour-beacon-core {
+  0%,
+  100% {
+    opacity: 0.76;
+    transform: scale(0.84);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(1.3);
+  }
+  62% {
+    opacity: 0.94;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes viewer-auto-tour-indicator-text-glow {
+  0%,
+  100% {
+    text-shadow:
+      0 2rpx 7rpx rgba(3, 43, 45, 0.82),
+      0 0 16rpx rgba(94, 238, 211, 0.42);
+  }
+  50% {
+    text-shadow:
+      0 2rpx 7rpx rgba(3, 43, 45, 0.82),
+      0 0 24rpx rgba(112, 248, 221, 0.72);
+  }
+}
+
+.viewer-transient-prompt-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2250;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.viewer-transient-prompt {
+  position: absolute;
+  left: 50%;
+  top: calc(35% + var(--viewer-safe-area-top, 0px));
+  width: min(680rpx, calc(100% - 48rpx));
+  max-width: min(680rpx, calc(100% - 48rpx));
+  box-sizing: border-box;
+  padding: 18rpx 28rpx 32rpx;
+  transform: translate(-50%, -50%);
+  color: #effff8;
+}
+
+.viewer-transient-prompt::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -82rpx -108rpx;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(115, 231, 170, 0.2),
+    rgba(9, 52, 35, 0.08) 48%,
+    transparent 72%
+  );
+  pointer-events: none;
+}
+
 .viewer-bubble-layer--transient .viewer-bubble--anim-float {
   animation: viewer-transient-bubble-float 480ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
@@ -32583,8 +33106,21 @@ onUnmounted(() => {
   .viewer-success-prompt__eyebrow,
   .viewer-success-prompt__title,
   .viewer-success-prompt__divider,
-  .viewer-success-prompt__status {
+  .viewer-success-prompt__status,
+  .viewer-auto-tour-motion-indicator,
+  .viewer-auto-tour-motion-indicator__label,
+  .viewer-auto-tour-motion-indicator__orbit,
+  .viewer-auto-tour-motion-indicator__wave,
+  .viewer-auto-tour-motion-indicator__core {
     animation: none;
+  }
+  .viewer-auto-tour-motion-indicator__wave {
+    opacity: 0.28;
+    transform: scale(0.68);
+  }
+  .viewer-auto-tour-motion-indicator__wave:nth-child(4) {
+    opacity: 0.14;
+    transform: scale(1.08);
   }
 }
 

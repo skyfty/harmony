@@ -12,8 +12,7 @@
     :aria-live="hasError ? 'assertive' : 'polite'"
     :aria-label="hasError ? errorMessage : statusLabel"
   >
-    <view class="scene-loader__card">
-      <view class="scene-loader__world" aria-hidden="true">
+    <view class="scene-loader__world" aria-hidden="true">
         <view class="scene-loader__sky"></view>
         <view class="scene-loader__sun">
           <view class="scene-loader__sun-halo"></view>
@@ -59,25 +58,24 @@
         <view class="scene-loader__flower scene-loader__flower--four"></view>
         <view class="scene-loader__breeze scene-loader__breeze--one"></view>
         <view class="scene-loader__breeze scene-loader__breeze--two"></view>
-      </view>
+    </view>
 
-      <view v-if="hasError" class="scene-loader__error">
-        <text>{{ errorMessage }}</text>
+    <view v-if="hasError" class="scene-loader__error">
+      <text>{{ errorMessage }}</text>
+    </view>
+    <view v-else class="scene-loader__status">
+      <view class="scene-loader__caption">
+        <view class="scene-loader__status-mark" aria-hidden="true"></view>
+        <text class="scene-loader__label">{{ statusLabel }}</text>
+        <text v-if="progressPercent !== null" class="scene-loader__percent">
+          {{ progressPercent }}%
+        </text>
       </view>
-      <view v-else class="scene-loader__status">
-        <view class="scene-loader__caption">
-          <view class="scene-loader__status-mark" aria-hidden="true"></view>
-          <text class="scene-loader__label">{{ statusLabel }}</text>
-          <text v-if="progressPercent !== null" class="scene-loader__percent">
-            {{ progressPercent }}%
-          </text>
-        </view>
-        <view v-if="progressPercent !== null" class="scene-loader__progress" aria-hidden="true">
-          <view
-            class="scene-loader__progress-fill"
-            :style="{ width: `${progressPercent}%` }"
-          ></view>
-        </view>
+      <view v-if="progressPercent !== null" class="scene-loader__progress" aria-hidden="true">
+        <view
+          class="scene-loader__progress-fill"
+          :style="{ width: `${progressPercent}%` }"
+        ></view>
       </view>
     </view>
   </view>
@@ -121,49 +119,116 @@ const progressPercent = computed<number | null>(() => {
 
 <style scoped>
 .scene-loader {
-  width: min(82vw, 326px);
+  position: relative;
+  isolation: isolate;
+  width: min(86vw, 352px);
   color: #173f3a;
   pointer-events: none;
 }
 
-.scene-loader__card {
-  position: relative;
-  width: 100%;
-  overflow: hidden;
-  padding: 10px 10px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.88);
-  border-radius: 27px;
-  background: rgba(255, 253, 247, 0.94);
-  box-shadow:
-    0 24px 58px rgba(37, 77, 69, 0.18),
-    0 7px 18px rgba(37, 77, 69, 0.09);
-  backdrop-filter: blur(18px) saturate(1.08);
+.scene-loader::before,
+.scene-loader::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  border-radius: 50%;
+  pointer-events: none;
+  transition:
+    opacity 0.8s ease,
+    transform 0.8s cubic-bezier(0.22, 0.8, 0.28, 1);
+}
+
+.scene-loader::before {
+  top: 4px;
+  left: 50%;
+  width: 122%;
+  height: 196px;
+  margin-left: -61%;
+  background: radial-gradient(
+    ellipse at 50% 48%,
+    rgba(112, 205, 181, 0.28) 0%,
+    rgba(126, 207, 190, 0.14) 42%,
+    rgba(126, 207, 190, 0) 72%
+  );
+  opacity: 0.45;
+  transform: scale(0.88);
+}
+
+.scene-loader::after {
+  top: -12px;
+  right: 4%;
+  width: 178px;
+  height: 178px;
+  background: radial-gradient(
+    circle,
+    rgba(255, 196, 124, 0.28) 0%,
+    rgba(255, 205, 145, 0.12) 40%,
+    rgba(255, 205, 145, 0) 72%
+  );
+  opacity: 0.32;
+  transform: translate(-14px, 14px) scale(0.84);
+}
+
+.scene-loader--stage-1::before {
+  opacity: 0.66;
+  transform: scale(0.95);
+}
+
+.scene-loader--stage-1::after {
+  opacity: 0.56;
+  transform: translate(-6px, 6px) scale(0.92);
+}
+
+.scene-loader--stage-2::before,
+.scene-loader--stage-3::before {
+  opacity: 0.82;
+  transform: scale(1);
+}
+
+.scene-loader--stage-2::after,
+.scene-loader--stage-3::after {
+  opacity: 0.82;
+  transform: translate(0, 0) scale(1);
 }
 
 .scene-loader__world {
   position: relative;
   width: 100%;
-  height: 148px;
-  overflow: hidden;
-  border-radius: 19px;
-  background: linear-gradient(180deg, #cceef2 0%, #e9f6e8 52%, #fff0cf 100%);
+  height: 172px;
   isolation: isolate;
 }
 
 .scene-loader__sky {
   position: absolute;
-  inset: 0;
+  top: -22px;
+  left: 50%;
   z-index: 0;
-  background:
-    radial-gradient(circle at 73% 34%, rgba(255, 224, 152, 0.8), rgba(255, 224, 152, 0) 28%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.32), transparent 42%);
-  opacity: 0.55;
-  transition: opacity 0.8s ease;
+  width: 118%;
+  height: 190px;
+  margin-left: -59%;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at 58% 48%,
+    rgba(203, 239, 239, 0.52) 0%,
+    rgba(223, 244, 229, 0.24) 46%,
+    rgba(255, 242, 214, 0) 72%
+  );
+  opacity: 0.42;
+  transform: scale(0.84);
+  transition:
+    opacity 0.8s ease,
+    transform 0.8s cubic-bezier(0.22, 0.8, 0.28, 1);
+}
+
+.scene-loader--stage-1 .scene-loader__sky {
+  opacity: 0.72;
+  transform: scale(0.94);
 }
 
 .scene-loader--stage-2 .scene-loader__sky,
 .scene-loader--stage-3 .scene-loader__sky {
   opacity: 1;
+  transform: scale(1);
 }
 
 .scene-loader__sun {
@@ -478,51 +543,51 @@ const progressPercent = computed<number | null>(() => {
 }
 
 .scene-loader__ridge--back {
-  left: 8%;
-  bottom: 18px;
-  width: 84%;
-  height: 108px;
-  border-radius: 52% 48% 0 0 / 72% 68% 0 0;
+  left: 14%;
+  bottom: 20px;
+  width: 72%;
+  height: 112px;
+  border-radius: 52% 48% 46% 54% / 72% 68% 34% 36%;
   background: linear-gradient(155deg, #b9e4c8 0%, #8dceb4 100%);
   opacity: 0.18;
-  transform: translateY(82px) scale(0.7, 0.12);
+  transform: scale(0.6);
 }
 
 .scene-loader__ridge--middle {
-  left: -18%;
-  bottom: 8px;
-  width: 78%;
-  height: 78px;
-  border-radius: 54% 46% 0 0 / 68% 70% 0 0;
+  left: 0;
+  bottom: 10px;
+  width: 60%;
+  height: 92px;
+  border-radius: 54% 46% 48% 52% / 68% 70% 38% 32%;
   background: linear-gradient(160deg, #76c9ad 0%, #57b498 100%);
   opacity: 0;
-  transform: translateY(66px) scale(0.76, 0.08);
+  transform: scale(0.62);
 }
 
 .scene-loader__ridge--side {
-  right: -18%;
-  bottom: 3px;
-  width: 82%;
-  height: 88px;
-  border-radius: 42% 58% 0 0 / 74% 64% 0 0;
+  right: 0;
+  bottom: 5px;
+  width: 64%;
+  height: 100px;
+  border-radius: 42% 58% 52% 48% / 74% 64% 36% 40%;
   background: linear-gradient(155deg, #58b99c 0%, #3fa388 100%);
   opacity: 0;
-  transform: translateY(72px) scale(0.78, 0.08);
+  transform: scale(0.64);
 }
 
 .scene-loader--stage-1 .scene-loader__ridge--back {
   opacity: 0.86;
-  transform: translateY(15px) scale(0.94, 0.76);
+  transform: translateY(4px) scale(0.86);
 }
 
 .scene-loader--stage-1 .scene-loader__ridge--middle {
   opacity: 0.82;
-  transform: translateY(36px) scale(0.88, 0.48);
+  transform: translateY(3px) scale(0.82);
 }
 
 .scene-loader--stage-1 .scene-loader__ridge--side {
   opacity: 0.78;
-  transform: translateY(40px) scale(0.9, 0.42);
+  transform: translateY(2px) scale(0.84);
 }
 
 .scene-loader--stage-2 .scene-loader__ridge,
@@ -532,38 +597,43 @@ const progressPercent = computed<number | null>(() => {
 }
 
 .scene-loader__ground {
-  left: -8%;
-  right: -8%;
-  bottom: -39px;
-  height: 77px;
-  border-radius: 50% 50% 0 0 / 36% 36% 0 0;
+  left: 16%;
+  right: 16%;
+  bottom: 0;
+  height: 68px;
+  border-radius: 50% 50% 42% 42% / 42% 42% 30% 30%;
   background: linear-gradient(180deg, #4dac8d 0%, #27866f 100%);
+  box-shadow: 0 18px 28px rgba(35, 112, 93, 0.12);
   opacity: 0;
-  transform: translateY(46px);
+  transform: scale(0.68);
 }
 
 .scene-loader--stage-1 .scene-loader__ground {
-  opacity: 0.48;
-  transform: translateY(22px);
+  opacity: 0.54;
+  transform: scale(0.88);
 }
 
 .scene-loader--stage-2 .scene-loader__ground,
 .scene-loader--stage-3 .scene-loader__ground {
   opacity: 1;
-  transform: translateY(0);
+  transform: scale(1);
 }
 
 .scene-loader__hill-light {
   position: absolute;
-  left: 13%;
-  bottom: 34px;
+  left: 25%;
+  bottom: 41px;
   z-index: 3;
-  width: 58%;
-  height: 11px;
+  width: 30%;
+  height: 20px;
   border-radius: 50%;
-  background: rgba(255, 245, 186, 0.22);
+  background: radial-gradient(
+    ellipse,
+    rgba(255, 248, 202, 0.13) 0%,
+    rgba(100, 201, 154, 0) 72%
+  );
   opacity: 0;
-  transform: rotate(-7deg) scaleX(0.6);
+  transform: rotate(-4deg) scale(0.7);
   transition:
     opacity 0.6s ease,
     transform 0.8s ease;
@@ -572,7 +642,7 @@ const progressPercent = computed<number | null>(() => {
 .scene-loader--stage-2 .scene-loader__hill-light,
 .scene-loader--stage-3 .scene-loader__hill-light {
   opacity: 1;
-  transform: rotate(-7deg) scaleX(1);
+  transform: rotate(-4deg) scale(1);
 }
 
 .scene-loader__tree {
@@ -761,12 +831,15 @@ const progressPercent = computed<number | null>(() => {
 }
 
 .scene-loader__status {
-  padding: 13px 8px 0;
+  position: relative;
+  z-index: 10;
+  padding: 15px 8px 0;
 }
 
 .scene-loader__caption {
   display: flex;
   align-items: center;
+  justify-content: center;
   min-height: 20px;
 }
 
@@ -791,24 +864,27 @@ const progressPercent = computed<number | null>(() => {
   font-weight: 650;
   line-height: 20px;
   letter-spacing: 0.2px;
+  text-shadow: 0 1px 12px rgba(255, 255, 255, 0.82);
 }
 
 .scene-loader__percent {
-  margin-left: auto;
-  color: rgba(40, 97, 87, 0.58);
+  margin-left: 10px;
+  color: rgba(31, 83, 74, 0.68);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   letter-spacing: 0.4px;
+  text-shadow: 0 1px 10px rgba(255, 255, 255, 0.76);
 }
 
 .scene-loader__progress {
-  width: 100%;
+  width: min(166px, 58vw);
   height: 3px;
-  margin-top: 10px;
+  margin: 9px auto 0;
   overflow: hidden;
   border-radius: 999px;
-  background: rgba(64, 140, 126, 0.12);
+  background: rgba(64, 140, 126, 0.16);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.34);
 }
 
 .scene-loader__progress-fill {
@@ -820,19 +896,45 @@ const progressPercent = computed<number | null>(() => {
 }
 
 .scene-loader__error {
-  padding: 13px 8px 1px;
+  position: relative;
+  z-index: 10;
+  max-width: 300px;
+  margin: 0 auto;
+  padding: 15px 8px 1px;
   color: #8d3f36;
   font-size: 13px;
   line-height: 1.55;
   text-align: center;
+  text-shadow: 0 1px 14px rgba(255, 255, 255, 0.9);
   overflow-wrap: anywhere;
+}
+
+.scene-loader.is-error::before {
+  background: radial-gradient(
+    ellipse at 50% 48%,
+    rgba(255, 244, 228, 0.64) 0%,
+    rgba(255, 244, 228, 0.24) 44%,
+    rgba(255, 244, 228, 0) 72%
+  );
+  opacity: 0.76;
+}
+
+.scene-loader.is-error::after {
+  opacity: 0.18;
 }
 
 .scene-loader.is-error {
   pointer-events: auto;
 }
 
-.scene-loader.is-error .scene-loader__world *,
+.scene-loader.is-error .scene-loader__sun-halo,
+.scene-loader.is-error .scene-loader__cloud,
+.scene-loader.is-error .scene-loader__bird,
+.scene-loader.is-error .scene-loader__sketch,
+.scene-loader.is-error .scene-loader__fragment,
+.scene-loader.is-error .scene-loader__tree,
+.scene-loader.is-error .scene-loader__flower,
+.scene-loader.is-error .scene-loader__breeze,
 .scene-loader.is-error .scene-loader__status-mark {
   animation: none !important;
 }
@@ -979,42 +1081,67 @@ const progressPercent = computed<number | null>(() => {
 
 @media (max-width: 360px) {
   .scene-loader {
-    width: min(86vw, 306px);
+    width: min(88vw, 326px);
   }
 
   .scene-loader__world {
-    height: 134px;
+    height: 158px;
   }
 }
 
 @media (max-height: 560px) {
   .scene-loader {
-    width: min(72vw, 294px);
-  }
-
-  .scene-loader__card {
-    padding: 8px 8px 11px;
-    border-radius: 23px;
+    width: min(76vw, 316px);
   }
 
   .scene-loader__world {
-    height: 104px;
-    border-radius: 16px;
+    height: 118px;
+  }
+
+  .scene-loader::before {
+    height: 144px;
+  }
+
+  .scene-loader__sky {
+    top: -14px;
+    height: 138px;
   }
 
   .scene-loader__status {
-    padding-top: 9px;
+    padding-top: 11px;
   }
 
   .scene-loader__progress {
     margin-top: 7px;
   }
+
+  .scene-loader__error {
+    padding-top: 11px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .scene-loader *,
-  .scene-loader *::before,
-  .scene-loader *::after {
+  .scene-loader::before,
+  .scene-loader::after,
+  .scene-loader__sky,
+  .scene-loader__sun,
+  .scene-loader__sun-halo,
+  .scene-loader__cloud,
+  .scene-loader__cloud::before,
+  .scene-loader__cloud::after,
+  .scene-loader__bird,
+  .scene-loader__bird::before,
+  .scene-loader__bird::after,
+  .scene-loader__sketch,
+  .scene-loader__fragment,
+  .scene-loader__ridge,
+  .scene-loader__ground,
+  .scene-loader__hill-light,
+  .scene-loader__tree,
+  .scene-loader__flower,
+  .scene-loader__breeze,
+  .scene-loader__status-mark,
+  .scene-loader__progress-fill {
     animation: none !important;
     transition: none !important;
   }

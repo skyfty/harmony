@@ -334,6 +334,13 @@ import {
 	resolvePunchSuccessPromptContent,
 	shouldShowPunchSuccessPrompt,
 } from '@schema/behaviors/punchSuccessPrompt'
+import {
+	AutoTourNoticeTracker,
+	type AutoTourNotice,
+} from '@schema/autoTourNotice'
+import {
+	resolveAutoTourMotionIndicator,
+} from '@schema/autoTourMotionIndicator'
 import { useAssetCacheStore } from '@/stores/assetCacheStore'
 import { createProceduralLandscapeDemOrthoResolver } from '@/utils/demOrthoTextureLoader'
 import {
@@ -2394,6 +2401,65 @@ const behaviorBubbleOffsetY = ref(-12)
 let behaviorBubbleDelayTimer: number | null = null
 let behaviorBubbleDismissTimer: number | null = null
 
+const autoTourNoticeTracker = new AutoTourNoticeTracker()
+const autoTourMotionSessionActive = ref(false)
+const autoTourNoticeVisible = ref(false)
+const autoTourNotice = ref<AutoTourNotice | null>(null)
+let autoTourNoticeDismissTimer: number | null = null
+
+function clearAutoTourNotice(): void {
+	if (autoTourNoticeDismissTimer !== null) {
+		window.clearTimeout(autoTourNoticeDismissTimer)
+		autoTourNoticeDismissTimer = null
+	}
+	autoTourNoticeVisible.value = false
+	autoTourNotice.value = null
+}
+
+function presentAutoTourNotice(notice: AutoTourNotice | null): void {
+	if (!notice) {
+		return
+	}
+	clearAutoTourNotice()
+	autoTourNotice.value = notice
+	autoTourNoticeVisible.value = true
+	autoTourNoticeDismissTimer = window.setTimeout(() => {
+		autoTourNoticeDismissTimer = null
+		autoTourNoticeVisible.value = false
+		autoTourNotice.value = null
+	}, Math.max(0, notice.durationMs))
+}
+
+function beginAutoTourNotice(
+	key: string,
+	options: { replaceCurrent?: boolean } = {},
+): AutoTourNotice {
+	if (options.replaceCurrent) {
+		autoTourNoticeTracker.clear()
+	}
+	const notice = autoTourNoticeTracker.begin(key)
+	autoTourMotionSessionActive.value = true
+	autoTourPaused.value = false
+	presentAutoTourNotice(notice)
+	return notice
+}
+
+function completeAutoTourNotice(key: string, sessionId?: number): void {
+	const notice = autoTourNoticeTracker.complete(key, sessionId)
+	if (notice) {
+		autoTourMotionSessionActive.value = false
+		presentAutoTourNotice(notice)
+	}
+}
+
+function cancelAutoTourNotice(key: string, sessionId?: number): void {
+	const activeSessionId = autoTourNoticeTracker.getSessionId(key)
+	if (activeSessionId !== null && (sessionId === undefined || activeSessionId === sessionId)) {
+		autoTourMotionSessionActive.value = false
+	}
+	autoTourNoticeTracker.cancel(key, sessionId)
+}
+
 type InfoBoardOverlayPlacement = {
 	xPercent: number
 	yPercent: number
@@ -2492,6 +2558,10 @@ const activeCharacterAutoTourNodeIds = reactive(new Set<string>())
 const characterPlayerControlNodeIdOverride = ref<string | null>(null)
 // Auto-tour pause only affects tour (not global playback), and does not change manual-drive behavior.
 const autoTourPaused = ref(false)
+const autoTourMotionIndicator = computed(() => resolveAutoTourMotionIndicator(
+	autoTourMotionSessionActive.value,
+	autoTourPaused.value,
+))
 const targetStopHeldVehicleNodeId = ref<string | null>(null)
 const pendingAutoTourManualTakeoverNodeId = ref<string | null>(null)
 const pendingAutoTourManualTakeoverParkAtTarget = ref(false)
@@ -2536,6 +2606,7 @@ type ActiveGuideRouteNetworkJourney = {
 	stepIndex: number
 	routeJourney: ActiveGuideRouteJourney | null
 	cancelStraightMovement: (() => void) | null
+	noticeSessionId: number
 }
 let activeGuideRouteNetworkJourney: ActiveGuideRouteNetworkJourney | null = null
 let guideCharacterDriveInput: {
@@ -5964,6 +6035,11 @@ function finishGuideRouteNetworkJourney(
 	}
 	journey.cancelStraightMovement?.()
 	activeGuideRouteNetworkJourney = null
+	if (reason === 'arrived') {
+		completeAutoTourNotice('primary', journey.noticeSessionId)
+	} else {
+		cancelAutoTourNotice('primary', journey.noticeSessionId)
+	}
 	if (activeGuideRouteJourney?.plan.targetStopId) {
 		activeGuideRouteJourney = null
 	}
@@ -6112,6 +6188,7 @@ function beginGuideRouteNetworkJourney(
 			return
 		}
 	}
+	const notice = beginAutoTourNotice('primary', { replaceCurrent: true })
 	const journey: ActiveGuideRouteNetworkJourney = {
 		plan,
 		actorNodeId,
@@ -6119,6 +6196,7 @@ function beginGuideRouteNetworkJourney(
 		stepIndex: 0,
 		routeJourney: null,
 		cancelStraightMovement: null,
+		noticeSessionId: notice.sessionId,
 	}
 	activeGuideRouteNetworkJourney = journey
 	const debugStart = nodeObjectMap.get(actorNodeId)?.getWorldPosition(new THREE.Vector3())
@@ -6182,7 +6260,7 @@ async function activateActiveGuideRouteJourneySpan(spanIndex: number): Promise<v
 		routeNodeId: journey.plan.targetRouteNodeId,
 		destinationStopId: travelWindow.destinationStopId,
 		travelWindow,
-	})
+	}, 'continue')
 }
 
 function scheduleActiveGuideRouteJourneySpan(
@@ -6269,7 +6347,7 @@ function recoverActiveGuideRouteJourney(journey: ActiveGuideRouteJourney): void 
 		routeNodeId: journey.plan.targetRouteNodeId,
 		destinationStopId: candidate.travelWindow.destinationStopId,
 		travelWindow: candidate.travelWindow,
-	})
+	}, 'continue')
 	if (
 		activeGuideRouteJourney === journey
 		&& !activeCharacterAutoTourNodeIds.has(finalSpan.actorNodeId)
@@ -6460,6 +6538,7 @@ const autoTourRuntime = createAutoTourRuntime({
 		if (handleActiveGuideRouteJourneyTerminal(nodeId, reason)) {
 			return
 		}
+		completeAutoTourNotice('primary')
 		const pendingEvent = pendingVehicleDriveEvent.value
 		const shouldResumeManualDrive = guideWaypointRouteOverrideByNodeId.has(nodeId)
 			|| (
@@ -6486,6 +6565,7 @@ const autoTourRuntime = createAutoTourRuntime({
 			return
 		}
 		if (context.isTourTarget && activeAutoTourNodeIds.has(nodeId) && !vehicleDriveState.active) {
+			completeAutoTourNotice('primary')
 			void completeVehicleAutoTourTargetTakeover(nodeId)
 		}
 	},
@@ -10820,7 +10900,15 @@ function resolveScenePreviewCharacterAnimationInput(nodeId: string): {
 	}
 }
 
-function handleCharacterAutoTourComplete(nodeId: string): void {
+function handleCharacterAutoTourComplete(
+	nodeId: string,
+	reason: 'completed' | 'route-unavailable' | 'route-unsupported',
+): void {
+	if (reason === 'completed') {
+		completeAutoTourNotice('primary')
+	} else {
+		cancelAutoTourNotice('primary')
+	}
 	const reachedGuideTarget = guideWaypointRouteOverrideByNodeId.has(nodeId)
 	guideWaypointRouteOverrideByNodeId.delete(nodeId)
 	activeCharacterAutoTourNodeIds.delete(nodeId)
@@ -10852,6 +10940,7 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
 				return
 			}
 			if (context.isTourTarget) {
+				completeAutoTourNotice('primary')
 				void completeCharacterAutoTourTargetTakeover(nodeId)
 			}
 		},
@@ -11046,9 +11135,13 @@ function updateCharacterAuthorityInputFromKeys(): void {
 	const resolvedInput = resolveCharacterCameraRelativeInput(inputX, inputY, frame)
 	const hasMovement = resolvedInput.magnitude > CHARACTER_EFFECTIVE_MOVEMENT_THRESHOLD
 	if (hasMovement && guideCharacterDriveInput) {
+		const cancelledJourney = activeGuideRouteNetworkJourney
 		activeGuideRouteNetworkJourney?.cancelStraightMovement?.()
 		activeGuideRouteNetworkJourney = null
 		guideCharacterDriveInput = null
+		if (cancelledJourney) {
+			cancelAutoTourNotice('primary', cancelledJourney.noticeSessionId)
+		}
 	}
 	if (guideCharacterDriveInput && !hasMovement) {
 		characterDesiredInputYaw = null
@@ -11202,6 +11295,7 @@ function updateCharacterPathFollow(delta: number): void {
 				return
 			}
 			if (context.isTourTarget) {
+				completeAutoTourNotice('primary')
 				void completeCharacterAutoTourTargetTakeover(nodeId)
 			}
 		},
@@ -11451,7 +11545,7 @@ async function finishGuideTransition(
 		appendWarningMessage(`导览换乘已完成，但没有活动的${nextLeg.travelMode === 'character' ? '角色' : '车辆'}。`)
 		return
 	}
-	await startAutoTourForActor(nextNodeId)
+	await startAutoTourForActor(nextNodeId, undefined, 'continue')
 }
 
 function updateBehaviorProximity(): void {
@@ -14101,6 +14195,7 @@ function handleHideVehicleCockpitEvent(): void {
 async function startAutoTourForActor(
 	targetNodeId: string,
 	target?: GuideRouteTourTargetOptions,
+	noticeMode: 'begin' | 'continue' = 'begin',
 ): Promise<void> {
 	if (vehicleDrivePromptBusy.value) {
 		return
@@ -14145,6 +14240,9 @@ async function startAutoTourForActor(
 		activeAutoTourNodeIds.clear()
 		autoTourFollowNodeId.value = null
 		resetAutoTourCameraFollowState()
+		if (noticeMode === 'begin') {
+			cancelAutoTourNotice('primary')
+		}
 		if (isCharacterTour) {
 			const snap = characterAutoTourRuntime.resolveRouteSnap({
 				iterNodes: () => previewNodeMap.entries(),
@@ -14173,6 +14271,9 @@ async function startAutoTourForActor(
 			characterAutoTourRuntime.activate(targetNodeId, target)
 			refreshCharacterPathFollowRuntimeEntries()
 			activeCharacterAutoTourNodeIds.add(targetNodeId)
+			if (noticeMode === 'begin') {
+				beginAutoTourNotice('primary')
+			}
 			resetCharacterControlInputs()
 			if (characterCameraMode.value !== 'follow') {
 				characterCameraMode.value = 'follow'
@@ -14222,6 +14323,9 @@ async function startAutoTourForActor(
 			applyAutoTourCameraInputPolicy()
 		}, target)
 		autoTourRuntime.seedTourPlaybackState(targetNodeId, snap)
+		if (noticeMode === 'begin') {
+			beginAutoTourNotice('primary')
+		}
 
 		// Behavior script tokens should not hang: auto-tour starts immediately.
 		if (event?.token) {
@@ -14237,6 +14341,7 @@ async function startAutoTourForActor(
 async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Promise<void> {
 	activeGuideRouteNetworkJourney?.cancelStraightMovement?.()
 	activeGuideRouteNetworkJourney = null
+	cancelAutoTourNotice('primary')
 	activeGuideRouteJourney = null
 	guideRouteJourneyActivationRetryCount = 0
 	const navigationStop = item.navigationStop
@@ -16221,6 +16326,9 @@ function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
 	vehicleMotionAuthority.clear()
 	activeManualAuthorityNodeId = null
 	autoTourRuntime.reset()
+	autoTourNoticeTracker.clear()
+	autoTourMotionSessionActive.value = false
+	clearAutoTourNotice()
 	autoTourCameraObjectMetricsByNodeId.clear()
 	waterRuntime.reset()
 	activeAutoTourNodeIds.clear()
@@ -21668,6 +21776,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+	autoTourNoticeTracker.clear()
+	autoTourMotionSessionActive.value = false
+	clearAutoTourNotice()
 	previewEnvironmentSwitchToken += 1
 	unregisterPreviewRuntimeStateProvider?.()
 	unregisterPreviewRuntimeStateProvider = null
@@ -22067,6 +22178,45 @@ watch(watchExclusiveUiActive, (active) => {
 					<div class="scene-preview__success-prompt-status">{{ behaviorBubbleStatus }}</div>
 				</div>
 				<p v-else class="scene-preview__bubble-message">{{ behaviorBubbleMessage }}</p>
+			</div>
+		</div>
+		<div
+			v-if="autoTourMotionIndicator.visible && !watchExclusiveUiActive"
+			class="scene-preview__auto-tour-motion-indicator"
+			:class="`scene-preview__auto-tour-motion-indicator--${autoTourMotionIndicator.phase}`"
+			role="status"
+			aria-live="polite"
+			:aria-label="autoTourMotionIndicator.label"
+		>
+			<span class="scene-preview__auto-tour-motion-indicator-icon" aria-hidden="true">
+				<span class="scene-preview__auto-tour-motion-indicator-route">
+					<span class="scene-preview__auto-tour-motion-indicator-dot" />
+					<span class="scene-preview__auto-tour-motion-indicator-dot" />
+					<span class="scene-preview__auto-tour-motion-indicator-dot" />
+				</span>
+				<span class="scene-preview__auto-tour-motion-indicator-pause">
+					<span />
+					<span />
+				</span>
+			</span>
+			<span>{{ autoTourMotionIndicator.label }}</span>
+		</div>
+		<div
+			v-if="autoTourNoticeVisible && autoTourNotice"
+			:key="`${autoTourNotice.sessionId}-${autoTourNotice.phase}`"
+			class="scene-preview__auto-tour-notice-layer"
+			:class="{ 'scene-preview__auto-tour-notice-layer--with-behavior': behaviorBubbleVisible && behaviorBubbleTransient }"
+			aria-live="polite"
+		>
+			<div class="scene-preview__auto-tour-notice scene-preview__success-prompt" role="status">
+				<span class="scene-preview__success-prompt-eyebrow">{{ autoTourNotice.eyebrow }}</span>
+				<strong class="scene-preview__success-prompt-title">{{ autoTourNotice.title }}</strong>
+				<div class="scene-preview__success-prompt-divider" aria-hidden="true">
+					<span class="scene-preview__success-prompt-rule" />
+					<span class="scene-preview__success-prompt-diamond" />
+					<span class="scene-preview__success-prompt-rule" />
+				</div>
+				<div class="scene-preview__success-prompt-status">{{ autoTourNotice.status }}</div>
 			</div>
 		</div>
 		<div class="scene-preview__stats">
@@ -23584,6 +23734,206 @@ watch(watchExclusiveUiActive, (active) => {
 	.scene-preview__signboard-guidance-distance {
 		font-size: 0.66rem;
 	}
+}
+
+.scene-preview__auto-tour-motion-indicator {
+	position: absolute;
+	top: calc(14px + env(safe-area-inset-top, 0px));
+	left: 50%;
+	z-index: 2180;
+	display: flex;
+	height: 36px;
+	align-items: center;
+	gap: 8px;
+	padding: 0 16px 0 10px;
+	box-sizing: border-box;
+	border: 1px solid rgba(112, 235, 204, 0.32);
+	border-radius: 999px;
+	background: linear-gradient(180deg, rgba(7, 29, 32, 0.9), rgba(5, 21, 27, 0.86));
+	box-shadow:
+		0 8px 18px rgba(0, 15, 20, 0.28),
+		inset 0 1px 0 rgba(228, 255, 247, 0.12);
+	color: #eafff7;
+	font-size: 0.8rem;
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	line-height: 1;
+	white-space: nowrap;
+	transform: translateX(-50%);
+	animation: scene-preview-auto-tour-indicator-enter 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+	backdrop-filter: blur(10px) saturate(1.12);
+	-webkit-backdrop-filter: blur(10px) saturate(1.12);
+	pointer-events: none;
+}
+
+.scene-preview__auto-tour-motion-indicator--paused {
+	border-color: rgba(255, 205, 116, 0.38);
+	background: linear-gradient(180deg, rgba(45, 33, 16, 0.9), rgba(30, 23, 14, 0.86));
+	color: #fff1d2;
+}
+
+.scene-preview__auto-tour-motion-indicator-icon {
+	position: relative;
+	display: block;
+	width: 30px;
+	height: 18px;
+	flex: 0 0 30px;
+}
+
+.scene-preview__auto-tour-motion-indicator-route {
+	position: absolute;
+	inset: 0;
+	display: block;
+}
+
+.scene-preview__auto-tour-motion-indicator-route::before {
+	content: '';
+	position: absolute;
+	top: 50%;
+	right: 2px;
+	left: 2px;
+	height: 1px;
+	border-radius: 999px;
+	background: linear-gradient(
+		90deg,
+		rgba(112, 235, 204, 0.12),
+		rgba(112, 235, 204, 0.62),
+		rgba(112, 235, 204, 0.12)
+	);
+	transform: translateY(-50%);
+}
+
+.scene-preview__auto-tour-motion-indicator-dot {
+	position: absolute;
+	top: 50%;
+	left: 1px;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: #a9ffe4;
+	box-shadow:
+		0 0 6px rgba(112, 235, 204, 0.82),
+		0 0 12px rgba(67, 206, 196, 0.46);
+	opacity: 0;
+	animation: scene-preview-auto-tour-route-dot 1.5s linear infinite;
+	transform: translateY(-50%);
+}
+
+.scene-preview__auto-tour-motion-indicator-dot:nth-child(2) {
+	animation-delay: 500ms;
+}
+
+.scene-preview__auto-tour-motion-indicator-dot:nth-child(3) {
+	animation-delay: 1000ms;
+}
+
+.scene-preview__auto-tour-motion-indicator-pause {
+	position: absolute;
+	inset: 0;
+	display: none;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+}
+
+.scene-preview__auto-tour-motion-indicator-pause > span {
+	display: block;
+	width: 3px;
+	height: 13px;
+	border-radius: 2px;
+	background: #ffd88f;
+	box-shadow: 0 0 7px rgba(255, 194, 92, 0.32);
+}
+
+.scene-preview__auto-tour-motion-indicator--paused .scene-preview__auto-tour-motion-indicator-route {
+	display: none;
+}
+
+.scene-preview__auto-tour-motion-indicator--paused .scene-preview__auto-tour-motion-indicator-pause {
+	display: flex;
+}
+
+@keyframes scene-preview-auto-tour-indicator-enter {
+	from {
+		opacity: 0;
+		transform: translate(-50%, -7px) scale(0.96);
+	}
+	to {
+		opacity: 1;
+		transform: translate(-50%, 0) scale(1);
+	}
+}
+
+@keyframes scene-preview-auto-tour-route-dot {
+	0% {
+		opacity: 0;
+		transform: translate(0, -50%) scale(0.65);
+	}
+	18% {
+		opacity: 1;
+	}
+	78% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+		transform: translate(21px, -50%) scale(0.9);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.scene-preview__auto-tour-motion-indicator,
+	.scene-preview__auto-tour-motion-indicator-dot {
+		animation: none;
+	}
+	.scene-preview__auto-tour-motion-indicator-dot {
+		opacity: 0.88;
+	}
+	.scene-preview__auto-tour-motion-indicator-dot:nth-child(2) {
+		transform: translate(10px, -50%);
+	}
+	.scene-preview__auto-tour-motion-indicator-dot:nth-child(3) {
+		transform: translate(20px, -50%);
+	}
+}
+
+.scene-preview__auto-tour-notice-layer {
+	position: absolute;
+	inset: 0;
+	z-index: 2350;
+	box-sizing: border-box;
+	padding: calc(20% + env(safe-area-inset-top, 0px)) 20px 0;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.scene-preview__auto-tour-notice-layer--with-behavior {
+	padding-top: calc(58% + env(safe-area-inset-top, 0px));
+}
+
+.scene-preview__auto-tour-notice {
+	position: relative;
+	box-sizing: border-box;
+	width: min(380px, 100%);
+	max-width: min(380px, 100%);
+	margin: 0 auto;
+	padding: 12px 22px 18px;
+	color: #effff8;
+}
+
+.scene-preview__auto-tour-notice::before {
+	content: '';
+	position: absolute;
+	inset: -52px -74px;
+	z-index: -1;
+	border-radius: 50%;
+	background: radial-gradient(
+		ellipse at center,
+		rgba(115, 231, 170, 0.2),
+		rgba(9, 52, 35, 0.08) 48%,
+		transparent 72%
+	);
+	pointer-events: none;
 }
 
 .scene-preview__bubble-layer {

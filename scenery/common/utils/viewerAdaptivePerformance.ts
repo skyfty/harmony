@@ -9,6 +9,8 @@ export interface ViewerAdaptivePerformanceOptions {
   lowFpsThreshold?: number
   highFrameP95Ms?: number
   consecutiveLowWindows?: number
+  recoveryCooldownMs?: number
+  consecutiveHealthyWindows?: number
 }
 
 export interface ViewerAdaptivePerformanceFrame {
@@ -66,6 +68,8 @@ export function createViewerAdaptivePerformanceController(
     options.highFrameP95Ms ?? (targetFps === null ? 25 : (1000 / targetFps) * 1.2),
   )
   const consecutiveLowWindows = Math.max(1, options.consecutiveLowWindows ?? 2)
+  const recoveryCooldownMs = Math.max(0, options.recoveryCooldownMs ?? 12_000)
+  const consecutiveHealthyWindows = Math.max(1, options.consecutiveHealthyWindows ?? 8)
 
   let mode: ViewerAdaptivePerformanceMode = 'full'
   let lastFrameAtMs: number | null = null
@@ -73,11 +77,14 @@ export function createViewerAdaptivePerformanceController(
   let windowStartedAtMs: number | null = null
   let frameDurations: number[] = []
   let lowWindowCount = 0
+  let healthyWindowCount = 0
+  let reducedAtMs: number | null = null
 
   const resetWindow = (nextWindowStartedAtMs: number | null): void => {
     windowStartedAtMs = nextWindowStartedAtMs
     frameDurations = []
     lowWindowCount = 0
+    healthyWindowCount = 0
   }
 
   const reset = (): void => {
@@ -100,11 +107,18 @@ export function createViewerAdaptivePerformanceController(
     const frameDurationMs = Math.max(0, nowMs - lastFrameAtMs)
     lastFrameAtMs = nowMs
     if (
-      mode === 'reduced-shadows'
-      || warmupStartedAtMs === null
+      warmupStartedAtMs === null
       || nowMs - warmupStartedAtMs < warmupMs
       || !frame.moving
       || !frame.visible
+    ) {
+      resetWindow(null)
+      return null
+    }
+
+    if (
+      mode === 'reduced-shadows'
+      && (reducedAtMs === null || nowMs - reducedAtMs < recoveryCooldownMs)
     ) {
       resetWindow(null)
       return null
@@ -136,8 +150,26 @@ export function createViewerAdaptivePerformanceController(
     }
     const low = frames === 0 || fps < lowFpsThreshold || p95FrameMs > highFrameP95Ms
     lowWindowCount = low ? lowWindowCount + 1 : 0
+    healthyWindowCount = low ? 0 : healthyWindowCount + 1
     windowStartedAtMs = nowMs
     frameDurations = []
+
+    if (mode === 'reduced-shadows') {
+      if (healthyWindowCount < consecutiveHealthyWindows) {
+        return null
+      }
+      mode = 'full'
+      warmupStartedAtMs = nowMs
+      lowWindowCount = 0
+      healthyWindowCount = 0
+      reducedAtMs = null
+      resetWindow(null)
+      return {
+        from: 'reduced-shadows',
+        to: 'full',
+        reason: summary,
+      }
+    }
 
     if (lowWindowCount < consecutiveLowWindows) {
       return null
@@ -146,6 +178,8 @@ export function createViewerAdaptivePerformanceController(
     const from = mode
     mode = 'reduced-shadows'
     lowWindowCount = 0
+    healthyWindowCount = 0
+    reducedAtMs = nowMs
     return {
       from,
       to: mode,

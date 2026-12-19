@@ -83,13 +83,18 @@ export type CharacterAutoTourTargetProgress = {
   paused: boolean
 }
 
+export type CharacterAutoTourCompletionReason =
+  | 'completed'
+  | 'route-unavailable'
+  | 'route-unsupported'
+
 export type CharacterAutoTourRuntimeHost = {
   iterNodes: () => Iterable<[string, SceneNode]>
   resolveNode: (nodeId: string) => SceneNode | null
   nodeObjectMap: Map<string, THREE.Object3D>
   onNodeObjectTransformUpdated?: (nodeId: string, object: THREE.Object3D) => void
   shouldApplyWorldTransform?: (nodeId: string) => boolean
-  onTourComplete?: (nodeId: string) => void
+  onTourComplete?: (nodeId: string, reason: CharacterAutoTourCompletionReason) => void
   onGuideStop?: (
     nodeId: string,
     stop: NonNullable<ReturnType<typeof evaluateGuideRoute>['stops'][number]>,
@@ -632,7 +637,7 @@ export class CharacterAutoTourRuntimeManager {
           if (!travelWindow) {
             entry.lastInput = createIdleCharacterAutoTourInput(entry.smoothedYaw)
             this.deactivate(nodeId)
-            host.onTourComplete?.(nodeId)
+            host.onTourComplete?.(nodeId, 'route-unavailable')
             return
           }
           entry.travelWindow = travelWindow
@@ -691,7 +696,7 @@ export class CharacterAutoTourRuntimeManager {
       ) {
         entry.lastInput = createIdleCharacterAutoTourInput(entry.smoothedYaw)
         this.deactivate(nodeId)
-        host.onTourComplete?.(nodeId)
+        host.onTourComplete?.(nodeId, 'route-unsupported')
         return
       }
       const speedMps = Math.max(
@@ -804,7 +809,7 @@ export class CharacterAutoTourRuntimeManager {
             return
           }
           this.deactivate(nodeId)
-          host.onTourComplete?.(nodeId)
+          host.onTourComplete?.(nodeId, 'completed')
           return
         }
       }
