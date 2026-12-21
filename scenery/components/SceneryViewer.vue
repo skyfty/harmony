@@ -834,14 +834,20 @@ import {
   type CameraShotTimeline,
 } from '@harmony/schema/behaviors/cameraShotRuntime';
 import {
+  captureWatchRestoreFollowCameraContinuity,
   clearWatchRestorePoseStore,
   consumeWatchRestorePose,
   createWatchRestorePoseStore,
   recordWatchRestorePose,
+  resolveWatchRestoreObstacleState,
   resolveWatchRestorePose,
+  restoreWatchFollowCameraContinuity,
   shouldLockWatchSubjectControls,
 } from '@harmony/schema/behaviors/watchRestoreRuntime';
-import type { WatchRestoreCameraPoseSnapshot } from '@harmony/schema/behaviors/watchRestoreRuntime';
+import type {
+  WatchRestoreCameraOffsetSnapshot,
+  WatchRestoreCameraPoseSnapshot,
+} from '@harmony/schema/behaviors/watchRestoreRuntime';
 import type { WatchRestorePositionSource } from '@harmony/schema/core';
 import {
   type PhysicsBackendPreference,
@@ -2722,7 +2728,6 @@ const SCENE_CAMERA_FAR_FOG_MARGIN = 1.25;
  */
 const GROUND_TILING_RADIUS_CAP_CHUNKS = 32;
 const CAMERA_WATCH_DURATION = 2.0;
-const CAMERA_WATCH_LEAVE_DURATION = 0.3;
 const CAMERA_LEVEL_DURATION = 2.5;
 // Watch 拍照状态下允许的取景微调包络：围绕观察目标做小范围旋转与推拉。
 const WATCH_FRAMING_YAW_LIMIT = THREE.MathUtils.degToRad(35);
@@ -6587,7 +6592,7 @@ let lanternSwipeStartX: number | null = null;
 let lanternSwipeStartY: number | null = null;
 let lanternSwipeActive = false;
 
-type CameraWatchTweenPurpose = 'watch-enter' | 'watch-leave' | 'level';
+type CameraWatchTweenPurpose = 'watch-enter' | 'level';
 
 type CameraWatchTween = {
   purpose: CameraWatchTweenPurpose;
@@ -9723,6 +9728,18 @@ function resolveTransientCameraOffsetOverride(nodeId: string) {
     height: state.height,
     frontBlend: state.frontBlend,
   };
+}
+
+function captureCameraOffsetSnapshot(nodeId: string): WatchRestoreCameraOffsetSnapshot | null {
+  const state = cameraOffsetOverrides.get(nodeId);
+  return state ? { ...state } : null;
+}
+
+function restoreCameraOffsetSnapshot(
+  nodeId: string,
+  snapshot: WatchRestoreCameraOffsetSnapshot,
+): void {
+  cameraOffsetOverrides.set(nodeId, { ...snapshot });
 }
 
 function setCameraOffsetOverride(
@@ -22708,12 +22725,25 @@ function captureMoveToSubjectRestorePose(
     return;
   }
   const cameraPose = captureActiveWatchRestoreCameraPose();
+  const controlledNodeId = resolveDefaultControlledCharacterNodeId();
+  const capturesFollowSession = subjectType === 'character' && subjectNodeId === controlledNodeId;
+  const followCamera = capturesFollowSession
+    ? captureWatchRestoreFollowCameraContinuity(
+        characterCameraFollowState,
+        characterCameraObstacleConstraint.captureState(),
+      )
+    : null;
+  const cameraOffset = capturesFollowSession
+    ? captureCameraOffsetSnapshot(subjectNodeId)
+    : null;
   recordWatchRestorePose(watchRestorePoseStore, {
     subjectType,
     subjectNodeId,
     position: pose.position,
     quaternion: pose.quaternion,
     ...(cameraPose ? { camera: cameraPose } : {}),
+    ...(followCamera ? { followCamera } : {}),
+    ...(cameraOffset ? { cameraOffset } : {}),
   });
 }
 
@@ -22726,6 +22756,7 @@ function captureMoveToSubjectRestorePose(
  */
 function restoreControlledSubjectPoseAfterWatch(
   restorePositionSource: WatchRestorePositionSource,
+  restoreCameraPose: WatchRestoreCameraPoseSnapshot | null = null,
 ): boolean {
   if (restorePositionSource !== 'moveToPreviousPose') {
     return false;
@@ -22742,8 +22773,32 @@ function restoreControlledSubjectPoseAfterWatch(
     return false;
   }
   applyMoveToSubjectWorldPose(controlledNodeId, snapshot.position, snapshot.quaternion);
-  // 瞬移后从恢复的角色重建跟随状态，避免相机从拍照位置继续插值并抖动。
+
+  const followCamera = snapshot.followCamera;
+  const obstacleState = followCamera
+    ? resolveWatchRestoreObstacleState(followCamera)
+    : null;
   resetProtagonistPoseState();
+  if (
+    followCamera
+    && obstacleState
+    && restoreCameraPose
+    && characterCameraObstacleConstraint.restoreState(obstacleState, true)
+    && restoreWatchFollowCameraContinuity(
+      followCamera,
+      characterCameraFollowState,
+      characterCameraFollowMotionState,
+    )
+  ) {
+    // 保留拍照前的跟随上下文，先恢复准确位姿，再由普通逐帧更新平滑接管。
+    if (snapshot.cameraOffset) {
+      restoreCameraOffsetSnapshot(controlledNodeId, snapshot.cameraOffset);
+    }
+    applyActiveWatchRestoreCameraPose(restoreCameraPose);
+    return true;
+  }
+
+  // 旧快照或无效上下文仍使用冷启动恢复，避免无法建立跟随状态。
   return updateCharacterFollowCamera(0, { immediate: true });
 }
 
@@ -23055,7 +23110,7 @@ function isWatchTransitionTweenActive(): boolean {
   if (!tween) {
     return false;
   }
-  return tween.purpose === 'watch-enter' || tween.purpose === 'watch-leave';
+  return tween.purpose === 'watch-enter';
 }
 
 function isWatchFramingAdjustmentActive(): boolean {
@@ -23401,42 +23456,31 @@ function startCameraWatchTween(params: {
 function leaveActiveWatchView(): void {
   const snapshot = activeWatchRestoreSnapshot.value;
   if (snapshot) {
-    const transitionPlan = activeWatchTransitionPlan;
     const restoreCameraPose = resolveActiveWatchRestoreCameraPose();
-    const restorePosition = restoreCameraPose?.position.clone()
-      ?? (transitionPlan ? transitionPlan.fromPosition.clone() : new THREE.Vector3(...snapshot.camera.position));
-    const restoreQuaternion = restoreCameraPose?.quaternion.clone()
-      ?? (transitionPlan ? transitionPlan.fromQuaternion.clone() : null);
-    const restoreTarget = restoreCameraPose?.target.clone() ?? new THREE.Vector3(...snapshot.orbitTarget);
-    const restoreTargetDistance = restoreCameraPose
-      ? restoreCameraPose.position.distanceTo(restoreCameraPose.target)
-      : (transitionPlan ? transitionPlan.fromTargetDistance : null);
-    startCameraWatchTween({
-      toPosition: restorePosition,
-      toTarget: restoreTarget,
-      toQuaternion: restoreQuaternion,
-      toTargetDistance: restoreTargetDistance,
-      toProjection: restoreCameraPose?.projection ?? {
-        fov: snapshot.camera.fov,
-        near: snapshot.camera.near,
-        far: snapshot.camera.far,
-        zoom: snapshot.camera.zoom,
-      },
-      duration: CAMERA_WATCH_LEAVE_DURATION,
-      purpose: 'watch-leave',
-      onComplete: () => {
-        // 必须在 clearActiveWatchState() 之前读取，清理会把来源重置为 'none'。
-        const restorePositionSource = activeWatchRestorePositionSource.value;
-        applyViewControlSnapshot(snapshot);
-        restoreWatchUiState();
-        clearActiveWatchState();
-        const followCameraSynced = restoreControlledSubjectPoseAfterWatch(restorePositionSource);
-        if (restoreCameraPose && !followCameraSynced) {
-          applyActiveWatchRestoreCameraPose(restoreCameraPose);
-        }
-        markInstancedCullingDirty();
-      },
-    });
+    // 离场是同步提交：不创建相机补间，当前渲染帧直接使用最终姿态。
+    activeCameraWatchTween = null;
+    watchTransitionBusy.value = false;
+    // 必须在 clearActiveWatchState() 之前读取，清理会把来源重置为 'none'。
+    const restorePositionSource = activeWatchRestorePositionSource.value;
+    applyViewControlSnapshot(snapshot);
+    restoreWatchUiState();
+    clearActiveWatchState();
+    const followCameraSynced = restoreControlledSubjectPoseAfterWatch(
+      restorePositionSource,
+      restoreCameraPose,
+    );
+    if (restoreCameraPose && !followCameraSynced) {
+      applyActiveWatchRestoreCameraPose(restoreCameraPose);
+    }
+    const context = renderContext;
+    if (context) {
+      const controlsEnabled = !snapshot.isCameraCaged && !gameplayInputBlocked.value;
+      runWithProgrammaticCameraMutationAndAnchor(() => {
+        context.controls.enabled = controlsEnabled;
+        context.controls.update();
+      });
+    }
+    markInstancedCullingDirty();
     return;
   }
   clearActiveWatchState();
@@ -23444,6 +23488,7 @@ function leaveActiveWatchView(): void {
   purposeActiveMode.value = 'level';
   setCameraCaging(false);
   activeCameraWatchTween = null;
+  watchTransitionBusy.value = false;
   markInstancedCullingDirty();
 }
 

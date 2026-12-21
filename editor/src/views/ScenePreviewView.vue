@@ -64,14 +64,20 @@ import {
   type CameraShotTimeline,
 } from '@schema/behaviors/cameraShotRuntime'
 import {
+	captureWatchRestoreFollowCameraContinuity,
 	clearWatchRestorePoseStore,
 	consumeWatchRestorePose,
 	createWatchRestorePoseStore,
 	recordWatchRestorePose,
+	resolveWatchRestoreObstacleState,
 	resolveWatchRestorePose,
+	restoreWatchFollowCameraContinuity,
 	shouldLockWatchSubjectControls,
 } from '@schema/behaviors/watchRestoreRuntime'
-import type { WatchRestoreCameraPoseSnapshot } from '@schema/behaviors/watchRestoreRuntime'
+import type {
+	WatchRestoreCameraOffsetSnapshot,
+	WatchRestoreCameraPoseSnapshot,
+} from '@schema/behaviors/watchRestoreRuntime'
 import type { WatchRestorePositionSource } from '@schema/core'
 import {
 	GUIDE_ROUTE_COMPONENT_TYPE,
@@ -2890,7 +2896,6 @@ const SKY_ENVIRONMENT_INTENSITY = 0.35
 const DEFAULT_BACKGROUND_COLOR = 0x0d0d12
 const DEFAULT_TONE_MAPPING_EXPOSURE = 1
 const CAMERA_WATCH_TWEEN_DURATION = 0.45
-const CAMERA_WATCH_LEAVE_TWEEN_DURATION = 0.3
 const CAMERA_LEVEL_TWEEN_DURATION = 0.35
 type CameraLookTweenMode = 'orbit'
 type CameraProjectionState = {
@@ -10429,6 +10434,18 @@ function resolveTransientCameraOffsetOverride(nodeId: string) {
 	}
 }
 
+function captureCameraOffsetSnapshot(nodeId: string): WatchRestoreCameraOffsetSnapshot | null {
+	const state = cameraOffsetOverrides.get(nodeId)
+	return state ? { ...state } : null
+}
+
+function restoreCameraOffsetSnapshot(
+	nodeId: string,
+	snapshot: WatchRestoreCameraOffsetSnapshot,
+): void {
+	cameraOffsetOverrides.set(nodeId, { ...snapshot })
+}
+
 function setCameraOffsetOverride(
 	nodeId: string,
 	distance: number,
@@ -12479,12 +12496,25 @@ function captureMoveToSubjectRestorePose(
 		return
 	}
 	const cameraPose = captureActiveWatchRestoreCameraPose()
+	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+	const capturesFollowSession = subjectType === 'character' && subjectNodeId === controlledNodeId
+	const followCamera = capturesFollowSession
+		? captureWatchRestoreFollowCameraContinuity(
+				characterFollowCameraState,
+				characterCameraObstacleConstraint.captureState(),
+			)
+		: null
+	const cameraOffset = capturesFollowSession
+		? captureCameraOffsetSnapshot(subjectNodeId)
+		: null
 	recordWatchRestorePose(watchRestorePoseStore, {
 		subjectType,
 		subjectNodeId,
 		position: pose.position,
 		quaternion: pose.quaternion,
 		...(cameraPose ? { camera: cameraPose } : {}),
+		...(followCamera ? { followCamera } : {}),
+		...(cameraOffset ? { cameraOffset } : {}),
 	})
 }
 
@@ -12498,6 +12528,7 @@ function captureMoveToSubjectRestorePose(
  */
 function restoreControlledSubjectPoseAfterWatch(
 	restorePositionSource: WatchRestorePositionSource,
+	restoreCameraPose: WatchRestoreCameraPoseSnapshot | null = null,
 ): boolean {
 	if (restorePositionSource !== 'moveToPreviousPose') {
 		return false
@@ -12514,9 +12545,33 @@ function restoreControlledSubjectPoseAfterWatch(
 		return false
 	}
 	applyMoveToSubjectWorldPose(controlledNodeId, snapshot.position, snapshot.quaternion)
-	// Rebuild the follow camera from the restored actor instead of letting it
-	// interpolate from the vehicle position it tracked during the photo shot.
+
+	const followCamera = snapshot.followCamera
+	const obstacleState = followCamera
+		? resolveWatchRestoreObstacleState(followCamera)
+		: null
 	resetCharacterFollowCameraState()
+	if (
+		followCamera
+		&& obstacleState
+		&& restoreCameraPose
+		&& characterCameraObstacleConstraint.restoreState(obstacleState, true)
+		&& restoreWatchFollowCameraContinuity(
+			followCamera,
+			characterFollowCameraState,
+			characterFollowCameraMotionState,
+		)
+	) {
+		// Resume from the pre-photo pose and follow session. The ordinary
+		// per-frame update will take over without a cold initialization snap.
+		if (snapshot.cameraOffset) {
+			restoreCameraOffsetSnapshot(controlledNodeId, snapshot.cameraOffset)
+		}
+		applyActiveWatchRestoreCameraPose(restoreCameraPose)
+		return true
+	}
+
+	// Legacy or invalid snapshots retain the previous cold-start fallback.
 	const followCameraUpdated = camera ? updateCharacterFollowCamera(0, camera, true) : false
 	return followCameraUpdated
 }
@@ -12947,33 +13002,21 @@ function leaveActiveWatchView(): void {
 	if (!snapshot || !activeCamera) {
 		return
 	}
-	startCameraLookTween({
-		toPosition: restoreCameraPose?.position.clone() ?? new THREE.Vector3(...snapshot.camera.position),
-		toTarget: restoreCameraPose?.target.clone() ?? (
-			snapshot.mapTarget
-				? new THREE.Vector3(...snapshot.mapTarget)
-				: new THREE.Vector3(...snapshot.lastOrbit.target)
-		),
-		toProjection: restoreCameraPose?.projection ?? {
-			fov: snapshot.camera.fov,
-			near: snapshot.camera.near,
-			far: snapshot.camera.far,
-			zoom: snapshot.camera.zoom,
-		},
-		duration: CAMERA_WATCH_LEAVE_TWEEN_DURATION,
-		onComplete: () => {
-			// Read before clearActiveWatchState(): clearing resets the source to 'none'.
-			const restorePositionSource = activeWatchRestorePositionSource.value
-			applyViewControlSnapshot(snapshot)
-			restoreWatchUiState()
-			clearActiveWatchState()
-			const followCameraSynced = restoreControlledSubjectPoseAfterWatch(restorePositionSource)
-			if (restoreCameraPose && !followCameraSynced) {
-				applyActiveWatchRestoreCameraPose(restoreCameraPose)
-			}
-			scenePreviewPerf.markInstancedCullingDirty()
-		},
-	})
+	// Commit the exit synchronously; leaving watch never creates a camera tween.
+	activeCameraLookTween = null
+	// Read before clearActiveWatchState(): clearing resets the source to 'none'.
+	const restorePositionSource = activeWatchRestorePositionSource.value
+	applyViewControlSnapshot(snapshot)
+	restoreWatchUiState()
+	clearActiveWatchState()
+	const followCameraSynced = restoreControlledSubjectPoseAfterWatch(
+		restorePositionSource,
+		restoreCameraPose,
+	)
+	if (restoreCameraPose && !followCameraSynced) {
+		applyActiveWatchRestoreCameraPose(restoreCameraPose)
+	}
+	scenePreviewPerf.markInstancedCullingDirty()
 }
 
 function performWatchFocus(targetNodeId: string | null, caging = false): { success: boolean; message?: string } {

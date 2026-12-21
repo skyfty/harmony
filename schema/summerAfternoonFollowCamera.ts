@@ -324,6 +324,7 @@ export class SummerAfternoonCameraObstacleConstraint {
   private readonly distanceLerpPerFrame: number
   private currentDistance = 0
   private initialized = false
+  private resumeSmoothing = false
 
   constructor(
     query: SummerAfternoonCameraBlockerQuery,
@@ -349,6 +350,36 @@ export class SummerAfternoonCameraObstacleConstraint {
   reset(): void {
     this.currentDistance = 0
     this.initialized = false
+    this.resumeSmoothing = false
+  }
+
+  captureState(): { currentDistance: number; initialized: boolean; resumeSmoothing: boolean } {
+    return {
+      currentDistance: this.currentDistance,
+      initialized: this.initialized,
+      resumeSmoothing: this.resumeSmoothing,
+    }
+  }
+
+  restoreState(
+    state: {
+      currentDistance: number
+      initialized: boolean
+      resumeSmoothing?: boolean
+    },
+    resumeSmoothing = false,
+  ): boolean {
+    if (
+      !state.initialized
+      || !Number.isFinite(state.currentDistance)
+      || state.currentDistance < 0
+    ) {
+      return false
+    }
+    this.currentDistance = state.currentDistance
+    this.initialized = true
+    this.resumeSmoothing = resumeSmoothing
+    return true
   }
 
   createPoseConstraint(
@@ -395,11 +426,12 @@ export class SummerAfternoonCameraObstacleConstraint {
         !this.initialized
         || immediate
         || params.deltaSeconds <= 0
-        || targetDistance < this.currentDistance
+        || (targetDistance < this.currentDistance && !this.resumeSmoothing)
       ) {
-        // Pulling inward is a collision correction, so it must complete on the
-        // frame the blocker is detected. Smoothing this step renders the camera
-        // inside the wall while the arm catches up.
+        // A newly detected blocker is a hard collision correction. The one
+        // exception is a restored follow session: its captured pose was valid
+        // immediately before teleporting, so it may enter smoothing without a
+        // first-frame cold pull toward the actor.
         this.currentDistance = targetDistance
         this.initialized = true
       } else {
@@ -408,7 +440,16 @@ export class SummerAfternoonCameraObstacleConstraint {
           params.deltaSeconds,
         )
         this.currentDistance += (targetDistance - this.currentDistance) * alpha
-        this.currentDistance = Math.min(this.currentDistance, targetDistance)
+      }
+      if (
+        this.resumeSmoothing
+        && (
+          targetDistance >= this.currentDistance - 1e-4
+          || Math.abs(this.currentDistance - targetDistance)
+            <= Math.max(0.01, targetDistance * 0.005)
+        )
+      ) {
+        this.resumeSmoothing = false
       }
 
       params.camera.position
