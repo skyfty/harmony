@@ -11091,18 +11091,41 @@ function precompileRuntimeModelAsset(assetId: string): void {
   }
 }
 
-/** Same idea for a plain scene-node subtree loaded by the lazy-placeholder path. */
-function precompileSceneNodeSubtree(object: THREE.Object3D): void {
+/**
+ * Prepare a lazily loaded subtree without holding the render loop while parallel
+ * shader compilation is in progress. The caller keeps the placeholder visible
+ * until this resolves, then performs the normal atomic reveal.
+ */
+async function precompileSceneNodeSubtree(object: THREE.Object3D): Promise<void> {
   const context = renderContext;
   const renderer = context?.renderer;
-  if (!context || !renderer || typeof renderer.compile !== 'function') {
+  if (!context || !renderer) {
     return;
   }
   const performanceStartedAt = scenePerformanceProbe.enabled
     ? scenePerformanceProbe.now()
     : 0;
   try {
-    renderer.compile(object, context.camera);
+    const meshes: THREE.Mesh[] = [];
+    object.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        meshes.push(child as THREE.Mesh);
+      }
+    });
+    // Compile, initialize textures and exercise the new buffers in bounded
+    // slices. A single synchronous compile of a large model can otherwise
+    // occupy the render thread for hundreds of milliseconds on first reveal.
+    await warmModelGpuResources({
+      renderer,
+      camera: context.camera,
+      object,
+      meshes,
+      renderScene: context.scene,
+      uploadBudgetMs: 4,
+      maxOperationsPerSlice: 1,
+      yieldToMainThread: yieldViewerGpuWarmupFrame,
+      shouldContinue: () => renderContext === context,
+    });
   } catch (error) {
     console.warn('[SceneViewer] Failed to precompile scene node subtree', error);
   } finally {
@@ -11574,16 +11597,39 @@ type InstancedLodRuntimeEntry = {
 };
 
 const instancedLodRuntimeEntryCache = new Map<string, InstancedLodRuntimeEntry>();
+let instancedLodRuntimeEntries: InstancedLodRuntimeEntry[] = [];
+let instancedLodRuntimeEntriesDirty = true;
+let instancedLodRuntimeCacheBootstrapped = false;
 let instancedLodRuntimeRevision = 0;
 let instancedLodLastProcessedRevision = -1;
 const instancedLodLastCameraProjectionMatrix = new Float32Array(16);
 const instancedLodLastCameraMatrixWorldInverse = new Float32Array(16);
 let instancedLodLastCameraStateValid = false;
 
-function clearInstancedLodRuntimeEntryCacheForNode(nodeId: string): void {
-  if (instancedLodRuntimeEntryCache.delete(nodeId)) {
-    instancedLodRuntimeRevision += 1;
+function markInstancedLodRuntimeEntriesDirty(): void {
+  instancedLodRuntimeEntriesDirty = true;
+}
+
+function deleteInstancedLodRuntimeEntry(nodeId: string): void {
+  if (!instancedLodRuntimeEntryCache.delete(nodeId)) {
+    return;
   }
+  instancedLodRuntimeRevision += 1;
+  markInstancedLodRuntimeEntriesDirty();
+}
+
+function resetInstancedLodRuntimeCache(): void {
+  instancedLodRuntimeEntryCache.clear();
+  instancedLodRuntimeEntries = [];
+  instancedLodRuntimeEntriesDirty = true;
+  instancedLodRuntimeCacheBootstrapped = false;
+  instancedLodRuntimeRevision += 1;
+  instancedLodLastProcessedRevision = -1;
+  instancedLodLastCameraStateValid = false;
+}
+
+function clearInstancedLodRuntimeEntryCacheForNode(nodeId: string): void {
+  deleteInstancedLodRuntimeEntry(nodeId);
 }
 
 function getInstancedTransformRevision(object: THREE.Object3D): number {
@@ -11598,21 +11644,19 @@ function updateInstancedLodRuntimeEntryCacheForObject(object: THREE.Object3D): v
   }
 
   if (!object.userData?.instancedAssetId && !object.userData?.billboardImageAssetId) {
-    if (instancedLodRuntimeEntryCache.delete(nodeId)) {
-      instancedLodRuntimeRevision += 1;
-    }
+    deleteInstancedLodRuntimeEntry(nodeId);
     return;
   }
 
   const node = resolveNodeById(nodeId);
   if (!node) {
-    instancedLodRuntimeEntryCache.delete(nodeId);
+    deleteInstancedLodRuntimeEntry(nodeId);
     return;
   }
 
   const component = node.components?.[LOD_COMPONENT_TYPE] as SceneNodeComponentState<LodComponentProps> | undefined;
   if (!component || !component.enabled) {
-    instancedLodRuntimeEntryCache.delete(nodeId);
+    deleteInstancedLodRuntimeEntry(nodeId);
     return;
   }
 
@@ -11667,60 +11711,31 @@ function updateInstancedLodRuntimeEntryCacheForObject(object: THREE.Object3D): v
     }),
   });
   instancedLodRuntimeRevision += 1;
+  markInstancedLodRuntimeEntriesDirty();
 }
 
 function collectInstancedLodRuntimeEntries(): InstancedLodRuntimeEntry[] {
-  if (instancedLodRuntimeEntryCache.size === 0 && nodeObjectMap.size > 0) {
-    nodeObjectMap.forEach((object) => {
-      if (!object?.userData?.instancedAssetId && !object?.userData?.billboardImageAssetId) {
-        return;
-      }
-      updateInstancedLodRuntimeEntryCacheForObject(object);
-    });
+  if (!instancedLodRuntimeCacheBootstrapped) {
+    if (instancedLodRuntimeEntryCache.size === 0 && nodeObjectMap.size > 0) {
+      nodeObjectMap.forEach((object) => {
+        if (!object?.userData?.instancedAssetId && !object?.userData?.billboardImageAssetId) {
+          return;
+        }
+        updateInstancedLodRuntimeEntryCacheForObject(object);
+      });
+    }
+    // 即使场景没有 LOD 节点也要记住已完成初始化，否则每次相机变化都会重扫全部实例。
+    if (instancedLodRuntimeEntryCache.size > 0 || nodeObjectMap.size > 0) {
+      instancedLodRuntimeCacheBootstrapped = true;
+    }
   }
 
-  const entries: InstancedLodRuntimeEntry[] = [];
-  const staleNodeIds: string[] = [];
-
-  instancedLodRuntimeEntryCache.forEach((entry, nodeId) => {
-    const currentObject = nodeObjectMap.get(nodeId) ?? null;
-    if (currentObject !== entry.object) {
-      staleNodeIds.push(nodeId);
-      return;
-    }
-
-    if (!entry.object?.userData?.instancedAssetId && !entry.object?.userData?.billboardImageAssetId) {
-      staleNodeIds.push(nodeId);
-      return;
-    }
-
-    const node = resolveNodeById(nodeId);
-    if (!node) {
-      staleNodeIds.push(nodeId);
-      return;
-    }
-
-    const component = node.components?.[LOD_COMPONENT_TYPE] as SceneNodeComponentState<LodComponentProps> | undefined;
-    if (!component || !component.enabled) {
-      staleNodeIds.push(nodeId);
-      return;
-    }
-
-    updateInstancedLodRuntimeEntryCacheForObject(currentObject);
-    const refreshedEntry = instancedLodRuntimeEntryCache.get(nodeId) ?? null;
-    if (refreshedEntry) {
-      entries.push(refreshedEntry);
-    }
-  });
-
-  staleNodeIds.forEach((nodeId) => {
-    if (instancedLodRuntimeEntryCache.delete(nodeId)) {
-      instancedLodRuntimeRevision += 1;
-    }
-  });
-
-  entries.sort((a, b) => a.nodeId.localeCompare(b.nodeId));
-  return entries;
+  if (instancedLodRuntimeEntriesDirty) {
+    instancedLodRuntimeEntries = Array.from(instancedLodRuntimeEntryCache.values())
+      .sort((a, b) => a.nodeId.localeCompare(b.nodeId));
+    instancedLodRuntimeEntriesDirty = false;
+  }
+  return instancedLodRuntimeEntries;
 }
 
 function areInstancedLodCameraMatricesUnchanged(camera: THREE.Camera): boolean {
@@ -11919,6 +11934,14 @@ function updateInstancedCullingAndLod(): void {
       instancedLodLastCameraStateValid = true;
       syncInstancedLodCullingDebugCounters(lodEntries, lodVisibleCount);
     }
+  }
+
+  // Most scenes have no LOD components. Avoid constructing an empty request and
+  // waking the culling worker every time the camera rotates in that case.
+  if (lodEntries.length === 0) {
+    instancedLodLastProcessedRevision = runtimeRevision;
+    rememberInstancedLodCameraMatrices(camera);
+    return;
   }
 
   if (
@@ -17615,6 +17638,16 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
         loaded: true,
       },
     };
+    // Keep the placeholder on screen while shaders compile asynchronously. The
+    // detailed subtree is only attached after it is ready, so a first reveal
+    // cannot enqueue a large synchronous compilation on the render thread.
+    await precompileSceneNodeSubtree(detailed);
+    if (renderContext !== context || resolveNodeById(nodeId) !== node) {
+      disposeObject(detailed);
+      cleanupState();
+      recordLazyAssetPerformance('cancelled');
+      return;
+    }
     const parent = placeholder.parent
       ?? (container && container !== placeholder ? container : null)
       ?? context.scene;
@@ -17632,7 +17665,6 @@ async function loadActualAssetForPlaceholder(state: LazyPlaceholderState): Promi
       updateNodeProperties(container, node);
     }
     detailed.updateWorldMatrix(false, true);
-    precompileSceneNodeSubtree(detailed);
     placeholder.parent?.remove(placeholder);
     disposeObject(placeholder);
     nodeObjectMap.delete(nodeId);
@@ -29330,10 +29362,7 @@ function teardownRenderer() {
     releaseModelInstance(nodeId);
   });
   nodeObjectMap.clear();
-  instancedLodRuntimeEntryCache.clear();
-  instancedLodRuntimeRevision += 1;
-  instancedLodLastProcessedRevision = -1;
-  instancedLodLastCameraStateValid = false;
+  resetInstancedLodRuntimeCache();
   multiuserNodeIds.clear();
   multiuserNodeObjects.clear();
   networkSyncNodeEntries.clear();
@@ -30873,10 +30902,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
     releaseModelInstance(nodeId);
   });
   nodeObjectMap.clear();
-  instancedLodRuntimeEntryCache.clear();
-  instancedLodRuntimeRevision += 1;
-  instancedLodLastProcessedRevision = -1;
-  instancedLodLastCameraStateValid = false;
+  resetInstancedLodRuntimeCache();
   multiuserNodeIds.clear();
   multiuserNodeObjects.clear();
   networkSyncNodeEntries.clear();
