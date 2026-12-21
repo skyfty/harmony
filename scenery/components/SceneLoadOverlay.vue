@@ -301,8 +301,14 @@ const overlayProgressStyle = computed(() => (overlayIndeterminate.value ? {} : {
   animation: viewer-overlay-card-exit 0.18s ease-in both;
 }
 
-.viewer-overlay.is-exiting .viewer-overlay__content *,
-.viewer-overlay.is-exiting .viewer-overlay__backdrop * {
+.viewer-overlay.is-exiting .viewer-overlay__aurora,
+.viewer-overlay.is-exiting .viewer-overlay__scanline,
+.viewer-overlay.is-exiting .viewer-loader__halo,
+.viewer-overlay.is-exiting .viewer-loader__ring,
+.viewer-overlay.is-exiting .viewer-loader__core-pulse,
+.viewer-overlay.is-exiting .viewer-loader__particle,
+.viewer-overlay.is-exiting .viewer-progress__bar-fill,
+.viewer-overlay.is-exiting .viewer-progress__bar-glow {
   animation-play-state: paused !important;
 }
 

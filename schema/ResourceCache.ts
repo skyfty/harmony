@@ -91,6 +91,15 @@ export default class ResourceCache {
     this.assetLoader.getCache().releaseBytes(assetId);
   }
 
+  pinAsset(assetId: string): void {
+    this.assetLoader.getCache().pin(assetId);
+  }
+
+  unpinAsset(assetId: string): void {
+    this.assetLoader.getCache().unpin(assetId);
+    this.assetLoader.getCache().evictIfNeeded(assetId);
+  }
+
   async acquireAssetSource(assetId: string): Promise<AssetSource | null> {
     const entry = await this.acquireAssetEntry(assetId);
     if (!entry) {

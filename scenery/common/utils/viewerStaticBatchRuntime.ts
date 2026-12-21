@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 
 import {
   isViewerStaticBatchEligible,
+  type ViewerStaticBatchEligibility,
   type ViewerRenderOptimizationBudget,
 } from './viewerRenderOptimization.ts'
 
@@ -231,6 +232,31 @@ function geometryBytes(geometry: THREE.BufferGeometry): number {
   return bytes
 }
 
+function staticBatchSkipReason(input: ViewerStaticBatchEligibility): string | null {
+  if (!input.meshVisible) return 'hidden'
+  if (!input.ancestorsVisible) return 'hidden-ancestor'
+  if (input.renderOrder !== 0) return 'render-order'
+  if (input.layersMask !== 1) return 'layers'
+  if (input.customMeshHooks) return 'custom-mesh-hooks'
+  if (input.excluded) return 'excluded'
+  if (input.instanced) return 'instanced'
+  if (input.skinned) return 'skinned'
+  if (input.morphing) return 'morphing'
+  if (input.materialArray) return 'material-array'
+  if (!input.materialVisible) return 'material-hidden'
+  if (input.transparent) return 'transparent'
+  if (input.transmissive) return 'transmissive'
+  if (input.wireframe) return 'wireframe'
+  if (input.customMaterialHooks) return 'custom-material-hooks'
+  if (input.shaderMaterial) return 'shader-material'
+  if (input.negativeDeterminant) return 'negative-determinant'
+  if (!input.positionAttribute) return 'no-position'
+  if (input.interleavedAttribute) return 'interleaved-attribute'
+  if (input.partialDrawRange) return 'partial-draw-range'
+  if (!input.supportedAttributes) return 'unsupported-attributes'
+  return null
+}
+
 function createSequentialIndex(vertexCount: number): THREE.BufferAttribute {
   const IndexArray = vertexCount > 65535 ? Uint32Array : Uint16Array
   const indices = new IndexArray(vertexCount)
@@ -322,7 +348,7 @@ export class ViewerStaticBatchRuntime {
     }
     const morphing = Object.keys(geometry?.morphAttributes ?? {}).length > 0
       && Boolean((mesh as { morphTargetInfluences?: unknown[] }).morphTargetInfluences?.length)
-    const eligible = isViewerStaticBatchEligible({
+    const eligibility: ViewerStaticBatchEligibility = {
       meshVisible: mesh.visible,
       ancestorsVisible: ancestorsAreVisible(mesh, this.root),
       renderOrder: mesh.renderOrder,
@@ -349,9 +375,10 @@ export class ViewerStaticBatchRuntime {
       supportedAttributes: attributes.length > 0 && attributes.every((attribute) => (
         (attribute as THREE.BufferAttribute).isBufferAttribute === true
       )),
-    })
-    if (!eligible || !singleMaterial || !geometry) {
-      this.noteSkip(!mesh.visible ? 'hidden' : singleMaterial?.transparent ? 'transparent' : 'ineligible')
+    }
+    const skipReason = staticBatchSkipReason(eligibility)
+    if (skipReason || !isViewerStaticBatchEligible(eligibility) || !singleMaterial || !geometry) {
+      this.noteSkip(skipReason ?? 'ineligible')
       return null
     }
 

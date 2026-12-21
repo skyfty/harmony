@@ -162,3 +162,39 @@ test('reports compile and texture failures without aborting the remaining warmup
     renderedFrames: 0,
   })
 })
+
+test('yields between GPU upload slices when the per-frame operation budget is exhausted', async () => {
+  const first = createTexture('first')
+  const second = createTexture('second')
+  const material = Object.assign(new MeshBasicMaterial(), {
+    map: first,
+    normalMap: second,
+  })
+  const mesh = new Mesh(undefined, material)
+  let yieldCount = 0
+  const initialized: Texture[] = []
+  const renderer = {
+    async compileAsync(target: Object3D) {
+      return target
+    },
+    initTexture(texture: Texture) {
+      initialized.push(texture)
+    },
+  } as unknown as Parameters<typeof warmModelGpuResources>[0]['renderer']
+
+  const result = await warmModelGpuResources({
+    renderer,
+    camera: new Object3D() as unknown as Parameters<typeof warmModelGpuResources>[0]['camera'],
+    object: mesh,
+    meshes: [mesh],
+    uploadBudgetMs: 1,
+    maxOperationsPerSlice: 1,
+    yieldToMainThread: async () => {
+      yieldCount += 1
+    },
+  })
+
+  assert.ok(yieldCount >= 2)
+  assert.deepEqual(initialized, [first, second])
+  assert.equal(result.initializedTextures, 2)
+})

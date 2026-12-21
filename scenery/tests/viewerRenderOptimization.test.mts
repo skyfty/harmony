@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import * as THREE from 'three'
 
+import { ViewerRenderOptimizer } from '../common/utils/viewerRenderOptimizer.ts'
 import {
   createViewerShadowCasterPolicy,
   createViewerShadowUpdateTracker,
@@ -24,6 +26,37 @@ test('default full quality does not silently simplify authored shadows', () => {
   assert.equal(budget.tier, 'full')
   assert.equal(budget.shadowCasters.enabled, false)
   assert.equal(budget.batchingEnabled, true)
+})
+
+test('batching-only mode neither creates a shadow tracker nor changes renderer shadow state', () => {
+  const shadowMap = {
+    enabled: true,
+    autoUpdate: true,
+    needsUpdate: false,
+  }
+  const renderer = { shadowMap } as unknown as THREE.WebGLRenderer
+  const optimizer = new ViewerRenderOptimizer(
+    new THREE.Group(),
+    renderer,
+    {
+      enableShadowTracking: false,
+      rescanIntervalMs: 60_000,
+    },
+  )
+  optimizer.update({
+    camera: new THREE.PerspectiveCamera(),
+    budget: resolveViewerRenderOptimizationBudget({
+      ...enabledInput,
+      profileQuality: null,
+    }),
+    nowMs: 1,
+    shadowsEnabled: true,
+  })
+
+  assert.equal(optimizer.stats()?.shadows.trackedCasterCount, 0)
+  assert.equal(shadowMap.autoUpdate, true)
+  assert.equal(shadowMap.needsUpdate, false)
+  optimizer.dispose()
 })
 
 test('balanced quality only simplifies distant and projected-small casters', () => {

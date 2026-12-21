@@ -618,9 +618,14 @@ import {
 	disposeSignboardBillboards,
 	runWithProgrammaticCameraMutation,
 	syncSignboardBillboards,
-	tickSignboardBillboardMotion,
 	type SignboardBillboardStyle,
+	type SignboardRuntimeFrameMetrics,
 } from '@schema/overlay'
+import { ViewerRenderOptimizer } from '../../../scenery/common/utils/viewerRenderOptimizer'
+import {
+	resolveViewerRenderOptimizationBudget,
+	type ViewerRenderOptimizationBudget,
+} from '../../../scenery/common/utils/viewerRenderOptimization'
 import { grantCouponById, listCouponCatalog, type CouponSceneItem } from '@harmony/utils'
 import type {
 	GuideboardComponentProps,
@@ -2946,6 +2951,8 @@ let guideRouteAllDebugOverlay: THREE.Group | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let listener: THREE.AudioListener | null = null
 let rootGroup: THREE.Group | null = null
+let renderOptimizationRootGroup: THREE.Group | null = null
+let sceneRenderOptimizer: ViewerRenderOptimizer | null = null
 let sceneSunLightRuntime: SceneSunLightRuntime | null = null
 const PREVIEW_SUN_POSITION = new THREE.Vector3(0, 1000, 0)
 
@@ -3685,6 +3692,58 @@ const nonPhysicsCharacterFootIK = new Map<string, NonPhysicsCharacterFootIK>()
 const nonPhysicsCollisionWorld: CapsuleCollisionWorld = createCapsuleCollisionWorld()
 const nonPhysicsCollisionTrace = new NonPhysicsCollisionTraceBuffer()
 const previewPerformanceMonitor = new PreviewPerformanceMonitor()
+type PreviewPerformanceDebugMode =
+	| 'full'
+	| 'no-occlusion'
+	| 'no-guidance'
+	| 'no-dom'
+	| 'no-signboards'
+const previewPerformanceDebug = (() => {
+	if (typeof window === 'undefined') {
+		return { enabled: false, mode: 'full' as PreviewPerformanceDebugMode }
+	}
+	const search = new URLSearchParams(window.location.search)
+	const requestedMode = search.get('perfMode')
+	const mode: PreviewPerformanceDebugMode = requestedMode === 'no-occlusion'
+		|| requestedMode === 'no-guidance'
+		|| requestedMode === 'no-dom'
+		|| requestedMode === 'no-signboards'
+		? requestedMode
+		: 'full'
+	return {
+		enabled: search.get('perfDebug') === 'signboard',
+		mode,
+	}
+})()
+const previewPerformanceDebugTotals = {
+	frames: 0,
+	signboardMs: 0,
+	signboards: 0,
+	visibleBillboards: 0,
+	frustumChecks: 0,
+	cacheHits: 0,
+	occlusionChecks: 0,
+	occlusionMs: 0,
+	textureRedraws: 0,
+	guidanceCandidates: 0,
+	guidanceEntries: 0,
+	domUpdates: 0,
+	domCommitMs: 0,
+	domCommitCount: 0,
+}
+let previewPerformanceDebugWindowStartedAt = 0
+let previewPerformanceDebugLastLongFrameLogAt = 0
+type PreviewRenderOptimizationMode = 'off' | 'batching' | 'balanced'
+const previewRenderOptimizationMode: PreviewRenderOptimizationMode = (() => {
+	if (typeof window === 'undefined') {
+		return 'batching'
+	}
+	const requested = new URLSearchParams(window.location.search).get('renderOptimizer')
+	return requested === 'off' || requested === 'balanced'
+		? requested
+		: 'batching'
+})()
+let previewRenderOptimizationBudget: ViewerRenderOptimizationBudget | null = null
 const nonPhysicsCollisionProxies = new Map<string, ColliderCollisionMeshProxy>()
 const nonPhysicsBoundaryWallCollisionProxies = new Map<string, BoundaryWallCollisionMeshProxy>()
 const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>()
@@ -4088,7 +4147,7 @@ function resolveSignboardGuidanceAriaLabel(entry: SignboardGuidanceEntry): strin
 	return parts.join('，') || '景点方向提示'
 }
 
-function areSignboardGuidanceEntriesEqual(
+function haveSignboardGuidanceStructure(
 	left: SignboardGuidanceEntry[],
 	right: SignboardGuidanceEntry[],
 ): boolean {
@@ -4100,17 +4159,10 @@ function areSignboardGuidanceEntriesEqual(
 		const b = right[index]!
 		if (
 			a.nodeId !== b.nodeId
-			|| a.label !== b.label
-			|| a.distanceLabel !== b.distanceLabel
 			|| a.showLabel !== b.showLabel
 			|| a.showDistance !== b.showDistance
-			|| Math.abs(a.xPercent - b.xPercent) > 1e-4
-			|| Math.abs(a.yPercent - b.yPercent) > 1e-4
-			|| Math.abs(a.anchorXPercent - b.anchorXPercent) > 1e-4
-			|| Math.abs(a.anchorYPercent - b.anchorYPercent) > 1e-4
-			|| Math.abs(a.arrowAngleDeg - b.arrowAngleDeg) > 1e-3
-			|| Math.abs(a.scale - b.scale) > 1e-4
-			|| Math.abs(a.opacity - b.opacity) > 1e-4
+			|| a.estimatedWidthPx !== b.estimatedWidthPx
+			|| a.estimatedHeightPx !== b.estimatedHeightPx
 		) {
 			return false
 		}
@@ -4118,7 +4170,294 @@ function areSignboardGuidanceEntriesEqual(
 	return true
 }
 
+function disposeSceneRenderOptimizer(): void {
+	sceneRenderOptimizer?.dispose()
+	sceneRenderOptimizer = null
+	previewRenderOptimizationBudget = null
+}
+
+function ensureSceneRenderOptimizer(
+	currentRenderer: THREE.WebGLRenderer,
+): ViewerRenderOptimizer | null {
+	if (previewRenderOptimizationMode === 'off') {
+		return null
+	}
+	if (sceneRenderOptimizer) {
+		return sceneRenderOptimizer
+	}
+	if (
+		!renderOptimizationRootGroup
+		|| currentRenderer.capabilities.isWebGL2 !== true
+	) {
+		return null
+	}
+	const budget = resolveViewerRenderOptimizationBudget({
+		adaptiveMode: 'full',
+		profileQuality: previewRenderOptimizationMode === 'balanced' ? 'balanced' : null,
+		memoryState: 'normal',
+		webgl2: true,
+		enabled: true,
+	})
+	if (!budget.batchingEnabled) {
+		return null
+	}
+	previewRenderOptimizationBudget = budget
+	sceneRenderOptimizer = new ViewerRenderOptimizer(
+		renderOptimizationRootGroup,
+		currentRenderer,
+		{ enableShadowTracking: previewRenderOptimizationMode === 'balanced' },
+	)
+	return sceneRenderOptimizer
+}
+
+function updateSceneRenderOptimizerForFrame(
+	currentRenderer: THREE.WebGLRenderer,
+	activeCamera: THREE.Camera,
+	nowMs: number,
+): void {
+	try {
+		const optimizer = ensureSceneRenderOptimizer(currentRenderer)
+		if (!optimizer || !previewRenderOptimizationBudget) {
+			return
+		}
+		optimizer.update({
+			camera: activeCamera,
+			budget: previewRenderOptimizationBudget,
+			nowMs,
+			shadowsEnabled: currentRenderer.shadowMap.enabled,
+		})
+	} catch (error) {
+		disposeSceneRenderOptimizer()
+		console.warn('[ScenePreview] Render optimizer disabled after an update failure', error)
+	}
+}
+
+function recordPreviewSignboardDiagnostics(metrics: SignboardRuntimeFrameMetrics): void {
+	if (!previewPerformanceDebug.enabled) {
+		return
+	}
+	previewPerformanceDebugTotals.signboardMs += metrics.durationMs
+	previewPerformanceDebugTotals.signboards += metrics.signboardCount
+	previewPerformanceDebugTotals.visibleBillboards += metrics.visibleBillboardCount
+	previewPerformanceDebugTotals.frustumChecks += metrics.frustumChecks
+	previewPerformanceDebugTotals.cacheHits += metrics.visibilityCacheHits
+	previewPerformanceDebugTotals.occlusionChecks += metrics.occlusionChecks
+	previewPerformanceDebugTotals.occlusionMs += metrics.occlusionMs
+	previewPerformanceDebugTotals.textureRedraws += metrics.textureRedraws
+	previewPerformanceDebugTotals.guidanceCandidates += metrics.guidanceCandidateCount
+	previewPerformanceDebugTotals.guidanceEntries += metrics.guidanceEntryCount
+}
+
+function emitPreviewPerformanceDiagnostics(
+	frameWorkMs: number,
+	currentRenderer: THREE.WebGLRenderer,
+): void {
+	if (!previewPerformanceDebug.enabled) {
+		return
+	}
+	const nowMs = performance.now()
+	if (previewPerformanceDebugWindowStartedAt <= 0) {
+		previewPerformanceDebugWindowStartedAt = nowMs
+	}
+	const totals = previewPerformanceDebugTotals
+	const frames = Math.max(1, totals.frames)
+	const frame = previewPerformanceMonitor.getFrameSummary()
+	const presentation = previewPerformanceMonitor.getPresentationSummary()
+	const phases = previewPerformanceMonitor.getPhaseTimes()
+	const rendererSize = new THREE.Vector2()
+	currentRenderer.getSize(rendererSize)
+	const signboardSnapshot = {
+		frames,
+		avgSyncMs: totals.signboardMs / frames,
+		avgSignboards: totals.signboards / frames,
+		avgVisibleBillboards: totals.visibleBillboards / frames,
+		frustumChecks: totals.frustumChecks,
+		visibilityCacheHits: totals.cacheHits,
+		occlusionChecks: totals.occlusionChecks,
+		occlusionMs: totals.occlusionMs,
+		textureRedraws: totals.textureRedraws,
+		avgGuidanceCandidates: totals.guidanceCandidates / frames,
+		avgGuidanceEntries: totals.guidanceEntries / frames,
+		domEntryUpdates: totals.domUpdates,
+		structuralDomCommits: totals.domCommitCount,
+		avgStructuralDomCommitMs: totals.domCommitCount > 0
+			? totals.domCommitMs / totals.domCommitCount
+			: 0,
+	}
+	if (
+		frameWorkMs > 50
+		&& nowMs - previewPerformanceDebugLastLongFrameLogAt >= 2000
+	) {
+		previewPerformanceDebugLastLongFrameLogAt = nowMs
+		console.warn('[PreviewPerf:long-frame]', JSON.stringify({
+			frameWorkMs: Number(frameWorkMs.toFixed(2)),
+			lastPresentationIntervalMs: Number(presentation.interval.maxMs.toFixed(2)),
+			phases,
+			signboards: signboardSnapshot,
+		}))
+	}
+	if (nowMs - previewPerformanceDebugWindowStartedAt < 2000) {
+		return
+	}
+	const performanceReport = {
+		mode: previewPerformanceDebug.mode,
+		renderOptimizationMode: previewRenderOptimizationMode,
+		actualFps: Number(presentation.fps.toFixed(1)),
+		presentationIntervalMs: {
+			p50: Number(presentation.interval.p50Ms.toFixed(2)),
+			p95: Number(presentation.interval.p95Ms.toFixed(2)),
+			max: Number(presentation.interval.maxMs.toFixed(2)),
+		},
+		mainThreadWorkMs: {
+			avg: Number(frame.frame.avgMs.toFixed(2)),
+			p95: Number(frame.frame.p95Ms.toFixed(2)),
+			max: Number(frame.frame.maxMs.toFixed(2)),
+			workOnlyFps: Number(frame.fps.toFixed(1)),
+		},
+		phasesMs: Object.fromEntries(
+			Object.entries(phases).map(([phase, value]) => [phase, Number(value.toFixed(2))]),
+		),
+		renderer: {
+			calls: currentRenderer.info.render.calls,
+			triangles: currentRenderer.info.render.triangles,
+			geometries: currentRenderer.info.memory.geometries,
+			textures: currentRenderer.info.memory.textures,
+			pixelRatio: currentRenderer.getPixelRatio(),
+			width: Math.round(rendererSize.x * currentRenderer.getPixelRatio()),
+			height: Math.round(rendererSize.y * currentRenderer.getPixelRatio()),
+		},
+		renderOptimization: sceneRenderOptimizer?.stats() ?? null,
+	}
+	;(window as typeof window & {
+		__harmonyPreviewPerf?: {
+			updatedAt: string
+			performance: typeof performanceReport
+			signboard: typeof signboardSnapshot
+		}
+	}).__harmonyPreviewPerf = {
+		updatedAt: new Date().toISOString(),
+		performance: performanceReport,
+		signboard: signboardSnapshot,
+	}
+	console.info('[PreviewPerf]', JSON.stringify(performanceReport))
+	console.info('[SignboardPerf]', JSON.stringify(signboardSnapshot))
+	previewPerformanceDebugWindowStartedAt = nowMs
+	for (const key of Object.keys(totals) as Array<keyof typeof totals>) {
+		totals[key] = 0
+	}
+}
+
+function resolveSignboardGuidanceTransform(entry: SignboardGuidanceEntry): string {
+	const x = entry.xPercent * lanternViewportSize.width / 100
+	const y = entry.yPercent * lanternViewportSize.height / 100
+	return `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) translate(-50%, -50%) scale(${entry.scale})`
+}
+
+const signboardGuidanceElements = new Map<string, {
+	root: HTMLElement
+	heading: HTMLElement | null
+	labelElement: HTMLElement | null
+	distanceElement: HTMLElement | null
+	lastTransform?: string
+	lastOpacity?: string
+	lastArrowTransform?: string
+	lastLabelText?: string
+	lastDistanceText?: string
+	lastAriaLabel?: string
+}>()
+
+function setSignboardGuidanceElement(
+	nodeId: string,
+	element: Element | ComponentPublicInstance | null,
+): void {
+	if (!element) {
+		signboardGuidanceElements.delete(nodeId)
+		return
+	}
+	const root = element instanceof HTMLElement
+		? element
+		: '$el' in element && element.$el instanceof HTMLElement
+			? element.$el
+			: null
+	if (!root) {
+		signboardGuidanceElements.delete(nodeId)
+		return
+	}
+	const heading = root.querySelector<HTMLElement>('.scene-preview__signboard-guidance-heading')
+	const labelElement = root.querySelector<HTMLElement>('.scene-preview__signboard-guidance-label')
+	const distanceElement = root.querySelector<HTMLElement>('.scene-preview__signboard-guidance-distance')
+	signboardGuidanceElements.set(nodeId, {
+		root,
+		heading,
+		labelElement,
+		distanceElement,
+		lastTransform: root.style.transform,
+		lastOpacity: root.style.opacity,
+		lastArrowTransform: heading?.style.transform,
+		lastLabelText: labelElement?.textContent ?? '',
+		lastDistanceText: distanceElement?.textContent ?? '',
+		lastAriaLabel: root.getAttribute('aria-label') ?? '',
+	})
+}
+
+function applySignboardGuidanceVisuals(entries: readonly SignboardGuidanceEntry[]): number {
+	let updatedElementCount = 0
+	for (const entry of entries) {
+		const elements = signboardGuidanceElements.get(entry.nodeId)
+		if (!elements) {
+			continue
+		}
+		let updated = false
+		const transform = resolveSignboardGuidanceTransform(entry)
+		if (elements.lastTransform !== transform) {
+			elements.root.style.transform = transform
+			elements.lastTransform = transform
+			updated = true
+		}
+		const opacity = String(entry.opacity)
+		if (elements.lastOpacity !== opacity) {
+			elements.root.style.opacity = opacity
+			elements.lastOpacity = opacity
+			updated = true
+		}
+		if (elements.heading) {
+			const arrowTransform = `rotate(${entry.arrowAngleDeg}deg)`
+			if (elements.lastArrowTransform !== arrowTransform) {
+				elements.heading.style.transform = arrowTransform
+				elements.lastArrowTransform = arrowTransform
+				updated = true
+			}
+		}
+		if (elements.labelElement && elements.lastLabelText !== entry.label) {
+			elements.labelElement.textContent = entry.label
+			elements.lastLabelText = entry.label
+			updated = true
+		}
+		if (elements.distanceElement && elements.lastDistanceText !== entry.distanceLabel) {
+			elements.distanceElement.textContent = entry.distanceLabel
+			elements.lastDistanceText = entry.distanceLabel
+			updated = true
+		}
+		const ariaLabel = resolveSignboardGuidanceAriaLabel(entry)
+		if (elements.lastAriaLabel !== ariaLabel) {
+			elements.root.setAttribute('aria-label', ariaLabel)
+			elements.lastAriaLabel = ariaLabel
+			updated = true
+		}
+		if (updated) {
+			updatedElementCount += 1
+		}
+	}
+	return updatedElementCount
+}
+
 function syncSceneSignboards(activeScene: THREE.Scene | null, activeCamera: THREE.Camera | null): void {
+	if (previewPerformanceDebug.enabled && previewPerformanceDebug.mode === 'no-signboards') {
+		if (signboardGuidanceEntries.value.length) {
+			signboardGuidanceEntries.value = []
+		}
+		return
+	}
 	const nextGuidanceEntries = syncSignboardBillboards({
 		scene: activeScene,
 		camera: activeCamera,
@@ -4137,9 +4476,39 @@ function syncSceneSignboards(activeScene: THREE.Scene | null, activeCamera: THRE
 			bottom: 88,
 			left: 16,
 		},
+		diagnostics: previewPerformanceDebug.enabled
+			? {
+					skipOcclusionChecks: previewPerformanceDebug.mode === 'no-occlusion',
+					skipGuidance: previewPerformanceDebug.mode === 'no-guidance',
+					onMetrics: recordPreviewSignboardDiagnostics,
+				}
+			: undefined,
 	})
-	if (!areSignboardGuidanceEntriesEqual(nextGuidanceEntries, signboardGuidanceEntries.value)) {
+	if (
+		previewPerformanceDebug.enabled
+		&& previewPerformanceDebug.mode === 'no-dom'
+	) {
+		if (signboardGuidanceEntries.value.length) {
+			signboardGuidanceEntries.value = []
+		}
+		return
+	}
+	const updatedGuidanceElements = applySignboardGuidanceVisuals(nextGuidanceEntries)
+	if (previewPerformanceDebug.enabled) {
+		previewPerformanceDebugTotals.domUpdates += updatedGuidanceElements
+	}
+	if (!haveSignboardGuidanceStructure(nextGuidanceEntries, signboardGuidanceEntries.value)) {
+		const domCommitStartedAt = previewPerformanceDebug.enabled ? performance.now() : 0
 		signboardGuidanceEntries.value = nextGuidanceEntries
+		if (previewPerformanceDebug.enabled) {
+			void nextTick(() => {
+				previewPerformanceDebugTotals.domCommitMs += Math.max(
+					0,
+					performance.now() - domCommitStartedAt,
+				)
+				previewPerformanceDebugTotals.domCommitCount += 1
+			})
+		}
 	}
 }
 
@@ -15460,10 +15829,12 @@ function initRenderer() {
 
 	rootGroup = new THREE.Group()
 	rootGroup.name = 'ScenePreviewRoot'
-	scene.add(rootGroup)
+	renderOptimizationRootGroup = new THREE.Group()
+	renderOptimizationRootGroup.name = 'ScenePreviewRenderOptimizationRoot'
+	renderOptimizationRootGroup.add(rootGroup, instancedMeshGroup)
+	scene.add(renderOptimizationRootGroup)
 	physicsCollisionDebugRuntime.attachScene(scene)
 	physicsCollisionDebugRuntime.setVisible(isPhysicsCollisionDebugVisible.value)
-	scene.add(instancedMeshGroup)
 	ensureSceneSunLightRuntime()
 	applyRendererShadowSetting()
 	clearInstancedMeshes()
@@ -16072,9 +16443,12 @@ function startAnimationLoop() {
 		return
 	}
 	clock.reset()
-	const renderLoop = () => {
+	const renderLoop = (presentationTimestampMs = performance.now()) => {
 		animationFrameHandle = requestAnimationFrame(renderLoop)
-		previewPerformanceMonitor.beginFrame()
+		previewPerformanceMonitor.beginFrame(performance.now(), presentationTimestampMs)
+		if (previewPerformanceDebug.enabled) {
+			previewPerformanceDebugTotals.frames += 1
+		}
 		fpsStats?.begin()
 		clock.update()
 		const delta = clock.getDelta()
@@ -16141,14 +16515,25 @@ function startAnimationLoop() {
 		updateBillboardInstanceCameraWorldPosition(activeCamera.position)
 		updatePunchBadgeOverlayEntries(activeCamera, delta)
 		punchCelebrationRuntime.tick(delta, { cameraWorldPosition: activeCamera.position })
+		const signboardSyncStartedAt = performance.now()
 		syncSceneSignboards(currentScene, activeCamera)
-		tickSignboardBillboardMotion((typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000)
+		previewPerformanceMonitor.setPhase('signboardSync', performance.now() - signboardSyncStartedAt)
 		updateInfoBoardOverlayPlacement(activeCamera)
 		updatePurposeControlsPlacement(activeCamera,delta)
 		updatePerFrameDiagnostics(delta)
 		physicsCollisionDebugRuntime.update()
 
 		// 4) Render + stats
+		const renderOptimizationStartedAt = performance.now()
+		updateSceneRenderOptimizerForFrame(
+			currentRenderer,
+			activeCamera,
+			renderOptimizationStartedAt,
+		)
+		previewPerformanceMonitor.setPhase(
+			'renderOptimization',
+			performance.now() - renderOptimizationStartedAt,
+		)
 		const renderStartedAt = performance.now()
 		updateAttachedTerrainTextureStreams(currentScene, activeCamera)
 		currentRenderer.render(currentScene, activeCamera)
@@ -16157,7 +16542,8 @@ function startAnimationLoop() {
 		syncInstancedMatrixUploadEstimateForFrame()
 		fpsStats?.end()
 		updateMemoryStats()
-		previewPerformanceMonitor.endFrame()
+		const frameWorkMs = previewPerformanceMonitor.endFrame()
+		emitPreviewPerformanceDiagnostics(frameWorkMs, currentRenderer)
 	}
 	renderLoop()
 }
@@ -16170,6 +16556,7 @@ function stopAnimationLoop() {
 }
 
 function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
+	disposeSceneRenderOptimizer()
 	punchCelebrationRuntime.clear()
 	resetExternalAnimationAssetCache()
 	resetSkinRuntime()
@@ -21759,6 +22146,7 @@ onBeforeUnmount(() => {
 	}
 	editorResourceCache = null
 	listener = null
+	renderOptimizationRootGroup = null
 	scene = null
 	camera = null
 	clearAssetObjectUrlCache()
@@ -22013,15 +22401,14 @@ watch(watchExclusiveUiActive, (active) => {
 			<div
 				v-for="entry in signboardGuidanceEntries"
 				:key="entry.nodeId"
+				:ref="(element) => setSignboardGuidanceElement(entry.nodeId, element)"
 				class="scene-preview__signboard-guidance"
 				role="listitem"
 				:aria-label="resolveSignboardGuidanceAriaLabel(entry)"
 				:style="{
-					left: `${entry.xPercent}%`,
-					top: `${entry.yPercent}%`,
 					width: `${entry.estimatedWidthPx}px`,
 					opacity: String(entry.opacity),
-					transform: `translate(-50%, -50%) scale(${entry.scale})`,
+					transform: resolveSignboardGuidanceTransform(entry),
 				}"
 			>
 				<div class="scene-preview__signboard-guidance-float">
@@ -23495,9 +23882,12 @@ watch(watchExclusiveUiActive, (active) => {
 
 .scene-preview__signboard-guidance {
 	position: absolute;
+	top: 0;
+	left: 0;
 	transform: translate(-50%, -50%);
 	box-sizing: border-box;
-	transition: opacity 120ms ease;
+	will-change: transform, opacity;
+	backface-visibility: hidden;
 }
 
 .scene-preview__signboard-guidance-float {

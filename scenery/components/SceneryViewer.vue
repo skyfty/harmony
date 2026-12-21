@@ -357,11 +357,9 @@
           role="listitem"
           :aria-label="resolveSignboardGuidanceAriaLabel(entry)"
           :style="{
-            left: `${entry.xPercent}%`,
-            top: `${entry.yPercent}%`,
             width: `${entry.estimatedWidthPx}px`,
             opacity: String(entry.opacity),
-            transform: `translate(-50%, -50%) scale(${entry.scale})`,
+            transform: resolveSignboardGuidanceTransform(entry),
           }"
         >
           <view class="viewer-signboard-guidance__float">
@@ -740,6 +738,7 @@
             <text v-if="runtimeMemoryGuard.state.deviceBenchmarkLevel > 0"> | bench {{ runtimeMemoryGuard.state.deviceBenchmarkLevel }}</text>
           </view>
           <text class="viewer-debug-line">Post-entry warmup: {{ sceneEntryWarmup.state }}{{ sceneEntryWarmup.reason ? ` (${sceneEntryWarmup.reason})` : '' }} | {{ sceneEntryWarmup.completed }}/{{ sceneEntryWarmup.total }} done, {{ sceneEntryWarmup.deferred }} deferred, {{ sceneEntryWarmup.skipped }} skipped, {{ sceneEntryWarmup.failed }} failed | est {{ formatByteSize(sceneEntryWarmup.estimatedResidentBytes) }}/{{ formatByteSize(sceneEntryWarmup.estimatedBudgetBytes) }}</text>
+          <text class="viewer-debug-line">Memory budgets: assets {{ formatByteSize(sceneAssetCache.getInMemoryBytes()) }}/{{ formatByteSize(SCENE_ASSET_CACHE_MAX_BYTES) }} | model cache {{ formatByteSize(getModelObjectCacheMemoryStats().estimatedBytes) }}/{{ formatByteSize(SCENE_MODEL_CACHE_MAX_BYTES) }}</text>
         </template>
       </view>
     </view>
@@ -1016,6 +1015,8 @@ import {
   updateModelInstanceMatrix,
   findNodeIdForInstance,
   precompileModelObjectGroup,
+  evictUnboundModelObjectCache,
+  getModelObjectCacheMemoryStats,
   type ModelInstanceGroup,
 } from '@harmony/schema/modelObjectCache';
 import {
@@ -1668,7 +1669,6 @@ import {
   createScenePreviewPerfController,
   disposeSignboardBillboards,
   syncSignboardBillboards,
-  tickSignboardBillboardMotion,
   runWithProgrammaticCameraMutation,
   isProgrammaticCameraMutationActive,
   SIGNBOARD_CLOSE_FADE_DISTANCE,
@@ -2301,7 +2301,13 @@ const scenePersistentStorage = isWeChatMiniProgram && isWeChatFileSystemPersiste
   : isIndexedDbPersistentAssetStorageSupported()
     ? createIndexedDbPersistentAssetStorage()
     : createNoopPersistentAssetStorage();
-let sceneAssetCache = new AssetCache({ maxEntries: DEFAULT_ASSET_CACHE_MAX_ENTRIES, persistentStorage: scenePersistentStorage });
+const SCENE_ASSET_CACHE_MAX_BYTES = (isWeChatMiniProgram ? 64 : 256) * 1024 * 1024;
+const SCENE_MODEL_CACHE_MAX_BYTES = (isWeChatMiniProgram ? 32 : 96) * 1024 * 1024;
+let sceneAssetCache = new AssetCache({
+  maxEntries: DEFAULT_ASSET_CACHE_MAX_ENTRIES,
+  maxBytes: SCENE_ASSET_CACHE_MAX_BYTES,
+  persistentStorage: scenePersistentStorage,
+});
 let sceneAssetLoader = new AssetLoader(sceneAssetCache);
 let sharedResourceCache: ResourceCache | null = null;
 let viewerResourceCache: ResourceCache | null = null;
@@ -2442,8 +2448,13 @@ function ensureResourceCache(
 }
 
 function resetSceneAssetCache(): void {
+  lastViewerMemoryBudgetCheckAt = 0;
   sceneAssetCache.clearInMemory();
-  sceneAssetCache = new AssetCache({ maxEntries: DEFAULT_ASSET_CACHE_MAX_ENTRIES, persistentStorage: scenePersistentStorage });
+  sceneAssetCache = new AssetCache({
+    maxEntries: DEFAULT_ASSET_CACHE_MAX_ENTRIES,
+    maxBytes: SCENE_ASSET_CACHE_MAX_BYTES,
+    persistentStorage: scenePersistentStorage,
+  });
   sceneAssetLoader = new AssetLoader(sceneAssetCache);
 }
 
@@ -2856,6 +2867,7 @@ const runtimeMemoryGuard = useRuntimeMemoryGuard({
     }
     setProceduralLandscapeMemoryPressure(true);
     sceneAssetCache.evictIfNeeded();
+    evictUnboundModelObjectCache((isWeChatMiniProgram ? 16 : 48) * 1024 * 1024);
     applyViewerRenderBudget();
   },
   onExtremeCritical: () => {
@@ -2866,6 +2878,7 @@ const runtimeMemoryGuard = useRuntimeMemoryGuard({
     }
     setProceduralLandscapeMemoryPressure(true);
     sceneAssetCache.evictIfNeeded();
+    evictUnboundModelObjectCache((isWeChatMiniProgram ? 8 : 24) * 1024 * 1024);
     resetSharedKtx2Loader();
     applyViewerRenderBudget();
   },
@@ -2889,6 +2902,18 @@ const sceneEntryWarmupQueue = new SceneEntryWarmupQueue({
     console.warn(`[SceneViewer] Optional post-entry warmup failed: ${taskId}`, warmupError);
   },
 });
+let lastViewerMemoryBudgetCheckAt = 0;
+function enforceEstimatedViewerMemoryBudget(nowMs: number): void {
+  if (nowMs - lastViewerMemoryBudgetCheckAt < 1000) {
+    return;
+  }
+  lastViewerMemoryBudgetCheckAt = nowMs;
+  sceneAssetCache.evictIfNeeded();
+  const modelStats = getModelObjectCacheMemoryStats();
+  if (modelStats.estimatedBytes > SCENE_MODEL_CACHE_MAX_BYTES) {
+    evictUnboundModelObjectCache(SCENE_MODEL_CACHE_MAX_BYTES);
+  }
+}
 let currentDocument: SceneJsonExportDocument | null = null;
 let remoteMultiuserVisiblePeerLimit = DEFAULT_REMOTE_MULTIUSER_VISIBLE_PEERS;
 let remoteMultiuserVisibilityFrame = 0;
@@ -8038,10 +8063,6 @@ async function warmRuntimePrefabAssetsForSceneEntry(
   if (!isCurrentInitializationToken(token)) {
     return false;
   }
-  await warmSceneEntryLargeAssetBytes(preparedPayload, resourceCache, token);
-  if (!isCurrentInitializationToken(token)) {
-    return false;
-  }
   if (runtimePrefabPreloadContext) {
     await warmRuntimePrefabAssetsBeforeSceneEntry(resourceCache, runtimePrefabPreloadContext);
   }
@@ -8324,15 +8345,15 @@ async function warmSceneEntrySkinAssets(
   resourcePreload.active = false;
 }
 
-async function warmSceneEntryLargeAssetBytes(
-  preparedPayload: ScenePreviewPayload,
-  resourceCache: ResourceCache,
-  token: number,
-): Promise<void> {
-  const document = preparedPayload.document;
+function collectDeferredEntryLargeAssetPlan(
+  document: SceneJsonExportDocument,
+): {
+  assetIds: string[];
+  bytesByAssetId: Map<string, number>;
+} {
   const allMeshAssetIds = document.assetPreload?.mesh?.all;
   if (!Array.isArray(allMeshAssetIds) || allMeshAssetIds.length === 0) {
-    return;
+    return { assetIds: [], bytesByAssetId: new Map() };
   }
 
   const essential = new Set(document.assetPreload?.mesh?.essential ?? []);
@@ -8349,78 +8370,13 @@ async function warmSceneEntryLargeAssetBytes(
     bytesByAssetId.set(entry.assetId.trim(), entry.bytes);
   });
 
-  const selected = selectEntryLargeAssetIds({
+  const assetIds = selectEntryLargeAssetIds({
     assetIds: prioritizeEntryLargeAssetIds(allMeshAssetIds, document.nodes),
     excludedAssetIds: new Set([...essential, ...skinAssetIds]),
     bytesByAssetId,
     budget: resolveEntryLargeAssetBudget(isWeChatMiniProgram),
   });
-  const selectedBytes = selected.reduce((sum, assetId) => sum + (bytesByAssetId.get(assetId) ?? 0), 0);
-  if (!selected.length) {
-    return;
-  }
-
-  resourcePreload.active = true;
-  resourcePreload.total = selected.length;
-  resourcePreload.loaded = 0;
-  resourcePreload.totalBytes = selectedBytes;
-  resourcePreload.loadedBytes = 0;
-  resourcePreload.label = '正在缓存场景大资产...';
-  setSceneInitState({
-    stage: 'preloadingLargeAssets',
-    label: '正在缓存场景大资产',
-    detail: `正在准备 0 / ${selected.length} 个场景资产`,
-    stagePercent: 0,
-    currentIndex: 0,
-    currentTotal: selected.length,
-    currentLabel: '',
-    active: true,
-  });
-
-  let loaded = 0;
-  let loadedBytes = 0;
-  const failures: string[] = [];
-  await runWithConcurrency(selected, isWeChatMiniProgram ? 2 : 4, async (assetId) => {
-    let completedBytes = bytesByAssetId.get(assetId) ?? 0;
-    try {
-      const entry = await resourceCache.acquireAssetEntry(assetId);
-      if (!entry) {
-        failures.push(assetId);
-      } else if (completedBytes <= 0) {
-        completedBytes = entry.size;
-      }
-    } catch (error) {
-      failures.push(assetId);
-      console.warn('[SceneViewer] Failed to cache scene asset during entry', assetId, error);
-    }
-    if (token !== initializeToken) {
-      return;
-    }
-    loaded += 1;
-    loadedBytes += Math.max(0, completedBytes);
-    resourcePreload.loaded = loaded;
-    resourcePreload.loadedBytes = loadedBytes;
-    resourcePreload.label = `场景大资产 ${loaded} / ${selected.length}`;
-    setSceneInitState({
-      stage: 'preloadingLargeAssets',
-      label: '正在缓存场景大资产',
-      detail: `正在准备 ${loaded} / ${selected.length} 个场景资产`,
-      stagePercent: (loaded / Math.max(selected.length, 1)) * 100,
-      currentIndex: loaded,
-      currentTotal: selected.length,
-      currentLabel: assetId,
-      active: true,
-    });
-  });
-
-  if (token !== initializeToken) {
-    return;
-  }
-  if (failures.length) {
-    appendSceneInitWarning(`部分场景大资产缓存失败：${failures.join(', ')}`);
-  }
-  resourcePreload.loaded = selected.length;
-  resourcePreload.active = false;
+  return { assetIds, bytesByAssetId };
 }
 
 async function commitSceneEntryRendering(
@@ -10124,6 +10080,12 @@ function areSignboardGuidanceEntriesEqual(
   return true;
 }
 
+function resolveSignboardGuidanceTransform(entry: SignboardGuidanceEntry): string {
+  const x = entry.xPercent * lanternViewportSize.width / 100;
+  const y = entry.yPercent * lanternViewportSize.height / 100;
+  return `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) translate(-50%, -50%) scale(${entry.scale})`;
+}
+
 function syncSceneSignboardsWithReference(
   distanceReference: { position: THREE.Vector3; kind: 'camera' | 'vehicle'; nodeId: string | null } | null,
 ): void {
@@ -10142,6 +10104,7 @@ function syncSceneSignboardsWithReference(
     viewportWidth: lanternViewportSize.width,
     viewportHeight: lanternViewportSize.height,
     safeArea: signboardGuidanceSafeArea.value,
+    combineBillboardAndGuidance: true,
   });
   if (!areSignboardGuidanceEntriesEqual(nextGuidanceEntries, signboardGuidanceEntries.value)) {
     signboardGuidanceEntries.value = nextGuidanceEntries;
@@ -13884,6 +13847,9 @@ function syncSceneryCompiledGroundRenderTiles(camera: THREE.Camera | null | unde
           object: mesh,
           meshes: [],
           renderScene: context.scene,
+          uploadBudgetMs: 4.5,
+          yieldToMainThread: yieldViewerGpuWarmupFrame,
+          shouldContinue: () => renderContext === context,
         });
         if (scenePerformanceProbe.enabled) {
           scenePerformanceProbe.recordEvent(
@@ -17215,6 +17181,16 @@ function collectLodPrewarmTargets(): {
   };
 }
 
+function yieldViewerGpuWarmupFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => resolve());
+      return;
+    }
+    setTimeout(resolve, 0);
+  });
+}
+
 async function warmDeferredInstancedAssetAfterEntry(
   candidate: DeferredInstancingWarmupCandidate,
   token: number,
@@ -17240,6 +17216,11 @@ async function warmDeferredInstancedAssetAfterEntry(
     object: group.object,
     meshes: group.meshes,
     renderScene: context.scene,
+    uploadBudgetMs: 4.5,
+    yieldToMainThread: yieldViewerGpuWarmupFrame,
+    shouldContinue: () => token === initializeToken
+      && renderContext === context
+      && runtimeMemoryGuard.state.state === 'normal',
   });
   if (scenePerformanceProbe.enabled) {
     scenePerformanceProbe.recordEvent(
@@ -17278,6 +17259,11 @@ async function warmLodModelAfterEntry(
     object: group.object,
     meshes: group.meshes,
     renderScene: context.scene,
+    uploadBudgetMs: 4.5,
+    yieldToMainThread: yieldViewerGpuWarmupFrame,
+    shouldContinue: () => token === initializeToken
+      && renderContext === context
+      && runtimeMemoryGuard.state.state === 'normal',
   });
 }
 
@@ -17300,20 +17286,25 @@ async function warmLodBillboardAfterEntry(
     object: group.mesh,
     meshes: [group.mesh],
     renderScene: context.scene,
+    uploadBudgetMs: 4.5,
+    yieldToMainThread: yieldViewerGpuWarmupFrame,
+    shouldContinue: () => token === initializeToken
+      && renderContext === context
+      && runtimeMemoryGuard.state.state === 'normal',
   });
 }
 
 function enqueueOptionalPostEntryWarmup(
   taskId: string,
   token: number,
-  run: () => Promise<void>,
+  run: (isCancelled: () => boolean) => Promise<void>,
   estimatedBytes = 0,
 ): void {
   sceneEntryWarmupQueue.enqueue(taskId, async ({ isCancelled }) => {
     if (isCancelled() || token !== initializeToken) {
       return;
     }
-    await run();
+    await run(isCancelled);
   }, { estimatedBytes });
 }
 
@@ -17343,6 +17334,24 @@ function startPostEntrySceneWarmup(
     }
     return Math.ceil(encodedBytes * 4);
   };
+
+  if (currentDocument) {
+    const largeAssetPlan = collectDeferredEntryLargeAssetPlan(currentDocument);
+    largeAssetPlan.assetIds.forEach((assetId) => {
+      enqueueOptionalPostEntryWarmup(
+        `entry-large-asset:${assetId}`,
+        token,
+        async (isCancelled) => {
+          const entry = await resourceCache.acquireAssetEntry(assetId);
+          sceneAssetCache.evictIfNeeded(entry?.assetId);
+          if (!entry && !isCancelled() && runtimeMemoryGuard.state.state === 'normal') {
+            console.warn('[SceneViewer] Deferred entry asset failed to cache', assetId);
+          }
+        },
+        estimateAssetBytes(assetId),
+      );
+    });
+  }
 
   collectDeferredInstancingWarmupCandidates().forEach((candidate) => {
     enqueueOptionalPostEntryWarmup(
@@ -30566,8 +30575,8 @@ function startRenderLoop(
         scheduleLodPrefetch();
         // Throttled update of instanced mesh bounding spheres when instance matrices changed.
         tickInstancedBounds(deltaSeconds);
+        enforceEstimatedViewerMemoryBudget(instancingNow);
         updateAttachedTerrainTextureStreams(scene, camera);
-        tickSignboardBillboardMotion(instancingNow / 1000);
         markPerformanceStage('assetStreamingAndBillboards');
         // Re-assert the authored shot after follow/drive systems update the camera.
         updateCameraShotRuntime(0);
@@ -32894,10 +32903,12 @@ onUnmounted(() => {
 
 .viewer-signboard-guidance {
   position: absolute;
+  top: 0;
+  left: 0;
   transform: translate(-50%, -50%);
   box-sizing: border-box;
-  transition: opacity 0.12s ease;
   will-change: transform, opacity;
+  backface-visibility: hidden;
 }
 
 .viewer-signboard-guidance__float {

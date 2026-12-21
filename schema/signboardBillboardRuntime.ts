@@ -16,6 +16,7 @@ import {
   type SignboardDisplayOptions,
   type SignboardGuidanceEntry,
   type SignboardGuidanceInsets,
+  type SignboardDistancePresentation,
   type SignboardPresentationOptions,
 } from './signboardOverlay'
 import { createCanvas, type HarmonyCanvas, type HarmonyCanvas2DContext } from './canvas'
@@ -34,12 +35,8 @@ interface SignboardRuntimeEntry {
   showLabel: boolean
   showDistance: boolean
   punchBadgeVisible: boolean
-  opacity: number
   worldWidth: number
   worldHeight: number
-  anchorPosition: THREE.Vector3
-  presentationScale: number
-  presentationOpacity: number
   lastDistanceLabelUpdateMs: number
 }
 
@@ -52,10 +49,25 @@ interface SignboardVisibilityCacheEntry {
   visible: boolean
 }
 
+interface SignboardFrameState {
+  nodeId: string
+  object: THREE.Object3D | null
+  label: string
+  punchBadgeVisible: boolean
+  displayOptions: SignboardPresentationOptions
+  anchorPosition: THREE.Vector3
+  distanceMeters: number
+  presentation: SignboardDistancePresentation
+  distanceText: string
+  effectivelyVisible: boolean
+  visibleForCamera: boolean
+  cardWouldRender: boolean
+}
+
 const signboardEntries = new Map<string, SignboardRuntimeEntry>()
 const signboardVisibilityCache = new Map<string, SignboardVisibilityCacheEntry>()
+const signboardFrameStates = new Map<string, SignboardFrameState>()
 const signboardVisibilityScheduling = createSignboardVisibilitySchedulingState()
-const signboardAnchorScratch = new THREE.Vector3()
 const signboardCameraScratch = new THREE.Vector3()
 const signboardCameraQuaternionScratch = new THREE.Quaternion()
 const SIGNBOARD_VISIBILITY_QUERY_BUDGET = 1
@@ -84,6 +96,25 @@ export interface SignboardBillboardStyle {
   punchBadgeTextColor: string
   punchBadgeShadowColor: string
   distanceTextAccentColor: string
+}
+
+export interface SignboardRuntimeFrameMetrics {
+  durationMs: number
+  signboardCount: number
+  visibleBillboardCount: number
+  frustumChecks: number
+  visibilityCacheHits: number
+  occlusionChecks: number
+  occlusionMs: number
+  textureRedraws: number
+  guidanceCandidateCount: number
+  guidanceEntryCount: number
+}
+
+export interface SignboardRuntimeDiagnostics {
+  skipOcclusionChecks?: boolean
+  skipGuidance?: boolean
+  onMetrics?: (metrics: SignboardRuntimeFrameMetrics) => void
 }
 
 const TEXTURE_DPR = 2
@@ -155,25 +186,17 @@ function hideSignboardEntry(entry: SignboardRuntimeEntry | null | undefined): vo
   }
   entry.sprite.visible = false
   entry.material.opacity = 0
-  entry.opacity = 0
-  entry.presentationOpacity = 0
 }
 
-function resolveSignboardVisibilityMap(params: {
+function resolveSignboardVisibility(params: {
   camera: THREE.Camera
-  nodeObjectMap: Map<string, THREE.Object3D>
+  states: readonly SignboardFrameState[]
   signboardNodeIds: Set<string>
-  resolveDisplayOptions: (nodeId: string) => SignboardPresentationOptions
   occlusionRoots?: readonly (THREE.Object3D | null | undefined)[]
-  distanceReferenceWorld: THREE.Vector3
-}): Map<string, boolean> {
-  const visibilityByNodeId = new Map<string, boolean>()
-  const pending: Array<{
-    nodeId: string
-    object: THREE.Object3D
-    anchorPosition: THREE.Vector3
-    distanceMeters: number
-  }> = []
+  diagnostics?: SignboardRuntimeDiagnostics
+  metrics?: SignboardRuntimeFrameMetrics
+}): void {
+  const pending: SignboardFrameState[] = []
   const nowMs = readNowMs()
   params.camera.updateWorldMatrix(true, false)
   params.camera.getWorldPosition(signboardCameraScratch)
@@ -187,100 +210,91 @@ function resolveSignboardVisibilityMap(params: {
     },
   )
 
-  params.signboardNodeIds.forEach((nodeId) => {
-    const object = params.nodeObjectMap.get(nodeId) ?? null
-    const displayOptions = params.resolveDisplayOptions(nodeId)
+  params.states.forEach((state) => {
+    const {
+      object,
+      displayOptions,
+      anchorPosition,
+      presentation,
+    } = state
+    state.visibleForCamera = false
     if (!displayOptions.hideWhenNotVisible) {
-      signboardVisibilityCache.delete(nodeId)
-      visibilityByNodeId.set(nodeId, true)
+      signboardVisibilityCache.delete(state.nodeId)
+      state.visibleForCamera = true
       return
     }
-    if (!object || !isSignboardObjectEffectivelyVisible(object)) {
-      signboardVisibilityCache.delete(nodeId)
-      visibilityByNodeId.set(nodeId, false)
-      return
-    }
-
-    resolveSignboardBillboardAnchor(object, signboardAnchorScratch)
-    const distanceMeters = signboardAnchorScratch.distanceTo(params.distanceReferenceWorld)
-    const presentation = computeSignboardDistancePresentation(
-      distanceMeters,
-      displayOptions.nearHideDistance,
-    )
-    const hasBillboardContent =
-      displayOptions.showLabel
-      || displayOptions.showDistance
-      || displayOptions.showPunchBadge
-    const cardWouldRender =
-      hasBillboardContent
-      && presentation.visible
-      && presentation.opacity > 0.01
-      && distanceMeters <= SIGNBOARD_MAX_DISTANCE
-    if (!presentation.visible || (!cardWouldRender && !displayOptions.showDirectionGuidance)) {
-      signboardVisibilityCache.delete(nodeId)
-      visibilityByNodeId.set(nodeId, false)
+    if (!object || !state.effectivelyVisible) {
+      signboardVisibilityCache.delete(state.nodeId)
       return
     }
 
-    let cached = signboardVisibilityCache.get(nodeId)
+    if (
+      !presentation.visible
+      || (!state.cardWouldRender && !displayOptions.showDirectionGuidance)
+    ) {
+      signboardVisibilityCache.delete(state.nodeId)
+      return
+    }
+
+    let cached = signboardVisibilityCache.get(state.nodeId)
     if (cached && cached.object !== object) {
-      signboardVisibilityCache.delete(nodeId)
+      signboardVisibilityCache.delete(state.nodeId)
       cached = undefined
     }
-    const inFrustum = isSignboardNodeInCameraFrustum(
-      object,
-      signboardAnchorScratch,
-      params.camera,
-    )
     if (cached) {
       if (
-        cached.anchorPosition.distanceToSquared(signboardAnchorScratch)
+        cached.anchorPosition.distanceToSquared(anchorPosition)
         > SIGNBOARD_VISIBILITY_ANCHOR_EPSILON_SQ
       ) {
-        cached.anchorPosition.copy(signboardAnchorScratch)
+        cached.anchorPosition.copy(anchorPosition)
         cached.anchorChangedAtMs = nowMs
         cached.checkedGeneration = -1
         cached.inFrustum = false
       }
     }
-    if (!inFrustum) {
-      visibilityByNodeId.set(nodeId, false)
-      return
-    }
     if (
       cached
+      && !scheduling.moving
       && cached.inFrustum
       && cached.checkedGeneration === scheduling.generation
     ) {
-      visibilityByNodeId.set(nodeId, cached.visible)
+      if (params.metrics) {
+        params.metrics.visibilityCacheHits += 1
+      }
+      state.visibleForCamera = cached.visible
       return
     }
 
-    // Frustum membership is cheap and is refreshed every frame. The occlusion
-    // raycast is deliberately deferred while the camera moves because it walks
-    // the scene bounds and BVH data. Keep newly in-view cards visible during that
-    // window while preserving a previously confirmed occlusion result.
+    const inFrustum = isSignboardNodeInCameraFrustum(
+      object,
+      anchorPosition,
+      params.camera,
+    )
+    if (params.metrics) {
+      params.metrics.frustumChecks += 1
+    }
+    if (!inFrustum) {
+      return
+    }
+
+    // Once an occlusion result is confirmed for a camera generation, stable
+    // frames reuse it without rebuilding the object's world bounds. During
+    // motion, frustum membership follows the camera while raycasting remains
+    // deferred because it walks the scene bounds and BVH data.
     if (
       scheduling.moving
+      || params.diagnostics?.skipOcclusionChecks
       || !scheduling.settled
       || (
         cached
         && nowMs - cached.anchorChangedAtMs < SIGNBOARD_VISIBILITY_SETTLE_MS
       )
     ) {
-      visibilityByNodeId.set(
-        nodeId,
-        !(cached && !cached.visible && cached.inFrustum),
-      )
+      state.visibleForCamera = !(cached && !cached.visible && cached.inFrustum)
       return
     }
-    visibilityByNodeId.set(nodeId, true)
-    pending.push({
-      nodeId,
-      object,
-      anchorPosition: signboardAnchorScratch.clone(),
-      distanceMeters,
-    })
+    state.visibleForCamera = true
+    pending.push(state)
   })
 
   for (const nodeId of signboardVisibilityCache.keys()) {
@@ -297,6 +311,7 @@ function resolveSignboardVisibilityMap(params: {
     .slice(0, SIGNBOARD_VISIBILITY_QUERY_BUDGET)
     .forEach((entry) => {
       let visible = true
+      const occlusionStartedAt = params.metrics ? readNowMs() : 0
       try {
         visible = evaluateSignboardNodeVisibility(
           entry.object,
@@ -307,18 +322,20 @@ function resolveSignboardVisibilityMap(params: {
       } catch {
         // A failed visibility query should not make important signboards disappear.
       }
+      if (params.metrics) {
+        params.metrics.occlusionChecks += 1
+        params.metrics.occlusionMs += Math.max(0, readNowMs() - occlusionStartedAt)
+      }
       signboardVisibilityCache.set(entry.nodeId, {
-        object: entry.object,
-        anchorPosition: entry.anchorPosition,
+        object: entry.object!,
+        anchorPosition: entry.anchorPosition.clone(),
         checkedGeneration: scheduling.generation,
         anchorChangedAtMs: nowMs,
         inFrustum: true,
         visible,
       })
-      visibilityByNodeId.set(entry.nodeId, visible)
+      entry.visibleForCamera = visible
     })
-
-  return visibilityByNodeId
 }
 
 function measureTextWidth(context: SignboardCanvasContext, text: string): number {
@@ -579,12 +596,8 @@ function createSignboardEntry(
     showLabel: displayOptions.showLabel,
     showDistance: displayOptions.showDistance,
     punchBadgeVisible,
-    opacity: 1,
     worldWidth: 1,
     worldHeight: WORLD_HEIGHT,
-    anchorPosition: new THREE.Vector3(),
-    presentationScale: 1,
-    presentationOpacity: 0,
     lastDistanceLabelUpdateMs: Date.now(),
   }
   drawSignboardTexture(entry, style)
@@ -594,37 +607,34 @@ function createSignboardEntry(
 
 function updateSignboardEntry(
   scene: THREE.Scene,
-  nodeId: string,
-  object: THREE.Object3D | null,
-  nodeVisibleForCamera: boolean,
-  resolveLabel: (nodeId: string) => string,
-  isPunched: (nodeId: string) => boolean,
-  displayOptions: SignboardPresentationOptions,
+  state: SignboardFrameState,
   style: SignboardBillboardStyle,
-  distanceReferenceWorld?: THREE.Vector3 | null,
+  textureRefreshNowMs: number,
+  metrics?: SignboardRuntimeFrameMetrics,
 ): void {
+  const {
+    nodeId,
+    object,
+    displayOptions,
+    anchorPosition,
+    distanceMeters,
+    presentation,
+    distanceText,
+  } = state
   let entry = signboardEntries.get(nodeId)
+  let createdEntry = false
   if (!object) {
     hideSignboardEntry(entry)
     return
   }
 
-  if (!nodeVisibleForCamera || !isSignboardObjectEffectivelyVisible(object)) {
+  if (!state.visibleForCamera || !state.effectivelyVisible) {
     hideSignboardEntry(entry)
     return
   }
 
-  const labelText = resolveLabel(nodeId)
-  const punchBadgeVisible = displayOptions.showPunchBadge && isPunched(nodeId)
-  resolveSignboardBillboardAnchor(object, signboardAnchorScratch)
-  const distanceReference = distanceReferenceWorld ?? signboardCameraScratch
-  const distanceMeters = signboardAnchorScratch.distanceTo(distanceReference)
-  const presentation = computeSignboardDistancePresentation(
-    distanceMeters,
-    displayOptions.nearHideDistance,
-  )
-  const quantizedDistanceMeters = quantizeSignboardDistance(distanceMeters)
-  const distanceText = formatSignboardDistance(quantizedDistanceMeters)
+  const labelText = state.label
+  const punchBadgeVisible = state.punchBadgeVisible
 
   if (!entry) {
     entry = createSignboardEntry(
@@ -637,9 +647,13 @@ function updateSignboardEntry(
       style,
     )
     signboardEntries.set(nodeId, entry)
+    createdEntry = true
+  }
+  if (createdEntry && metrics) {
+    metrics.textureRedraws += 1
   }
 
-  const nowMs = Date.now()
+  const nowMs = textureRefreshNowMs
   const displayOptionsChanged =
     entry.showLabel !== displayOptions.showLabel
     || entry.showDistance !== displayOptions.showDistance
@@ -663,19 +677,21 @@ function updateSignboardEntry(
     }
     entry.punchBadgeVisible = punchBadgeVisible
     drawSignboardTexture(entry, style)
+    if (metrics) {
+      metrics.textureRedraws += 1
+    }
   }
 
-  entry.sprite.position.copy(signboardAnchorScratch)
+  entry.sprite.position.copy(anchorPosition)
   entry.sprite.scale.set(entry.worldWidth * presentation.scale, entry.worldHeight * presentation.scale, 1)
   const cardVisible = presentation.visible
     && distanceMeters <= SIGNBOARD_MAX_DISTANCE
     && presentation.opacity > 0.01
   entry.material.opacity = cardVisible ? presentation.opacity : 0
   entry.sprite.visible = cardVisible
-  entry.opacity = cardVisible ? presentation.opacity : 0
-  entry.anchorPosition.copy(signboardAnchorScratch)
-  entry.presentationScale = presentation.scale
-  entry.presentationOpacity = cardVisible ? presentation.opacity : 0
+  if (metrics && cardVisible) {
+    metrics.visibleBillboardCount += 1
+  }
 }
 
 export function syncSignboardBillboards(params: {
@@ -692,6 +708,8 @@ export function syncSignboardBillboards(params: {
   viewportWidth?: number
   viewportHeight?: number
   safeArea?: Partial<SignboardGuidanceInsets>
+  diagnostics?: SignboardRuntimeDiagnostics
+  combineBillboardAndGuidance?: boolean
 }): SignboardGuidanceEntry[] {
   const {
     scene,
@@ -704,19 +722,96 @@ export function syncSignboardBillboards(params: {
   if (!scene || !camera) {
     return []
   }
+  const syncStartedAt = params.diagnostics ? readNowMs() : 0
+  const metrics: SignboardRuntimeFrameMetrics | undefined = params.diagnostics
+    ? {
+        durationMs: 0,
+        signboardCount: signboardNodeIds.size,
+        visibleBillboardCount: 0,
+        frustumChecks: 0,
+        visibilityCacheHits: 0,
+        occlusionChecks: 0,
+        occlusionMs: 0,
+        textureRedraws: 0,
+        guidanceCandidateCount: 0,
+        guidanceEntryCount: 0,
+      }
+    : undefined
+  const finish = (entries: SignboardGuidanceEntry[]): SignboardGuidanceEntry[] => {
+    if (metrics && params.diagnostics) {
+      metrics.durationMs = Math.max(0, readNowMs() - syncStartedAt)
+      try {
+        params.diagnostics.onMetrics?.(metrics)
+      } catch {
+        // Diagnostics must never be able to interrupt scene presentation.
+      }
+    }
+    return entries
+  }
   const style = resolveStyle(params.appearance)
   const isPunched = params.isPunched ?? (() => false)
   const resolveDisplayOptions = params.resolveDisplayOptions
     ?? (() => DEFAULT_SIGNBOARD_PRESENTATION_OPTIONS)
   camera.getWorldPosition(signboardCameraScratch)
   const resolvedDistanceReference = distanceReferenceWorld ?? signboardCameraScratch
-  const visibilityByNodeId = resolveSignboardVisibilityMap({
+  const frameStates: SignboardFrameState[] = []
+  signboardNodeIds.forEach((nodeId) => {
+    const object = nodeObjectMap.get(nodeId) ?? null
+    const displayOptions = resolveDisplayOptions(nodeId)
+    const state = signboardFrameStates.get(nodeId) ?? {
+      nodeId,
+      object: null,
+      label: '',
+      punchBadgeVisible: false,
+      displayOptions: DEFAULT_SIGNBOARD_PRESENTATION_OPTIONS,
+      anchorPosition: new THREE.Vector3(),
+      distanceMeters: 0,
+      presentation: { visible: false, opacity: 0, scale: 1 },
+      distanceText: '',
+      effectivelyVisible: false,
+      visibleForCamera: false,
+      cardWouldRender: false,
+    }
+    state.object = object
+    state.label = resolveLabel(nodeId)
+    state.punchBadgeVisible = Boolean(displayOptions.showPunchBadge && isPunched(nodeId))
+    state.displayOptions = displayOptions
+    state.effectivelyVisible = Boolean(
+      object && isSignboardObjectEffectivelyVisible(object),
+    )
+    if (object) {
+      resolveSignboardBillboardAnchor(object, state.anchorPosition)
+      state.distanceMeters = state.anchorPosition.distanceTo(resolvedDistanceReference)
+      state.presentation = computeSignboardDistancePresentation(
+        state.distanceMeters,
+        displayOptions.nearHideDistance,
+      )
+      state.distanceText = formatSignboardDistance(
+        quantizeSignboardDistance(state.distanceMeters),
+      )
+      const hasBillboardContent = displayOptions.showLabel
+        || displayOptions.showDistance
+        || displayOptions.showPunchBadge
+      state.cardWouldRender = hasBillboardContent
+        && state.presentation.visible
+        && state.presentation.opacity > 0.01
+        && state.distanceMeters <= SIGNBOARD_MAX_DISTANCE
+    } else {
+      state.distanceMeters = 0
+      state.presentation = { visible: false, opacity: 0, scale: 1 }
+      state.distanceText = ''
+      state.cardWouldRender = false
+    }
+    signboardFrameStates.set(nodeId, state)
+    frameStates.push(state)
+  })
+  resolveSignboardVisibility({
     camera,
-    nodeObjectMap,
+    states: frameStates,
     signboardNodeIds,
-    resolveDisplayOptions,
     occlusionRoots: params.occlusionRoots,
-    distanceReferenceWorld: resolvedDistanceReference,
+    diagnostics: params.diagnostics,
+    metrics,
   })
   const guidanceCandidates: Array<{
     nodeId: string
@@ -739,42 +834,56 @@ export function syncSignboardBillboards(params: {
     }
   }
 
-  signboardNodeIds.forEach((nodeId) => {
-    const object = nodeObjectMap.get(nodeId) ?? null
-    const displayOptions = resolveDisplayOptions(nodeId)
-    const nodeVisibleForCamera = visibilityByNodeId.get(nodeId) ?? true
-    updateSignboardEntry(
-      scene,
+  const textureRefreshNowMs = Date.now()
+  frameStates.forEach((state) => {
+    const {
       nodeId,
       object,
-      nodeVisibleForCamera,
-      resolveLabel,
-      isPunched,
       displayOptions,
+      anchorPosition,
+      distanceMeters,
+      effectivelyVisible,
+      visibleForCamera,
+    } = state
+    updateSignboardEntry(
+      scene,
+      state,
       style,
-      resolvedDistanceReference,
+      textureRefreshNowMs,
+      metrics,
     )
     if (
       !displayOptions.showDirectionGuidance
       || !object
-      || !isSignboardObjectEffectivelyVisible(object)
+      || !effectivelyVisible
     ) {
       return
     }
-    resolveSignboardBillboardAnchor(object, signboardAnchorScratch)
-    const distanceMeters = signboardAnchorScratch.distanceTo(resolvedDistanceReference)
+    if (params.diagnostics?.skipGuidance) {
+      return
+    }
     guidanceCandidates.push({
       nodeId,
-      label: resolveLabel(nodeId),
-      anchorWorld: signboardAnchorScratch.clone(),
+      label: state.label,
+      anchorWorld: anchorPosition,
       distanceMeters,
       showLabel: displayOptions.showLabel,
       showDistance: displayOptions.showDistance,
       nearHideDistance: displayOptions.nearHideDistance,
       directionGuidanceMinDistance: displayOptions.directionGuidanceMinDistance,
-      cardVisible: nodeVisibleForCamera && distanceMeters <= SIGNBOARD_MAX_DISTANCE,
+      cardVisible: params.combineBillboardAndGuidance
+        ? false
+        : visibleForCamera && distanceMeters <= SIGNBOARD_MAX_DISTANCE,
     })
+    if (metrics) {
+      metrics.guidanceCandidateCount += 1
+    }
   })
+  for (const nodeId of signboardFrameStates.keys()) {
+    if (!signboardNodeIds.has(nodeId)) {
+      signboardFrameStates.delete(nodeId)
+    }
+  }
 
   const viewportWidth = params.viewportWidth
   const viewportHeight = params.viewportHeight
@@ -784,35 +893,38 @@ export function syncSignboardBillboards(params: {
     || (viewportWidth ?? 0) <= 0
     || (viewportHeight ?? 0) <= 0
   ) {
-    return []
+    return finish([])
   }
-  return computeSignboardGuidanceEntries({
+  const entries = computeSignboardGuidanceEntries({
     candidates: guidanceCandidates,
     camera,
     viewportWidth: viewportWidth!,
     viewportHeight: viewportHeight!,
     safeArea: params.safeArea,
   })
+  if (metrics) {
+    metrics.guidanceEntryCount = entries.length
+  }
+  if (params.combineBillboardAndGuidance) {
+    entries.forEach((entry) => {
+      const billboard = signboardEntries.get(entry.nodeId)
+      if (!billboard?.sprite.visible) {
+        return
+      }
+      hideSignboardEntry(billboard)
+      if (metrics && metrics.visibleBillboardCount > 0) {
+        metrics.visibleBillboardCount -= 1
+      }
+    })
+  }
+  return finish(entries)
 }
 
 export function tickSignboardBillboardMotion(_timeSeconds: number): void {
-  if (!signboardEntries.size) {
-    return
-  }
-
-  signboardEntries.forEach((entry) => {
-    if (!entry.sprite.visible) {
-      return
-    }
-
-    entry.sprite.position.copy(entry.anchorPosition)
-    entry.sprite.scale.set(
-      entry.worldWidth * entry.presentationScale,
-      entry.worldHeight * entry.presentationScale,
-      1,
-    )
-    entry.material.opacity = entry.presentationOpacity
-  })
+  // Kept as a no-op for callers compiled against the previous API. sync
+  // already writes the final presentation, so a second write only duplicates
+  // transforms and material updates without adding animation.
+  void _timeSeconds
 }
 
 export function disposeSignboardBillboards(scene?: THREE.Scene | null): void {
@@ -827,5 +939,6 @@ export function disposeSignboardBillboards(scene?: THREE.Scene | null): void {
   })
   signboardEntries.clear()
   signboardVisibilityCache.clear()
+  signboardFrameStates.clear()
   resetSignboardVisibilitySchedulingState(signboardVisibilityScheduling)
 }

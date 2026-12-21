@@ -278,4 +278,120 @@ describe('Signboard billboard runtime visibility', () => {
     expect(billboards).toHaveLength(2)
     expect(billboards.every((billboard) => billboard.visible)).toBe(true)
   })
+
+  it('keeps the arrow and card text in one screen guidance entry when combining them', () => {
+    const scene = new THREE.Scene()
+    const camera = createCamera()
+    const target = new THREE.Group()
+    target.add(new THREE.Mesh(
+      new THREE.BoxGeometry(1, 2, 1),
+      new THREE.MeshBasicMaterial(),
+    ))
+    scene.add(target)
+    scene.updateMatrixWorld(true)
+    camera.lookAt(0, 0.9, 0)
+    camera.updateMatrixWorld(true)
+
+    const guidance = syncSignboardBillboards({
+      scene,
+      camera,
+      nodeObjectMap: new Map([[NODE_ID, target]]),
+      signboardNodeIds: new Set([NODE_ID]),
+      resolveLabel: () => 'Exit',
+      resolveDisplayOptions: () => ({
+        showLabel: true,
+        showDistance: true,
+        showPunchBadge: false,
+        showDirectionGuidance: true,
+        hideWhenNotVisible: true,
+        nearHideDistance: 8,
+        directionGuidanceMinDistance: 10,
+      }),
+      occlusionRoots: [target],
+      viewportWidth: 800,
+      viewportHeight: 600,
+      combineBillboardAndGuidance: true,
+    })
+
+    const billboard = findBillboard(scene)
+    expect(billboard).toBeDefined()
+    expect(billboard?.visible).toBe(false)
+    expect(guidance).toHaveLength(1)
+    expect(guidance[0]).toMatchObject({
+      nodeId: NODE_ID,
+      label: 'Exit',
+      showLabel: true,
+      showDistance: true,
+    })
+    expect(guidance[0]?.estimatedWidthPx).toBeGreaterThan(48)
+  })
+
+  it('resolves node metadata once per frame and reports diagnostic timings', () => {
+    const scene = new THREE.Scene()
+    const camera = createCamera()
+    const target = new THREE.Group()
+    target.add(new THREE.Mesh(
+      new THREE.BoxGeometry(1, 2, 1),
+      new THREE.MeshBasicMaterial(),
+    ))
+    scene.add(target)
+    scene.updateMatrixWorld(true)
+    camera.lookAt(0, 0.9, 0)
+    camera.updateMatrixWorld(true)
+    const samples: Array<{
+      frustumChecks: number
+      occlusionChecks: number
+      textureRedraws: number
+      visibilityCacheHits: number
+    }> = []
+    let labelCalls = 0
+    let optionsCalls = 0
+    const sync = () => syncSignboardBillboards({
+      scene,
+      camera,
+      nodeObjectMap: new Map([[NODE_ID, target]]),
+      signboardNodeIds: new Set([NODE_ID]),
+      resolveLabel: () => {
+        labelCalls += 1
+        return 'Cached label'
+      },
+      resolveDisplayOptions: () => {
+        optionsCalls += 1
+        return {
+          showLabel: true,
+          showDistance: true,
+          showPunchBadge: false,
+          showDirectionGuidance: true,
+          hideWhenNotVisible: true,
+          nearHideDistance: 8,
+          directionGuidanceMinDistance: 10,
+        }
+      },
+      occlusionRoots: [target],
+      viewportWidth: 800,
+      viewportHeight: 600,
+      diagnostics: {
+        onMetrics: (metrics) => samples.push(metrics),
+      },
+    })
+
+    sync()
+    nowMs = 600
+    sync()
+    nowMs = 610
+    sync()
+
+    expect(labelCalls).toBe(3)
+    expect(optionsCalls).toBe(3)
+    expect(samples).toHaveLength(3)
+    expect(samples[0]).toMatchObject({
+      signboardCount: 1,
+      frustumChecks: 1,
+      occlusionChecks: 0,
+      textureRedraws: 1,
+    })
+    expect(samples[1]?.occlusionChecks).toBe(1)
+    expect(samples[2]?.visibilityCacheHits).toBe(1)
+    expect(samples[2]?.textureRedraws).toBe(0)
+  })
 })

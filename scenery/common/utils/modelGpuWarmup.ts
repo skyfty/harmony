@@ -16,6 +16,11 @@ export interface ModelGpuWarmupInput {
   object: Object3D
   meshes: readonly Mesh[]
   renderScene?: Scene
+  /** Maximum synchronous shader/texture preparation time before yielding a frame. */
+  uploadBudgetMs?: number
+  maxOperationsPerSlice?: number
+  yieldToMainThread?: () => Promise<void>
+  shouldContinue?: () => boolean
 }
 
 export interface ModelGpuWarmupResult {
@@ -77,8 +82,39 @@ export async function warmModelGpuResources(
     textureErrors: 0,
     renderedFrames: 0,
   }
+  const uploadBudgetMs = Number.isFinite(input.uploadBudgetMs)
+    ? Math.max(1, input.uploadBudgetMs ?? 4.5)
+    : Number.POSITIVE_INFINITY
+  const maxOperationsPerSlice = Number.isFinite(input.maxOperationsPerSlice)
+    ? Math.max(1, Math.trunc(input.maxOperationsPerSlice ?? 1))
+    : Number.POSITIVE_INFINITY
+  const now = () => typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const yieldToMainThread = input.yieldToMainThread
+    ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+  const shouldContinue = input.shouldContinue ?? (() => true)
+  let sliceStartedAt = now()
+  let sliceOperations = 0
+  const yieldIfNeeded = async (force = false): Promise<boolean> => {
+    if (!shouldContinue()) {
+      return false
+    }
+    if (
+      !force
+      && sliceOperations < maxOperationsPerSlice
+      && now() - sliceStartedAt < uploadBudgetMs
+    ) {
+      return true
+    }
+    await yieldToMainThread()
+    sliceStartedAt = now()
+    sliceOperations = 0
+    return shouldContinue()
+  }
   const compileTargets = Array.from(new Set<Object3D>([object, ...meshes]))
   for (const target of compileTargets) {
+    if (!await yieldIfNeeded()) {
+      return result
+    }
     try {
       if (typeof renderer.compileAsync === 'function') {
         await renderer.compileAsync(target, camera, input.renderScene)
@@ -89,6 +125,7 @@ export async function warmModelGpuResources(
     } catch {
       result.compileErrors += 1
     }
+    sliceOperations += 1
   }
 
   const textures = collectObjectTextures(object)
@@ -96,14 +133,24 @@ export async function warmModelGpuResources(
     collectMaterialTextures(mesh.material, textures)
   })
   for (const texture of textures) {
+    if (!await yieldIfNeeded()) {
+      return result
+    }
     try {
       renderer.initTexture(texture)
       result.initializedTextures += 1
     } catch {
       result.textureErrors += 1
     }
+    sliceOperations += 1
+    if (!await yieldIfNeeded()) {
+      return result
+    }
   }
   if (input.renderScene) {
+    if (!await yieldIfNeeded()) {
+      return result
+    }
     const renderTarget = new WebGLRenderTarget(1, 1, {
       depthBuffer: true,
       stencilBuffer: false,

@@ -84,14 +84,14 @@ export async function loadAssetObject(resourceCache: ResourceCache, assetId: str
   if (!assetId) {
     return null
   }
-  const entry = await resourceCache.acquireAssetEntry(assetId)
-  if (!entry) {
-    return null
-  }
-  const filename = inferEntryFilename(assetId, entry)
-  const ext = filename.split('.').pop()?.toLowerCase()
-
+  resourceCache.pinAsset(assetId)
   try {
+    const entry = await resourceCache.acquireAssetEntry(assetId)
+    if (!entry) {
+      return null
+    }
+    const filename = inferEntryFilename(assetId, entry)
+    const ext = filename.split('.').pop()?.toLowerCase()
     const { loadObjectFromBuffer, loadObjectFromFile } = await loadAssetImportModule()
 
     // Preferred path: parse straight from the bytes the downloader produced.
@@ -122,6 +122,8 @@ export async function loadAssetObject(resourceCache: ResourceCache, assetId: str
   } catch (error) {
     console.warn('[ModelAssetLoader] Failed to parse asset object', assetId, error)
     return null
+  } finally {
+    resourceCache.unpinAsset(assetId)
   }
 }
 

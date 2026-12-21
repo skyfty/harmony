@@ -7,6 +7,9 @@ import {
 } from 'three'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  evictUnboundModelObjectCache,
+  getCachedModelObject,
+  getModelObjectCacheMemoryStats,
   getOrLoadModelObject,
   invalidateModelObject,
 } from '@schema/modelObjectCache'
@@ -67,5 +70,15 @@ describe('model object cache instancing eligibility', () => {
     expect(group.hasAnimations).toBe(true)
     expect(group.animationClipNames).toEqual(['Action'])
     expect(group.meshes).toHaveLength(0)
+  })
+
+  it('estimates cached geometry bytes and evicts unbound model templates', async () => {
+    const root = new Group()
+    root.add(new Mesh(new BoxGeometry(2, 2, 2), new MeshBasicMaterial()))
+    await loadGroup('evictable-model', root)
+
+    expect(getModelObjectCacheMemoryStats().estimatedBytes).toBeGreaterThan(0)
+    expect(evictUnboundModelObjectCache(0)).toBeGreaterThanOrEqual(1)
+    expect(getCachedModelObject('evictable-model')).toBeNull()
   })
 })

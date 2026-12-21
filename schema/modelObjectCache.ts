@@ -224,6 +224,10 @@ export function getOrCreateModelObjectRepeatVariant(
 
 export function getCachedModelObject(assetId: string): ModelInstanceGroup | null {
   const cached = modelObjectCache.get(assetId)
+  if (cached) {
+    modelObjectCache.delete(assetId)
+    modelObjectCache.set(assetId, cached)
+  }
   return cached ? mapEntryToGroup(cached) : null
 }
 
@@ -288,6 +292,8 @@ export function precompileModelObjectGroup(
 export function getOrLoadModelObject(assetId: string, loader: LoaderFn): Promise<ModelInstanceGroup> {
   const cached = modelObjectCache.get(assetId)
   if (cached) {
+    modelObjectCache.delete(assetId)
+    modelObjectCache.set(assetId, cached)
     return Promise.resolve(mapEntryToGroup(cached))
   }
 
@@ -627,6 +633,85 @@ export function clearModelObjectCache(): void {
   nodeIdByBindingId.clear()
   meshHandleLookup.clear()
   derivedAssetIdsBySource.clear()
+}
+
+export interface ModelObjectCacheMemoryStats {
+  entryCount: number
+  boundEntryCount: number
+  evictableEntryCount: number
+  estimatedBytes: number
+}
+
+function estimateModelEntryBytes(entry: ModelAssetEntry): number {
+  const geometries = new Set<BufferGeometry>()
+  let bytes = 0
+  entry.object.traverse((object) => {
+    const mesh = object as Mesh & { isInstancedMesh?: boolean }
+    if (!mesh.isMesh || !mesh.geometry || geometries.has(mesh.geometry)) {
+      return
+    }
+    geometries.add(mesh.geometry)
+    for (const attribute of Object.values(mesh.geometry.attributes)) {
+      bytes += attribute?.array?.byteLength ?? 0
+    }
+    bytes += mesh.geometry.index?.array?.byteLength ?? 0
+    if (mesh.isInstancedMesh) {
+      bytes += (mesh as InstancedMesh).instanceMatrix?.array?.byteLength ?? 0
+    }
+  })
+  return bytes
+}
+
+export function getModelObjectCacheMemoryStats(): ModelObjectCacheMemoryStats {
+  const boundAssetIds = new Set(
+    Array.from(bindingsById.values()).map((binding) => binding.assetId),
+  )
+  let estimatedBytes = 0
+  let boundEntryCount = 0
+  let evictableEntryCount = 0
+  modelObjectCache.forEach((entry, assetId) => {
+    estimatedBytes += estimateModelEntryBytes(entry)
+    if (boundAssetIds.has(assetId)) {
+      boundEntryCount += 1
+    } else if (!pendingLoads.has(assetId)) {
+      evictableEntryCount += 1
+    }
+  })
+  return {
+    entryCount: modelObjectCache.size,
+    boundEntryCount,
+    evictableEntryCount,
+    estimatedBytes,
+  }
+}
+
+/**
+ * Releases unbound parsed model templates when their estimated geometry budget
+ * is exceeded. Active instancing bindings are never touched; they are owned by
+ * the mounted scene and are reclaimed when that scene is disposed.
+ */
+export function evictUnboundModelObjectCache(maxBytes: number): number {
+  const budget = Number.isFinite(maxBytes) ? Math.max(0, maxBytes) : Number.POSITIVE_INFINITY
+  const boundAssetIds = new Set(
+    Array.from(bindingsById.values()).map((binding) => binding.assetId),
+  )
+  let retainedBytes = 0
+  let evicted = 0
+  const entries = Array.from(modelObjectCache.entries())
+  for (const [assetId, entry] of entries) {
+    const bytes = estimateModelEntryBytes(entry)
+    if (boundAssetIds.has(assetId) || pendingLoads.has(assetId)) {
+      retainedBytes += bytes
+      continue
+    }
+    if (retainedBytes + bytes <= budget) {
+      retainedBytes += bytes
+      continue
+    }
+    invalidateModelObject(assetId)
+    evicted += 1
+  }
+  return evicted
 }
 
 function mapEntryToGroup(entry: ModelAssetEntry): ModelInstanceGroup {

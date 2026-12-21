@@ -9,7 +9,9 @@ export type PreviewPerformancePhase =
   | 'animation'
   | 'footIK'
   | 'cameraSystems'
+  | 'signboardSync'
   | 'physicsStep'
+  | 'renderOptimization'
   | 'render'
 
 const FRAME_SAMPLE_CAPACITY = 120
@@ -41,6 +43,7 @@ function summarize(values: number[]): HarmonyPreviewFrameTimingSummary {
 
 export class PreviewPerformanceMonitor {
   private readonly frameTimes = new Float64Array(FRAME_SAMPLE_CAPACITY)
+  private readonly presentationIntervals = new Float64Array(FRAME_SAMPLE_CAPACITY)
   private readonly phaseTimes: Record<PreviewPerformancePhase, number> = {
     simulation: 0,
     component: 0,
@@ -48,16 +51,38 @@ export class PreviewPerformanceMonitor {
     animation: 0,
     footIK: 0,
     cameraSystems: 0,
+    signboardSync: 0,
     physicsStep: 0,
+    renderOptimization: 0,
     render: 0,
   }
   private frameCursor = 0
   private frameCount = 0
+  private intervalCursor = 0
+  private intervalCount = 0
   private frameStartedAt = 0
+  private lastPresentationTimestampMs = 0
   private lastFrameMs = 0
 
-  beginFrame(nowMs = performance.now()): void {
+  beginFrame(
+    nowMs = performance.now(),
+    presentationTimestampMs = nowMs,
+  ): void {
     this.frameStartedAt = nowMs
+    if (
+      this.lastPresentationTimestampMs > 0
+      && Number.isFinite(presentationTimestampMs)
+      && presentationTimestampMs >= this.lastPresentationTimestampMs
+    ) {
+      this.presentationIntervals[this.intervalCursor] = (
+        presentationTimestampMs - this.lastPresentationTimestampMs
+      )
+      this.intervalCursor = (this.intervalCursor + 1) % FRAME_SAMPLE_CAPACITY
+      this.intervalCount = Math.min(FRAME_SAMPLE_CAPACITY, this.intervalCount + 1)
+    }
+    if (Number.isFinite(presentationTimestampMs)) {
+      this.lastPresentationTimestampMs = presentationTimestampMs
+    }
   }
 
   endFrame(nowMs = performance.now()): number {
@@ -77,9 +102,13 @@ export class PreviewPerformanceMonitor {
 
   reset(): void {
     this.frameTimes.fill(0)
+    this.presentationIntervals.fill(0)
     this.frameCursor = 0
     this.frameCount = 0
+    this.intervalCursor = 0
+    this.intervalCount = 0
     this.frameStartedAt = 0
+    this.lastPresentationTimestampMs = 0
     this.lastFrameMs = 0
     for (const phase of Object.keys(this.phaseTimes) as PreviewPerformancePhase[]) {
       this.phaseTimes[phase] = 0
@@ -107,5 +136,22 @@ export class PreviewPerformanceMonitor {
 
   getPhaseTimes(): Record<PreviewPerformancePhase, number> {
     return { ...this.phaseTimes }
+  }
+
+  getPresentationSummary(): {
+    sampleCount: number
+    fps: number
+    interval: HarmonyPreviewFrameTimingSummary
+  } {
+    const samples: number[] = []
+    for (let index = 0; index < this.intervalCount; index += 1) {
+      samples.push(this.presentationIntervals[index] ?? 0)
+    }
+    const interval = summarize(samples)
+    return {
+      sampleCount: this.intervalCount,
+      fps: interval.avgMs > 0 ? 1000 / interval.avgMs : 0,
+      interval,
+    }
   }
 }

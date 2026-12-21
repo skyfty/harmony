@@ -32,6 +32,7 @@ export interface ViewerRenderOptimizerUpdate {
 export interface ViewerRenderOptimizerOptions {
   shadowRefreshIntervalMs?: number
   rescanIntervalMs?: number
+  enableShadowTracking?: boolean
 }
 
 /**
@@ -41,7 +42,7 @@ export interface ViewerRenderOptimizerOptions {
 export class ViewerRenderOptimizer {
   private readonly batching: ViewerStaticBatchRuntime
   private readonly instancedBatching: ViewerInstancedBatchRuntime
-  private readonly shadows: ViewerShadowRuntime
+  private readonly shadows: ViewerShadowRuntime | null
   private lastBudget: ViewerRenderOptimizationBudget | null = null
   private disposed = false
 
@@ -58,9 +59,11 @@ export class ViewerRenderOptimizer {
         ? undefined
         : options.rescanIntervalMs + 1000,
     })
-    this.shadows = new ViewerShadowRuntime(root, renderer, {
-      refreshIntervalMs: options.shadowRefreshIntervalMs,
-    })
+    this.shadows = options.enableShadowTracking === false
+      ? null
+      : new ViewerShadowRuntime(root, renderer, {
+          refreshIntervalMs: options.shadowRefreshIntervalMs,
+        })
   }
 
   update(update: ViewerRenderOptimizerUpdate): void {
@@ -72,7 +75,7 @@ export class ViewerRenderOptimizer {
     this.batching.update(update.nowMs, update.budget)
     // Batching runs first so shadow tracking observes the derived draw objects
     // and immediately restores tracked originals that have been hidden.
-    this.shadows.update(
+    this.shadows?.update(
       update.camera,
       update.budget,
       update.nowMs,
@@ -89,7 +92,15 @@ export class ViewerRenderOptimizer {
       batchingEnabled: this.lastBudget.batchingEnabled,
       batching: this.batching.stats(),
       instancedBatching: this.instancedBatching.stats(),
-      shadows: this.shadows.stats(),
+      shadows: this.shadows?.stats() ?? {
+        trackedCasterCount: 0,
+        disabledCasterCount: 0,
+        dynamicCasterCount: 0,
+        frozenUpdate: false,
+        forcedUpdateCount: 0,
+        shadowMapResizeCount: 0,
+        lastChangedCasterCount: 0,
+      },
     }
   }
 
@@ -99,7 +110,7 @@ export class ViewerRenderOptimizer {
     }
     this.batching.dispose()
     this.instancedBatching.dispose()
-    this.shadows.dispose()
+    this.shadows?.dispose()
     this.disposed = true
   }
 }

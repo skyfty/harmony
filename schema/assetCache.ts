@@ -81,10 +81,19 @@ export interface AssetSource {
  * 只限制内存中的 Blob/object URL，不影响持久化磁盘缓存。
  */
 export const DEFAULT_ASSET_CACHE_MAX_ENTRIES = 80
+export const DEFAULT_ASSET_CACHE_MAX_BYTES = 128 * 1024 * 1024
 
 export interface AssetCacheOptions {
   maxEntries?: number
+  maxBytes?: number
   persistentStorage?: PersistentAssetStorage | null
+}
+
+export interface AssetCacheEvictionResult {
+  evictedEntries: number
+  releasedBytes: number
+  remainingBytes: number
+  overBudget: boolean
 }
 
 export interface AssetLoadPersistenceOptions {
@@ -106,11 +115,15 @@ export class AssetCache {
   private readonly entries = new Map<string, AssetCacheEntry>()
   private readonly persistentStorage: PersistentAssetStorage | null
   private readonly pendingHydrations = new Map<string, Promise<AssetCacheEntry | null>>()
+  private readonly pinnedAssetIds = new Set<string>()
   private maxEntries: number
+  private maxBytes: number
 
   constructor(options: AssetCacheOptions = {}) {
     const requestedMaxEntries = options.maxEntries ?? DEFAULT_ASSET_CACHE_MAX_ENTRIES
     this.maxEntries = Number.isFinite(requestedMaxEntries) ? (requestedMaxEntries as number) : Infinity
+    const requestedMaxBytes = options.maxBytes ?? DEFAULT_ASSET_CACHE_MAX_BYTES
+    this.maxBytes = Number.isFinite(requestedMaxBytes) ? Math.max(0, requestedMaxBytes as number) : Infinity
     this.persistentStorage = options.persistentStorage ?? null
   }
 
@@ -190,6 +203,24 @@ export class AssetCache {
 
   setMaxEntries(count: number): void {
     this.maxEntries = Math.max(0, count)
+  }
+
+  setMaxBytes(bytes: number): void {
+    this.maxBytes = Number.isFinite(bytes) ? Math.max(0, bytes) : Infinity
+  }
+
+  pin(assetId: string): void {
+    if (assetId) {
+      this.pinnedAssetIds.add(assetId)
+    }
+  }
+
+  unpin(assetId: string): void {
+    this.pinnedAssetIds.delete(assetId)
+  }
+
+  isPinned(assetId: string): boolean {
+    return this.pinnedAssetIds.has(assetId)
   }
 
   async storeArrayBuffer(assetId: string, arrayBuffer: ArrayBuffer, payload: {
@@ -341,33 +372,58 @@ export class AssetCache {
     }
     this.entries.clear()
     this.pendingHydrations.clear()
+    this.pinnedAssetIds.clear()
   }
 
-  evictIfNeeded(preferredAssetId?: string): void {
-    if (!Number.isFinite(this.maxEntries) || this.maxEntries <= 0) {
-      return
+  evictIfNeeded(preferredAssetId?: string): AssetCacheEvictionResult {
+    const initialBytes = this.getInMemoryBytes()
+    if (!Number.isFinite(this.maxEntries) && !Number.isFinite(this.maxBytes)) {
+      return {
+        evictedEntries: 0,
+        releasedBytes: 0,
+        remainingBytes: initialBytes,
+        overBudget: false,
+      }
     }
-    const cachedEntries = Array.from(this.entries.values()).filter((item) => item.status === 'cached')
-    if (cachedEntries.length <= this.maxEntries) {
-      return
-    }
-
-    cachedEntries.sort((a, b) => a.lastUsedAt - b.lastUsedAt)
-
-    const removable = cachedEntries.filter((entry) => !preferredAssetId || entry.assetId !== preferredAssetId)
-    const totalToRemove = cachedEntries.length - this.maxEntries
-    let removed = 0
-
-    for (const entry of removable) {
-      if (removed >= totalToRemove) {
+    const cachedEntries = Array.from(this.entries.values())
+      .filter((item) => item.status === 'cached' && hasUsableCachedPayload(item))
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+    let activeEntries = cachedEntries.length
+    let activeBytes = initialBytes
+    let evictedEntries = 0
+    let releasedBytes = 0
+    for (const entry of cachedEntries) {
+      const withinCount = !Number.isFinite(this.maxEntries) || activeEntries <= this.maxEntries
+      const withinBytes = activeBytes <= this.maxBytes
+      if (withinCount && withinBytes) {
         break
       }
-      this.releaseInMemoryBlob(entry.assetId)
-      removed += 1
+      if (this.pinnedAssetIds.has(entry.assetId) || entry.assetId === preferredAssetId) {
+        continue
+      }
+      const entryBytes = (entry.blob?.size ?? 0) + (entry.bytes?.byteLength ?? 0)
+      if (!Number.isFinite(this.maxEntries) || activeEntries > this.maxEntries) {
+        this.releaseInMemoryBlob(entry.assetId)
+        activeEntries -= 1
+        activeBytes -= entryBytes
+        releasedBytes += Math.max(0, entryBytes)
+        evictedEntries += 1
+        continue
+      }
+      if (activeBytes > this.maxBytes) {
+        this.releaseInMemoryBlob(entry.assetId)
+        activeEntries -= 1
+        activeBytes -= entryBytes
+        releasedBytes += Math.max(0, entryBytes)
+        evictedEntries += 1
+      }
     }
-
-    if (cachedEntries.length - removed > this.maxEntries && preferredAssetId) {
-      this.releaseInMemoryBlob(preferredAssetId)
+    return {
+      evictedEntries,
+      releasedBytes,
+      remainingBytes: Math.max(0, activeBytes),
+      overBudget: activeBytes > this.maxBytes
+        || (Number.isFinite(this.maxEntries) && activeEntries > this.maxEntries),
     }
   }
 

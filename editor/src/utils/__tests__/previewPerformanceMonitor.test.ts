@@ -40,4 +40,23 @@ describe('PreviewPerformanceMonitor', () => {
 
     expect(monitor.getFrameSummary().frame.longFrameCount).toBe(1)
   })
+
+  it('separates presented frame cadence from main-thread work time', () => {
+    const monitor = new PreviewPerformanceMonitor()
+    monitor.beginFrame(100, 1000)
+    monitor.endFrame(106)
+    monitor.beginFrame(120, 1016.67)
+    monitor.endFrame(124)
+    monitor.beginFrame(140, 1033.34)
+    monitor.endFrame(145)
+
+    const work = monitor.getFrameSummary()
+    const presentation = monitor.getPresentationSummary()
+
+    expect(work.frame.avgMs).toBeCloseTo(5)
+    expect(work.fps).toBeCloseTo(200)
+    expect(presentation.sampleCount).toBe(2)
+    expect(presentation.interval.avgMs).toBeCloseTo(16.67)
+    expect(presentation.fps).toBeCloseTo(60, 1)
+  })
 })
