@@ -15,7 +15,7 @@
       :physics-engine="resolvedPhysicsEngine"
       :reward-reporter="rewardReporter"
       :reward-spot-id="rewardSpotId"
-      :reward-scene-version-id="rewardSceneVersionId"
+      :reward-package-id="rewardPackageId"
       @loaded="handleViewerLoaded"
       @error="handleViewerError"
       @punch="handlePunch"
@@ -53,7 +53,7 @@ const packageCacheKey = ref<string>('');
 const sceneSpotId = ref<string>('');
 const sceneId = ref<string>('');
 const rewardSpotId = ref<string>('');
-const rewardSceneVersionId = ref<string>('');
+const rewardPackageId = ref<string>('');
 const rewardReporter = viewerRewardReporter;
 const selectedVehicleIdentifier = ref<string>('');
 const controllableAssets = ref<ExternalControllableAsset[]>([]);
@@ -148,7 +148,7 @@ function handleViewerError(message: string): void {
 }
 
 function handleRewardFailed(payload: RewardReportFailure): void {
-  if (payload.reason === 'scene-version-stale' && rewardSpotId.value) {
+  if (payload.reason === 'package-stale' && rewardSpotId.value) {
     void loadRewardContext();
   }
   void uni.showToast({
@@ -159,14 +159,14 @@ function handleRewardFailed(payload: RewardReportFailure): void {
 
 async function loadRewardContext(): Promise<void> {
   if (!rewardSpotId.value) {
-    rewardSceneVersionId.value = '';
+    rewardPackageId.value = '';
     return;
   }
   try {
     const context = await getViewerRewardContext(rewardSpotId.value);
-    rewardSceneVersionId.value = context?.sceneVersionId ?? '';
+    rewardPackageId.value = context?.packageId ?? '';
   } catch {
-    rewardSceneVersionId.value = '';
+    rewardPackageId.value = '';
   }
 }
 
@@ -213,9 +213,9 @@ onLoad((query: Record<string, unknown> | undefined) => {
       packageCacheKey.value = decodeQueryValue(record.packageCacheKey);
       sceneSpotId.value = typeof record.sceneSpotId === 'string' ? record.sceneSpotId : '';
       sceneId.value = typeof record.sceneId === 'string' ? record.sceneId : '';
-      rewardSpotId.value = typeof record.rewardSpotId === 'string' ? record.rewardSpotId : '';
-      rewardSceneVersionId.value = typeof record.rewardSceneVersionId === 'string' ? record.rewardSceneVersionId : '';
-      if (rewardSpotId.value && !rewardSceneVersionId.value) await loadRewardContext();
+      rewardSpotId.value = (typeof record.rewardSpotId === 'string' ? record.rewardSpotId : '') || sceneSpotId.value;
+      rewardPackageId.value = typeof record.rewardPackageId === 'string' ? record.rewardPackageId : '';
+      if (rewardSpotId.value && !rewardPackageId.value) await loadRewardContext();
       selectedVehicleIdentifier.value = typeof record.vehicleIdentifier === 'string' ? record.vehicleIdentifier : 'car1';
       resolvedPhysicsEngine.value = resolvePhysicsEngineFromQuery(record.physicsEngine);
       actorResolutionMode.value = record.actorMode === 'player' ? 'player' : 'local-debug';

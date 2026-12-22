@@ -831,6 +831,7 @@ const scriptDefinitions: BehaviorScriptDefinition[] = [
     icon: 'mdi-gift-outline',
     createDefaultParams(): CouponBehaviorParams {
       return {
+        eventId: '',
         eventName: '',
       }
     },
@@ -1368,6 +1369,7 @@ function cloneScriptBinding(binding: SceneBehaviorScriptBinding): SceneBehaviorS
       return {
         type: 'coupon',
         params: {
+          eventId: typeof params?.eventId === 'string' ? params.eventId.trim() : '',
           eventName: typeof params?.eventName === 'string' ? params.eventName.trim() : '',
         },
       }
@@ -1888,6 +1890,7 @@ export function ensureBehaviorParams(
         return {
           type: 'coupon',
           params: {
+            eventId: typeof params?.eventId === 'string' ? params.eventId.trim() : '',
             eventName: typeof params?.eventName === 'string' ? params.eventName.trim() : '',
           },
         }

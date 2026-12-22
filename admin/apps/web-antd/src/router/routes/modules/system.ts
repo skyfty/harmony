@@ -246,10 +246,10 @@ const routes: RouteRecordRaw[] = [
       {
         name: 'CouponsIndex',
         path: '',
-        component: () => import('#/views/rewards/index.vue'),
+        component: () => import('#/views/coupons/manage.vue'),
         meta: {
           icon: 'lucide:ticket',
-          title: '景区卡券与事件',
+          title: $t('page.coupons.index.title'),
         },
       },
     ],

@@ -1,21 +1,21 @@
 /**
- * Transport-neutral contract between an embeddable scenery runtime and its
- * host. The runtime never knows about authentication, URLs, or coupon IDs.
+ * Transport-neutral contract between SceneryViewer and its host. The viewer
+ * never knows authentication, URLs, coupon IDs or stock.
  */
-export const ALL_CHECKINS_COMPLETED_EVENT = 'system.all-checkins-completed'
+export const ALL_CHECKINS_COMPLETED_EVENT_ID = 'system:all-checkins-completed'
 
 export type RewardAwardView = {
   userCouponId: string
+  couponId: string
   title: string
   description: string
   expiresAt: string
-  quantity: number
 }
 
 export type RewardAwardFailure = {
-  programId: string
+  couponId: string
   title: string
-  reason: 'sold-out' | 'user-limit' | 'inactive' | 'expired'
+  reason: 'sold-out' | 'expired' | 'unavailable'
 }
 
 export type RewardReportResult = {
@@ -32,22 +32,30 @@ export type RewardReportResult = {
 
 export type RewardReportFailure = {
   accepted: false
-  reason: 'network' | 'unauthorized' | 'scene-version-stale' | 'invalid-event' | 'server'
+  reason: 'network' | 'unauthorized' | 'package-stale' | 'invalid-event' | 'server'
   message: string
 }
 
 export type RewardReportOutcome = RewardReportResult | RewardReportFailure
 
+export type SceneEntryIntent = {
+  spotId: string
+  packageId: string
+  operationId: string
+}
+
 export type SceneCheckinIntent = {
   spotId: string
-  sceneVersionId: string
+  packageId: string
+  eventId: string
   nodeId: string
   operationId: string
 }
 
 export type SceneNamedEventIntent = {
   spotId: string
-  sceneVersionId: string
+  packageId: string
+  eventId: string
   eventName: string
   source: {
     nodeId: string
@@ -60,6 +68,7 @@ export type SceneNamedEventIntent = {
 }
 
 export type SceneRewardReporter = {
+  enterScene(intent: SceneEntryIntent): Promise<RewardReportOutcome>
   checkIn(intent: SceneCheckinIntent): Promise<RewardReportOutcome>
   reportNamedEvent(intent: SceneNamedEventIntent): Promise<RewardReportOutcome>
 }

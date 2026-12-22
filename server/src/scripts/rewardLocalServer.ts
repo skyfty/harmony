@@ -1,117 +1,126 @@
 /**
- * One-command local stack for reward development. It starts a real MongoDB
- * replica set in memory (transactions enabled), then boots the normal Harmony
- * server against it. Data is intentionally ephemeral.
+ * Ephemeral local environment for the simplified spot-coupon flow. It boots
+ * the normal server against a real MongoDB replica set so transactions work.
  */
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 
-const mongo = await MongoMemoryReplSet.create({
-  replSet: { count: 1, storageEngine: 'wiredTiger' },
-})
-process.env.MONGODB_URI = mongo.getUri('harmony-rewards-local')
+const mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+process.env.MONGODB_URI = mongo.getUri('harmony-spot-coupons-local')
 process.env.REWARD_SCAN_BRIDGE_URL ||= 'http://localhost:8092/#/pages/rewards/scan-bridge'
 
 await import('../index')
-
 const mongoose = (await import('mongoose')).default
 for (let attempt = 0; attempt < 100 && mongoose.connection.readyState !== 1; attempt += 1) {
   await new Promise((resolve) => setTimeout(resolve, 100))
 }
 
-const {
-  RewardCouponDefinitionModel,
-  RewardGrantProgramModel,
-  RewardOrganizationModel,
-  RewardRuleModel,
-  RewardScenePublicationModel,
-  RewardSpotModel,
-  RewardStoreModel,
-} = await import('@/models/Reward')
-const { ALL_CHECKINS_COMPLETED_EVENT } = await import('@harmony/schema/rewardProtocol')
 const { Types } = await import('mongoose')
+const { ALL_CHECKINS_EVENT_ID, REWARD_CATALOG_VERSION, pointEventId, scriptEventId } = await import('@harmony/schema/rewardCatalog')
+const { CouponModel } = await import('@/models/Coupon')
+const { CouponTypeModel } = await import('@/models/CouponType')
+const { SceneModel } = await import('@/models/Scene')
+const { SceneSpotModel } = await import('@/models/SceneSpot')
+const { SpotCouponConfigModel } = await import('@/models/SpotCoupon')
+const { getMiniProgramTestSessionUser } = await import('@/services/miniAuthService')
+const { reportPointCheckin, reportSceneEntry } = await import('@/services/spotCouponService')
 
-if (!(await RewardOrganizationModel.exists({ code: 'local-demo' }))) {
-  const organization = await RewardOrganizationModel.create({
-    name: '本地调试景区',
-    code: 'local-demo',
+if (!(await CouponTypeModel.exists({ code: 'ticket' }))) {
+  const type = await CouponTypeModel.create({ name: '门票', code: 'ticket', sort: 10, enabled: true })
+  const makeCoupon = (title: string, description: string, stockLimit: number) => CouponModel.create({
+    typeId: type._id,
+    title,
+    description,
+    validUntil: new Date(Date.now() + 30 * 86_400_000),
+    stockLimit,
+    isVisible: true,
+    usageRules: { 每人限用: 1 },
   })
-  const store = await RewardStoreModel.create({
-    organizationId: organization._id,
-    name: '游客中心核销台',
-    active: true,
+  const entryCoupon = await makeCoupon('进入景点礼', '打开三维场景即可领取，可在任意地点出示动态码核销。', 100)
+  const pointCoupon = await makeCoupon('观景台打卡礼', '首次完成观景台打卡后获得。', 100)
+  const allCoupon = await makeCoupon('全部打卡完成礼', '完成整个发布包全部打卡点后获得。', 20)
+  const scriptCoupon = await makeCoupon('抵达山顶事件礼', '命中 Coupon 行为事件“抵达山顶”后获得。', 20)
+  const packageId = new Types.ObjectId()
+  await SceneModel.create({
+    _id: packageId,
+    name: '本地演示发布包',
+    fileKey: 'local-demo.zip',
+    fileUrl: '/local-demo.zip',
+    fileSize: 1,
+    publishedByType: 'Admin',
+    metadata: {
+      rewardCatalog: {
+        version: REWARD_CATALOG_VERSION,
+        packageVersion: 1,
+        generatedAt: new Date().toISOString(),
+        allCheckinsEventId: ALL_CHECKINS_EVENT_ID,
+        scenes: [{
+          sceneId: 'demo-scene',
+          sceneName: '演示三维场景',
+          points: [
+            { eventId: pointEventId('point-1'), nodeId: 'point-1', nodeName: '观景台' },
+            { eventId: pointEventId('point-2'), nodeId: 'point-2', nodeName: '山顶' },
+          ],
+          scripts: [{
+            eventId: scriptEventId('reach-summit'),
+            behaviorId: 'reach-summit',
+            nodeId: 'sign',
+            nodeName: '山顶标识',
+            name: '抵达山顶',
+          }],
+        }],
+      },
+    },
   })
-  const spot = await RewardSpotModel.create({
-    organizationId: organization._id,
-    name: '示例景点',
+  const spot = await SceneSpotModel.create({
+    sceneId: packageId,
+    category: new Types.ObjectId(),
+    title: '本地演示景点',
+    coverImage: 'local-demo',
+    description: '用于验证进入赠券、事件发券和扫码核销的本地景点',
   })
-  const scene = await RewardScenePublicationModel.create({
-    organizationId: organization._id,
+  await SpotCouponConfigModel.create({
     spotId: spot._id,
-    version: 1,
-    checkinPointIds: ['point-1', 'point-2'],
-    namedEvents: [{ key: '抵达观景台', name: '抵达观景台' }],
-    status: 'active',
-    activatedAt: new Date(),
-    settlementStatus: 'not-needed',
+    packageId,
+    catalogVersion: 1,
+    directCouponIds: [entryCoupon._id],
+    eventBindings: [
+      { eventId: pointEventId('point-1'), kind: 'point', displayName: '观景台首次打卡', couponIds: [pointCoupon._id], activeInCurrentPackage: true },
+      { eventId: pointEventId('point-2'), kind: 'point', displayName: '山顶首次打卡', couponIds: [], activeInCurrentPackage: true },
+      { eventId: ALL_CHECKINS_EVENT_ID, kind: 'all-checkins', displayName: '全部打卡完成', couponIds: [allCoupon._id], activeInCurrentPackage: true },
+      { eventId: scriptEventId('reach-summit'), kind: 'script', displayName: '抵达山顶', couponIds: [scriptCoupon._id], activeInCurrentPackage: true },
+    ],
   })
-  spot.activeSceneVersionId = scene._id as any
-  await spot.save()
-  const definition = await RewardCouponDefinitionModel.create({
-    organizationId: organization._id,
-    familyId: new (Types.ObjectId)(),
-    version: 1,
-    title: '全部打卡纪念券',
-    description: '完成全部示例打卡点后领取，可在游客中心兑换指定饮品。',
-    conditions: '仅限本地调试，不可兑换现金。',
-  })
-  const program = await RewardGrantProgramModel.create({
-    organizationId: organization._id,
-    couponDefinitionId: definition._id,
-    name: '本地全部打卡礼',
-    stockLimit: 100,
-    perUserLimit: 1,
-    storeIds: [store._id],
-    validity: { kind: 'relative', days: 30 },
-    status: 'active',
-  })
-  await RewardRuleModel.create([
-    {
-      organizationId: organization._id,
-      spotId: spot._id,
-      sceneVersionId: scene._id,
-      eventKey: ALL_CHECKINS_COMPLETED_EVENT,
-      eventName: '完成全部打卡',
-      programId: program._id,
-      quantity: 1,
-      startsAt: new Date(Date.now() - 60_000),
-      endsAt: new Date(Date.now() + 7 * 86_400_000),
-      status: 'active',
-      version: 1,
-    },
-    {
-      organizationId: organization._id,
-      spotId: spot._id,
-      sceneVersionId: scene._id,
-      eventKey: '抵达观景台',
-      eventName: '抵达观景台',
-      programId: program._id,
-      quantity: 1,
-      startsAt: new Date(Date.now() - 60_000),
-      endsAt: new Date(Date.now() + 7 * 86_400_000),
-      status: 'active',
-      version: 1,
-    },
-  ])
-  console.log('[rewards-dev] seeded local demo', {
-    organizationId: String(organization._id),
+  let testUser: Awaited<ReturnType<typeof getMiniProgramTestSessionUser>> = null
+  for (let attempt = 0; attempt < 50 && !testUser; attempt += 1) {
+    testUser = await getMiniProgramTestSessionUser()
+    if (!testUser) await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  if (testUser) {
+    const input = { spotId: String(spot._id), packageId: String(packageId) }
+    const testUserId = new Types.ObjectId(testUser.id)
+    await reportSceneEntry(testUserId, { ...input, operationId: 'local-dev-entry-0001' })
+    await reportPointCheckin(testUserId, {
+      ...input,
+      eventId: pointEventId('point-1'),
+      nodeId: 'point-1',
+      operationId: 'local-dev-point-0001',
+    })
+    await reportPointCheckin(testUserId, {
+      ...input,
+      eventId: pointEventId('point-2'),
+      nodeId: 'point-2',
+      operationId: 'local-dev-point-0002',
+    })
+  }
+  console.log('[spot-coupons-dev] seeded local demo', {
     spotId: String(spot._id),
-    sceneVersionId: String(scene._id),
-    storeId: String(store._id),
+    packageId: String(packageId),
   })
 }
 
 const stop = async () => {
   await mongoose.disconnect().catch(() => undefined)
+  await new Promise((resolve) => setTimeout(resolve, 300))
   await mongo.stop().catch(() => undefined)
   process.exit(0)
 }

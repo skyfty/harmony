@@ -35,7 +35,6 @@
         </view>
         <text class="wallet-card__description">{{ coupon.description }}</text>
         <text class="wallet-card__expiry">有效期至 {{ formatDate(coupon.expiresAt) }}</text>
-        <text v-if="coupon.status === 'revoked'" class="wallet-card__reason">撤回原因：{{ coupon.revokeReason }}</text>
       </view>
     </view>
   </view>
@@ -48,7 +47,7 @@ import { listRewardWallet, type WalletCoupon } from '@/api/mini/rewards'
 
 const tabs: Array<{ label: string; value: WalletCoupon['status'] | 'all' }> = [
   { label: '可用', value: 'unused' },
-  { label: '已核销', value: 'redeemed' },
+  { label: '已核销', value: 'used' },
   { label: '已失效', value: 'expired' },
   { label: '全部', value: 'all' },
 ]
@@ -61,10 +60,8 @@ const visibleCoupons = computed(() =>
     ? coupons.value
     : coupons.value.filter((coupon) =>
         activeStatus.value === 'expired'
-          ? coupon.status === 'expired' || coupon.status === 'revoked'
-          : activeStatus.value === 'unused'
-            ? coupon.status === 'unused' || coupon.status === 'not-started'
-            : coupon.status === activeStatus.value,
+          ? coupon.status === 'expired'
+          : coupon.status === activeStatus.value,
       ),
 )
 
@@ -73,7 +70,7 @@ function setStatus(value: WalletCoupon['status'] | 'all') {
 }
 
 function statusLabel(status: WalletCoupon['status']): string {
-  return { 'not-started': '尚未生效', unused: '可使用', redeemed: '已核销', expired: '已过期', revoked: '已撤回' }[status]
+  return { unused: '可使用', used: '已核销', expired: '已过期' }[status]
 }
 
 function formatDate(value: string): string {

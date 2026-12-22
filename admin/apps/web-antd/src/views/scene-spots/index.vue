@@ -20,7 +20,8 @@ import { apiURL } from '#/api/request';
 import { $t } from '#/locales';
 
 import { Button, Form, Input, InputNumber, message, Modal, Select, Space, Switch, TreeSelect, Upload, Tooltip, Tabs } from 'ant-design-vue';
-import { EyeOutlined, CommentOutlined, EditOutlined, DeleteOutlined, StarOutlined, FireOutlined, QrcodeOutlined, LinkOutlined } from '@ant-design/icons-vue';
+import { EyeOutlined, CommentOutlined, EditOutlined, DeleteOutlined, StarOutlined, FireOutlined, QrcodeOutlined, LinkOutlined, GiftOutlined } from '@ant-design/icons-vue';
+import SpotCouponConfigModal from './SpotCouponConfigModal.vue';
 
 interface SceneSpotFormModel {
   sceneId: string;
@@ -60,6 +61,8 @@ const previewVisible = ref(false);
 const previewImage = ref('');
 const previewTitle = ref('');
 const wechatQRCodeModalOpen = ref(false);
+const spotCouponModalOpen = ref(false);
+const spotCouponModalSpotId = ref('');
 const wechatQRCodeLoadingRowId = ref<null | string>(null);
 const wechatQRCodeActiveTab = ref('wechat-rule-link');
 const wechatQRCodeValue = ref('');
@@ -853,6 +856,11 @@ onMounted(async () => {
               <QrcodeOutlined />
             </Button>
           </Tooltip>
+          <Tooltip title="卡券配置">
+            <Button v-access:code="'coupon:write'" size="small" type="text" @click="spotCouponModalSpotId = row.id; spotCouponModalOpen = true">
+              <GiftOutlined />
+            </Button>
+          </Tooltip>
           <Tooltip :title="t('page.sceneSpots.index.actions.delete')">
             <Button v-access:code="'sceneSpot:write'" danger size="small" type="text" @click="handleDelete(row)">
               <DeleteOutlined />
@@ -982,6 +990,8 @@ onMounted(async () => {
     <Modal :open="previewVisible" :title="previewTitle" :footer="null" @cancel="previewVisible = false">
       <img alt="preview" style="width: 100%" :src="previewImage" />
     </Modal>
+
+    <SpotCouponConfigModal v-model:open="spotCouponModalOpen" :spot-id="spotCouponModalSpotId" />
 
     <Modal
       :open="wechatQRCodeModalOpen"

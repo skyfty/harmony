@@ -1385,6 +1385,9 @@ export interface CouponDocument extends Document<Types.ObjectId> {
   productId?: Types.ObjectId | null
   usageRules?: Record<string, unknown> | null
   metadata?: Record<string, unknown> | null
+  stockLimit: number
+  grantedCount: number
+  deletedAt?: Date | null
   createdAt: Date
   updatedAt: Date
 }
@@ -1409,6 +1412,19 @@ export interface UserCouponDocument extends Document<Types.ObjectId> {
   claimedAt: Date
   usedAt?: Date | null
   expiresAt?: Date | null
+  usedByUserId?: Types.ObjectId | null
+  snapshot?: {
+    couponId: Types.ObjectId
+    typeId?: Types.ObjectId | null
+    typeName?: string
+    typeCode?: string
+    typeIconUrl?: string
+    title: string
+    description: string
+    validUntil: Date
+    usageRules?: Record<string, unknown> | null
+    metadata?: Record<string, unknown> | null
+  }
   metadata?: Record<string, unknown> | null
   createdAt: Date
   updatedAt: Date

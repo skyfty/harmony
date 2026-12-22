@@ -474,6 +474,8 @@ export interface ProjectExportBundleMetadata {
   breakdown: ProjectExportBundleResourceBreakdown
   largestResources: ProjectExportBundleResourceSummary[]
   sceneSummaries: ProjectExportBundleSceneSummary[]
+  /** Card/coupon event catalog consumed by Admin after this package is bound to a scenic spot. */
+  rewardCatalog?: import('./rewardCatalog').PublishedRewardCatalog
 }
 
 export interface ProjectExportBundleProjectConfig {
@@ -1329,6 +1331,8 @@ export interface PunchBehaviorParams {
 }
 
 export interface CouponBehaviorParams {
+  /** Stable Editor identity used by Admin mappings across republishes. */
+  eventId: string
   /**
    * Server-side event trigger name. Executing the behavior reports this name;
    * no coupon or reward is selected in the scene.

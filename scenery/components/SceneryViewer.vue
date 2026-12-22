@@ -760,7 +760,7 @@
           :key="award.userCouponId"
           class="reward-celebration__award"
         >
-          <text class="reward-celebration__award-title">{{ award.title }} × {{ award.quantity }}</text>
+          <text class="reward-celebration__award-title">{{ award.title }}</text>
           <text class="reward-celebration__award-expiry">有效期至 {{ formatRewardDate(award.expiresAt) }}</text>
         </view>
         <view v-if="rewardNotice.failed.length" class="reward-celebration__misses">
@@ -1839,7 +1839,7 @@ type SceneryProps = {
   /** Host-owned activity transport. The viewer never performs HTTP itself. */
   rewardReporter?: SceneRewardReporter;
   rewardSpotId?: string;
-  rewardSceneVersionId?: string;
+  rewardPackageId?: string;
 };
 
 type WatchSnapshotSavedPayload = {
@@ -1910,12 +1910,11 @@ function formatRewardDate(value: string): string {
   return Number.isFinite(date.getTime()) ? date.toLocaleDateString() : value;
 }
 
-function rewardFailureLabel(reason: 'sold-out' | 'user-limit' | 'inactive' | 'expired'): string {
+function rewardFailureLabel(reason: 'sold-out' | 'expired' | 'unavailable'): string {
   return {
     'sold-out': '已领完',
-    'user-limit': '已达领取上限',
-    inactive: '活动未启用',
-    expired: '活动已结束',
+    expired: '卡券已过期',
+    unavailable: '卡券不可发放',
   }[reason];
 }
 
@@ -27538,17 +27537,18 @@ async function handleExitSceneEvent(): Promise<void> {
 
 async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }>): Promise<void> {
   if (props.rewardReporter && props.rewardSpotId) {
-    if (!props.rewardSceneVersionId) {
+    if (!props.rewardPackageId) {
       acceptRewardOutcome({
         accepted: false,
-        reason: 'scene-version-stale',
+        reason: 'package-stale',
         message: '活动场景尚未就绪，请稍后重试',
       });
       return;
     }
     const outcome = await props.rewardReporter.checkIn({
       spotId: props.rewardSpotId,
-      sceneVersionId: props.rewardSceneVersionId,
+      packageId: props.rewardPackageId,
+      eventId: `point:${event.nodeId}`,
       nodeId: event.nodeId,
       operationId: createRewardOperationId(),
     });
@@ -27625,16 +27625,17 @@ async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
   const node = previewNodeMap.get(event.nodeId);
   const nodeName = typeof node?.name === 'string' ? node.name : '';
 
-  if (props.rewardReporter && props.rewardSpotId && !props.rewardSceneVersionId) {
+  if (props.rewardReporter && props.rewardSpotId && !props.rewardPackageId) {
     acceptRewardOutcome({
       accepted: false,
-      reason: 'scene-version-stale',
+      reason: 'package-stale',
       message: '活动场景尚未就绪，请稍后重试',
     });
-  } else if (props.rewardReporter && props.rewardSpotId && props.rewardSceneVersionId) {
+  } else if (props.rewardReporter && props.rewardSpotId && props.rewardPackageId) {
     const outcome = await props.rewardReporter.reportNamedEvent({
       spotId: props.rewardSpotId,
-      sceneVersionId: props.rewardSceneVersionId,
+      packageId: props.rewardPackageId,
+      eventId: event.eventId,
       eventName,
       source: {
         nodeId: event.nodeId,
@@ -29097,6 +29098,13 @@ async function startRenderIfReady() {
       hasRenderedSceneOnce = true;
       settleScenePresentationInitialization(token);
       emit('loaded');
+      if (props.rewardReporter && props.rewardSpotId && props.rewardPackageId) {
+        void props.rewardReporter.enterScene({
+          spotId: props.rewardSpotId,
+          packageId: props.rewardPackageId,
+          operationId: createRewardOperationId(),
+        }).then(acceptRewardOutcome);
+      }
     } else {
     }
   } catch (initializationError) {

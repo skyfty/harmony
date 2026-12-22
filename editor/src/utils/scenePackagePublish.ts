@@ -73,6 +73,11 @@ import {
 import type { SceneAssetReferenceSummary } from './sceneAssetDiagnostics'
 import { buildSceneAssetReferenceSummaryMap } from './sceneAssetDiagnostics'
 import { stripRetiredSceneComponents } from '@schema/sceneComponentCompatibility'
+import {
+  extractRewardCatalogFromScenes,
+  type RewardCatalogSceneSource,
+} from '@schema/rewardCatalogExtractor'
+import type { PublishedRewardCatalog } from '@schema/rewardCatalog'
 
 interface ScenePackagePublishProjectConfig {
   id: string
@@ -116,6 +121,7 @@ interface ScenePackagePublishScene {
 type ScenePackagePublishPayload = {
   project: ScenePackagePublishProjectConfig
   scenes: ScenePackagePublishScene[]
+  rewardCatalog: PublishedRewardCatalog
   embedAssets: boolean
   updateProgress?: (value: number, message?: string) => void
   reportEvent?: SceneExportEventReporter
@@ -1005,6 +1011,7 @@ function buildProjectExportMetadata(options: {
       files: options.files,
     }),
     sceneSummaries,
+    rewardCatalog: options.rewardCatalog,
   }
 }
 type PublishLocalAssetContext = {
@@ -1455,6 +1462,19 @@ function finalizePublishScenePackageZipState(
   }
 
   const manifestBytes = serializeScenePackageManifest(manifest)
+  const previousCatalogVersion = payload.project.metadata?.rewardCatalog?.packageVersion ?? 0
+  const rewardCatalog = extractRewardCatalogFromScenes(
+    payload.scenes.map((scene) => ({
+      sceneId: scene.id,
+      sceneName: scene.document.name || scene.id,
+      document: {
+        nodes: scene.document.nodes,
+        punchPoints: scene.document.punchPoints,
+      },
+    } satisfies RewardCatalogSceneSource)),
+    previousCatalogVersion + 1,
+    state.createdAt,
+  )
   let projectBytes = jsonBytes(state.projectWithCheckpointTotal)
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const metadata = buildProjectExportMetadata({
@@ -1466,6 +1486,7 @@ function finalizePublishScenePackageZipState(
       project: state.projectWithCheckpointTotal,
       resources: state.resources,
       scenes: payload.scenes,
+      rewardCatalog,
     })
     const nextProject = { ...state.projectWithCheckpointTotal, metadata }
     const nextProjectBytes = jsonBytes(nextProject)

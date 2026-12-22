@@ -419,6 +419,7 @@ export type BehaviorRuntimeEvent =
       sequenceId: string
       behaviorSequenceId: string
       behaviorId: string
+      eventId: string
       eventName: string
       triggeredAt: string
     }
@@ -1400,6 +1401,9 @@ function createCouponEvent(
     sequenceId: state.id,
     behaviorSequenceId: state.behaviorSequenceId,
     behaviorId: behavior.id,
+    eventId: typeof params?.eventId === 'string' && params.eventId.trim().length
+      ? params.eventId.trim()
+      : behavior.id,
     eventName: typeof params?.eventName === 'string' ? params.eventName.trim() : '',
     triggeredAt: new Date().toISOString(),
   }

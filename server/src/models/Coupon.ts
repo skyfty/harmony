@@ -11,6 +11,9 @@ const couponSchema = new Schema<CouponDocument>(
     productId: { type: Schema.Types.ObjectId, ref: 'Product', default: null },
     usageRules: { type: Schema.Types.Mixed, default: null },
     metadata: { type: Schema.Types.Mixed, default: null },
+    stockLimit: { type: Number, required: true, min: 1, default: 1 },
+    grantedCount: { type: Number, required: true, min: 0, default: 0 },
+    deletedAt: { type: Date, default: null },
   },
   {
     timestamps: true,
@@ -29,5 +32,6 @@ couponSchema.index(
   },
 )
 couponSchema.index({ isVisible: 1, validUntil: -1 })
+couponSchema.index({ deletedAt: 1, validUntil: 1 })
 
 export const CouponModel = model<CouponDocument>('Coupon', couponSchema)

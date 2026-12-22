@@ -1,15 +1,33 @@
-# 景区事件发券与核销
+# 景点卡券
 
-本模块用 server 作为发券、库存、卡券归属和核销的唯一事实来源。场景运行时不再持有券 ID，也不能直接请求发券。
+卡券体系只包含 Admin 原有的卡券类型、系统卡券，以及每个景点上的发放配置。没有运营主体、员工、门店、商品自动发券或独立发放方案。
 
-## 本地运行
+## Editor 发布目录
 
-1. 在 `server` 目录运行 `pnpm run dev:local-rewards`。该命令启动带副本集的临时 MongoDB 和正常 Harmony server，不依赖本机安装 MongoDB。首次运行会下载 MongoDB 可执行文件，之后复用缓存。
-2. 启动 Admin 的 Web 开发服务，进入“卡券 → 景区卡券与事件”。开发库已有一个本地演示景区、景点、门店、券种、发放方案和规则。
-3. 启动 tour H5（默认 `http://localhost:8092`）。剧情页面通过 query 中的 `rewardSpotId` 绑定运营景点；未显式传 `rewardSceneVersionId` 时，宿主从 server 获取当前已发布版本。
-4. 卡包地址为 `#/pages/coupons/index`，商家入口为 `#/pages/rewards/merchant`。H5 商家页在开发构建中提供粘贴券码的调试输入；微信真机使用 `uni.scanCode`。
+Coupon 行为保存稳定的 `eventId` 和展示名称。发布场景包时，Editor 在 `project.json.metadata.rewardCatalog` 写入以下事件：
 
-本地命令示例：
+- 每个 Punch 点：`point:<nodeId>`，只在玩家首次成功完成该点时触发。
+- 每个 Coupon 行为：`script:<eventId>`，每次执行都会上报，但玩家已拥有的券不会重复发放。
+- `system:all-checkins-completed`：由整个发布包当前全部有效 Punch 点合成，每个玩家在每个景点终身最多触发一次。
+
+Admin 将发布包关联到景点后，景点列表中的“卡券配置”按钮直接读取该目录。重发包时按稳定事件 ID 合并配置：改名保留关联，删除事件停用并提示，新增事件等待管理员选择卡券。
+
+## 发放
+
+- 每张系统卡券保留原有类型、标题、说明、有效期、可见性、商品关联、使用规则，并增加总库存和已发数量。
+- 景点配置包含“进入三维场景即送”和“事件发放”。一个事件可关联多张券，一张券也可关联多个事件或直接赠送。
+- 玩家每次进入三维场景都会尝试补齐尚未拥有的直接赠券。点事件只在该玩家首次完成该点时触发，Coupon 行为每次执行都可触发，全部完成只触发一次。
+- 每名玩家每张系统卡券最多一份。已拥有会静默跳过；缺货记录失败且以后不补发；部分事件缺货不影响其他券发放。
+- 库存只在实际创建玩家卡券时原子扣减，不因到期、删除或未核销返还。库存不能低于已发数量。
+- 玩家获得时保存券面快照。修改或删除系统卡券只影响未来发放；删除会解除景点配置，但已获得卡券仍可核销至快照有效期。
+
+## 核销
+
+核销不需要商家身份。任何已登录且不是持券人的玩家都可以通过 tour 内扫码或微信原生扫一扫打开 tour，查看脱敏券面后点击确认。server 在事务中检查持券人、核销人、状态和有效期；同一账号不能核销自己的券，并发确认只有一次成功。
+
+可用卡券显示 30 秒轮换的动态码，旧码不能用于新确认。微信原生扫码进入受控 HTTPS 引导页，再由引导页启动 tour；生产环境需要把 `REWARD_SCAN_BRIDGE_URL` 配置到已登记的微信业务域名。
+
+## 本地调试
 
 ```powershell
 pnpm --dir server run dev:local-rewards
@@ -17,35 +35,6 @@ pnpm --dir admin run dev:antd
 pnpm --dir tour run dev:h5
 ```
 
-`dev:local-rewards` 的资料在进程退出后消失，不连接 `.env` 中的正式数据库。
+`dev:local-rewards` 启动真实临时 MongoDB 副本集和 Harmony server，数据在进程退出后清空。Admin 卡券管理位于“卡券 → 卡券列表”，景点卡券配置位于“景点列表 → 卡券配置”。
 
-## 事件与场景
-
-Editor 的 Coupon 行为只有一个“事件触发名称”。场景版本发布到 server 时同时提交打卡点节点 ID 和 Coupon 事件名称。Admin 从当前版本发现这些事件，并把它们与发放方案关联。
-
-- 打卡由宿主调用 `reportCheckIn`，server 记录“玩家＋景点＋点位”的首次事实。
-- Coupon 行为由宿主调用 `reportNamedEvent`；行为序列不等待结果。
-- `system.all-checkins-completed` 只能由 server 产生。一个玩家在一个景点最多形成一次完成事实。
-- 发布新打卡集合时，server 使用生效瞬间的规则快照结算已经满足新集合的玩家。失败可在 Admin 中重试。
-- 规则仅命中到达 server 时有效的版本。新增规则、改券面或增删点位均不追溯已发卡券。
-
-宿主适配器位于 `tour/src/services/rewardReporter.ts` 和 viewer 的对应服务中。`SceneryViewer.vue` 通过 `SceneRewardReporter` 接收结果，不导入 HTTP、登录令牌或服务器地址。
-
-## 动态券码
-
-顾客卡券页调用受登录保护的 `POST /api/mini/rewards/wallet/:id/code`。30 秒随机凭证只以哈希保存在 server，二维码内容是受控 HTTPS 地址，不包含玩家或卡券 ID。
-
-- tour 内扫码把二维码中的随机凭证交给 server 换取 60 秒扫码资格。
-- 微信原生扫码先打开 tour H5 的 `scan-bridge` 页面，再由受控页面启动小程序并携带该随机凭证。
-- 核销确认时再次校验员工、门店、卡券归属、状态、有效期、适用门店和扫码资格，并在一个事务内完成占用。
-- 员工不能核销自己的券；撤销员工或停用门店会立即阻止后续确认。
-
-生产构建必须把 `REWARD_SCAN_BRIDGE_URL` 配置为已在微信业务域名中登记的 tour HTTPS 页面。该页面必须位于微信内可调用小程序启动能力的域名下。不要把它指向静态文件或会记录 query 的第三方统计页面。
-
-## Server 数据结构
-
-`server/src/models/Reward.ts` 保存独立的运营主体、景点、场景发布版本、门店、员工授权、券种版本、发放方案、规则版本、打卡/完成事实、幂等回执、发放记录、卡券快照、券码展示会话、扫码资格和核销记录。旧的 Coupon/UserCoupon 集合不参与新流程，也不做迁移。
-
-写入事件、库存和卡券需要 MongoDB 事务，因此运行数据库必须是副本集。单机本地使用 `dev:local-rewards` 或自行初始化副本集。
-
-`pnpm --dir server run test:rewards` 用内存副本集验证幂等重试、全部打卡、最后一份库存并发、动态码、授权核销和重复核销。
+`pnpm --dir server run test:rewards` 覆盖进入赠券、单点、全部完成、自定义事件、多券缺货、库存补充、已发券快照、重发包和双账号扫码核销。

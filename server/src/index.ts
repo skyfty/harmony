@@ -21,7 +21,6 @@ import { koaBody } from '@/utils/bodyParser'
 import { MultiuserService, setActiveMultiuserService } from '@/services/multiuserService'
 import { ensureCouponProductCategory, ensureSkinProductCategory, ensureTransportProductCategory } from '@/services/productCategoryService'
 import { ensureDefaultSkinCategories } from '@/services/skinCategoryService'
-import { resumePendingRewardSettlements } from '@/services/rewardService'
 
 type HarmonyKoa = Koa<DefaultState, DefaultContext>
 
@@ -42,7 +41,6 @@ async function bootstrap(): Promise<void> {
   await ensureCouponProductCategory()
   await ensureSkinProductCategory()
   await ensureDefaultSkinCategories()
-  await resumePendingRewardSettlements()
 
   const app: HarmonyKoa = new Koa()
   // Trust the reverse proxy so ctx.origin reflects X-Forwarded-* headers.

@@ -1,200 +1,192 @@
 import assert from 'node:assert/strict'
 import mongoose, { Types } from 'mongoose'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { ALL_CHECKINS_COMPLETED_EVENT } from '@harmony/schema/rewardProtocol'
 import {
-  RewardCouponDefinitionModel,
-  RewardGrantProgramModel,
-  RewardOrganizationModel,
-  RewardOwnedCouponModel,
-  RewardRuleModel,
-  RewardScenePublicationModel,
-  RewardSpotModel,
-  RewardStaffAssignmentModel,
-  RewardStaffModel,
-  RewardStoreModel,
-} from '@/models/Reward'
+  ALL_CHECKINS_EVENT_ID,
+  REWARD_CATALOG_VERSION,
+  pointEventId,
+  scriptEventId,
+  type PublishedRewardCatalog,
+} from '@harmony/schema/rewardCatalog'
+import { CouponModel } from '@/models/Coupon'
+import { CouponTypeModel } from '@/models/CouponType'
+import { SceneModel } from '@/models/Scene'
+import { SceneSpotModel } from '@/models/SceneSpot'
+import { SpotCouponConfigModel } from '@/models/SpotCoupon'
+import { UserCouponModel } from '@/models/UserCoupon'
 import {
   exchangeScanToken,
+  getWalletCoupon,
+  listWallet,
   presentCouponCode,
   redeemCoupon,
-  reportCheckIn,
-  reportNamedEvent,
+  reportPointCheckin,
+  reportSceneEntry,
+  reportScriptEvent,
   resolveScanProof,
-} from '@/services/rewardService'
+} from '@/services/spotCouponService'
 
-const mongod = await MongoMemoryReplSet.create({
-  replSet: { count: 1, storageEngine: 'wiredTiger' },
+const mongod = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+let stopping = false
+process.on('uncaughtException', (error) => {
+  if (stopping && error.name === 'MongoNetworkError') return
+  throw error
 })
+process.on('unhandledRejection', (error: any) => {
+  if (stopping && error?.name === 'MongoNetworkError') return
+  throw error
+})
+
+function catalog(version: number, points: Array<[string, string]>): PublishedRewardCatalog {
+  return {
+    version: REWARD_CATALOG_VERSION,
+    packageVersion: version,
+    generatedAt: new Date().toISOString(),
+    allCheckinsEventId: ALL_CHECKINS_EVENT_ID,
+    scenes: [{
+      sceneId: 'scene-demo',
+      sceneName: '演示场景',
+      points: points.map(([nodeId, nodeName]) => ({ eventId: pointEventId(nodeId), nodeId, nodeName })),
+      scripts: [{ eventId: scriptEventId('reach-summit'), behaviorId: 'reach-summit', nodeId: 'sign', nodeName: '山顶标识', name: '抵达山顶' }],
+    }],
+  }
+}
 
 try {
   await mongoose.connect(mongod.getUri())
-  const organization = await RewardOrganizationModel.create({ name: '测试景区', code: 'test' })
-  const store = await RewardStoreModel.create({
-    organizationId: organization._id,
-    name: '测试门店',
-    active: true,
+  const type = await CouponTypeModel.create({ name: '体验券', code: 'experience', enabled: true })
+  const makeCoupon = (title: string, stockLimit: number, validUntil = new Date(Date.now() + 86_400_000)) =>
+    CouponModel.create({ typeId: type._id, title, description: `${title}说明`, validUntil, stockLimit, isVisible: true, usageRules: { 每人限用: 1 } })
+  const couponA = await makeCoupon('进入礼', 1)
+  const couponB = await makeCoupon('单点礼', 2)
+  const couponC = await makeCoupon('全部完成礼', 1)
+  const couponD = await makeCoupon('山顶礼一', 1)
+  const couponE = await makeCoupon('山顶礼二', 1)
+  const couponF = await makeCoupon('新增点礼', 2)
+  const packageId = new Types.ObjectId()
+  await SceneModel.create({
+    _id: packageId,
+    name: '演示发布包',
+    fileKey: 'demo.zip',
+    fileUrl: '/demo.zip',
+    fileSize: 1,
+    publishedByType: 'Admin',
+    metadata: { rewardCatalog: catalog(1, [['p1', '一号点'], ['p2', '二号点']]) },
   })
-  const spot = await RewardSpotModel.create({ organizationId: organization._id, name: '测试景点' })
-  const scene = await RewardScenePublicationModel.create({
-    organizationId: organization._id,
+  const spot = await SceneSpotModel.create({
+    sceneId: packageId,
+    category: new Types.ObjectId(),
+    title: '演示景点',
+    coverImage: 'local-demo',
+    description: '本地卡券集成测试景点',
+  })
+  await SpotCouponConfigModel.create({
     spotId: spot._id,
-    version: 1,
-    checkinPointIds: ['point-a', 'point-b'],
-    namedEvents: [{ key: 'reach-summit', name: '抵达山顶' }],
-    status: 'active',
-    activatedAt: new Date(),
-    settlementStatus: 'not-needed',
+    packageId,
+    catalogVersion: 1,
+    directCouponIds: [couponA._id],
+    eventBindings: [
+      { eventId: pointEventId('p1'), kind: 'point', displayName: '一号点', couponIds: [couponA._id, couponB._id], activeInCurrentPackage: true },
+      { eventId: pointEventId('p2'), kind: 'point', displayName: '二号点', couponIds: [], activeInCurrentPackage: true },
+      { eventId: ALL_CHECKINS_EVENT_ID, kind: 'all-checkins', displayName: '全部打卡完成', couponIds: [couponB._id, couponC._id], activeInCurrentPackage: true },
+      { eventId: scriptEventId('reach-summit'), kind: 'script', displayName: '抵达山顶', couponIds: [couponD._id, couponE._id], activeInCurrentPackage: true },
+    ],
   })
-  spot.activeSceneVersionId = scene._id as Types.ObjectId
-  await spot.save()
-  const definition = await RewardCouponDefinitionModel.create({
-    organizationId: organization._id,
-    familyId: new Types.ObjectId(),
-    version: 1,
-    title: '山顶兑换券',
-    description: '兑换指定饮品一份',
-    conditions: '仅限测试门店',
-  })
-  const program = await RewardGrantProgramModel.create({
-    organizationId: organization._id,
-    couponDefinitionId: definition._id,
-    name: '全部打卡礼',
-    stockLimit: 1,
-    perUserLimit: 1,
-    storeIds: [store._id],
-    validity: { kind: 'relative', days: 7 },
-    status: 'active',
-  })
-  const rule = await RewardRuleModel.create({
-    organizationId: organization._id,
-    spotId: spot._id,
-    sceneVersionId: scene._id,
-    eventKey: ALL_CHECKINS_COMPLETED_EVENT,
-    eventName: '完成全部打卡',
-    programId: program._id,
-    quantity: 1,
-    startsAt: new Date(Date.now() - 60_000),
-    endsAt: new Date(Date.now() + 3_600_000),
-    status: 'active',
-    version: 1,
-  })
-  void rule
+  const user1 = new Types.ObjectId()
+  const user2 = new Types.ObjectId()
+  const user3 = new Types.ObjectId()
+  const user4 = new Types.ObjectId()
+  const spotId = String(spot._id)
+  const packageKey = String(packageId)
 
-  const player = new Types.ObjectId()
-  const first = await reportCheckIn(player, {
-    operationId: 'op-checkin-a-0001',
-    spotId: String(spot._id),
-    sceneVersionId: String(scene._id),
-    nodeId: 'point-a',
-  })
-  assert.equal(first.awarded.length, 0)
-  const replay = await reportCheckIn(player, {
-    operationId: 'op-checkin-a-0001',
-    spotId: String(spot._id),
-    sceneVersionId: String(scene._id),
-    nodeId: 'point-a',
-  })
-  assert.deepEqual(replay, first, 'response-loss retries must replay the original receipt')
+  const entry1 = await reportSceneEntry(user1, { spotId, packageId: packageKey, operationId: 'entry-user1-0001' })
+  assert.equal(entry1.awarded[0]?.title, '进入礼')
+  const entryReplay = await reportSceneEntry(user1, { spotId, packageId: packageKey, operationId: 'entry-user1-0001' })
+  assert.deepEqual(entryReplay, entry1)
+  const entryAgain = await reportSceneEntry(user1, { spotId, packageId: packageKey, operationId: 'entry-user1-0002' })
+  assert.equal(entryAgain.awarded.length, 0)
 
-  const second = await reportCheckIn(player, {
-    operationId: 'op-checkin-b-0001',
-    spotId: String(spot._id),
-    sceneVersionId: String(scene._id),
-    nodeId: 'point-b',
+  const point1 = await reportPointCheckin(user1, {
+    spotId, packageId: packageKey, eventId: pointEventId('p1'), nodeId: 'p1', operationId: 'point-user1-p1-0001',
   })
-  assert.equal(second.awarded.length, 1)
-  assert.equal(await RewardOwnedCouponModel.countDocuments({ userId: player }), 1)
-  assert.equal((await RewardGrantProgramModel.findById(program._id))?.grantedCount, 1)
+  assert.deepEqual(point1.awarded.map((item) => item.title), ['单点礼'])
+  const repeatedPoint = await reportPointCheckin(user1, {
+    spotId, packageId: packageKey, eventId: pointEventId('p1'), nodeId: 'p1', operationId: 'point-user1-p1-0002',
+  })
+  assert.equal(repeatedPoint.awarded.length, 0)
+  const point2 = await reportPointCheckin(user1, {
+    spotId, packageId: packageKey, eventId: pointEventId('p2'), nodeId: 'p2', operationId: 'point-user1-p2-0001',
+  })
+  assert.deepEqual(point2.awarded.map((item) => item.title), ['全部完成礼'])
 
-  const repeated = await reportCheckIn(player, {
-    operationId: 'op-checkin-b-0002',
-    spotId: String(spot._id),
-    sceneVersionId: String(scene._id),
-    nodeId: 'point-b',
+  const script1 = await reportScriptEvent(user1, {
+    spotId, packageId: packageKey, eventId: scriptEventId('reach-summit'), operationId: 'script-user1-0001',
   })
-  assert.equal(repeated.awarded.length, 0)
-  assert.equal(await RewardOwnedCouponModel.countDocuments({ userId: player }), 1)
+  assert.deepEqual(script1.awarded.map((item) => item.title), ['山顶礼一', '山顶礼二'])
+  const scriptAgain = await reportScriptEvent(user1, {
+    spotId, packageId: packageKey, eventId: scriptEventId('reach-summit'), operationId: 'script-user1-0002',
+  })
+  assert.equal(scriptAgain.awarded.length, 0)
 
-  const namedProgram = await RewardGrantProgramModel.create({
-    organizationId: organization._id,
-    couponDefinitionId: definition._id,
-    name: '并发库存测试',
-    stockLimit: 1,
-    perUserLimit: 1,
-    storeIds: [store._id],
-    validity: { kind: 'relative', days: 1 },
-    status: 'active',
+  const entry2 = await reportSceneEntry(user2, { spotId, packageId: packageKey, operationId: 'entry-user2-0001' })
+  assert.equal(entry2.awarded.length, 0)
+  assert.equal(entry2.failed[0]?.reason, 'sold-out')
+  await reportPointCheckin(user2, {
+    spotId, packageId: packageKey, eventId: pointEventId('p1'), nodeId: 'p1', operationId: 'point-user2-p1-0001',
   })
-  await RewardRuleModel.create({
-    organizationId: organization._id,
-    spotId: spot._id,
-    sceneVersionId: scene._id,
-    eventKey: 'reach-summit',
-    eventName: '抵达山顶',
-    programId: namedProgram._id,
-    quantity: 1,
-    startsAt: new Date(Date.now() - 60_000),
-    endsAt: new Date(Date.now() + 3_600_000),
-    status: 'active',
-    version: 1,
+  const point2User2 = await reportPointCheckin(user2, {
+    spotId, packageId: packageKey, eventId: pointEventId('p2'), nodeId: 'p2', operationId: 'point-user2-p2-0001',
   })
-  const concurrentPlayers = [new Types.ObjectId(), new Types.ObjectId()]
-  const results = await Promise.all(concurrentPlayers.map((userId, index) =>
-    reportNamedEvent(userId, {
-      operationId: `op-concurrent-${index}-0001`,
-      spotId: String(spot._id),
-      sceneVersionId: String(scene._id),
-      eventName: '抵达山顶',
-      source: { nodeId: 'summit', behaviorId: 'b', behaviorSequenceId: 's', sequenceId: `s${index}`, action: 'tap' },
-    }),
-  ))
-  assert.equal(results.filter((entry) => entry.awarded.length === 1).length, 1)
-  assert.equal(results.filter((entry) => entry.failed.some((item) => item.reason === 'sold-out')).length, 1)
-  assert.equal((await RewardGrantProgramModel.findById(namedProgram._id))?.grantedCount, 1)
+  assert.equal(point2User2.failed.some((item) => item.title === '全部完成礼' && item.reason === 'sold-out'), true)
+  assert.equal((await CouponModel.findById(couponC._id))?.grantedCount, 1)
 
-  const staffUser = new Types.ObjectId()
-  const staff = await RewardStaffModel.create({ name: '测试店员', status: 'active', boundUserId: staffUser })
-  await RewardStaffAssignmentModel.create({
-    staffId: staff._id,
-    organizationId: organization._id,
-    storeIds: [store._id],
-    active: true,
+  await reportScriptEvent(user2, { spotId, packageId: packageKey, eventId: scriptEventId('reach-summit'), operationId: 'script-user2-0001' })
+  await CouponModel.updateOne({ _id: couponE._id }, { $set: { stockLimit: 2 } })
+  const scriptAfterRestock = await reportScriptEvent(user2, {
+    spotId, packageId: packageKey, eventId: scriptEventId('reach-summit'), operationId: 'script-user2-0002',
   })
-  const owned = await RewardOwnedCouponModel.findOne({ userId: player }).lean()
-  assert.ok(owned)
-  const code = await presentCouponCode(player, String(owned._id))
-  assert.ok(code.token && code.scanUrl)
-  const exchanged = await exchangeScanToken(staffUser, code.token)
-  const preview = await resolveScanProof(staffUser, exchanged.proofCode)
-  assert.equal(preview.allowedStores[0]?.id, String(store._id))
-  const redemption = await redeemCoupon(staffUser, {
-    operationId: 'redeem-operation-0001',
-    proofCode: exchanged.proofCode,
-    storeId: String(store._id),
+  assert.equal(scriptAfterRestock.awarded.some((item) => item.couponId === String(couponE._id)), true)
+  assert.equal((await CouponModel.findById(couponE._id))?.grantedCount, 2)
+
+  await CouponModel.updateOne({ _id: couponA._id }, { $set: { title: '新版进入礼', stockLimit: 2 } })
+  const oldA = await UserCouponModel.findOne({ userId: user1, couponId: couponA._id }).lean()
+  assert.equal(oldA?.snapshot?.title, '进入礼')
+  const entry3 = await reportSceneEntry(user3, { spotId, packageId: packageKey, operationId: 'entry-user3-0001' })
+  assert.equal(entry3.awarded[0]?.title, '新版进入礼')
+
+  // Republishing adds a point. Lifetime completion and already-owned coupons
+  // remain stable; only bindings whose stable IDs survive are used.
+  await SceneModel.updateOne({ _id: packageId }, { $set: { metadata: { rewardCatalog: catalog(2, [['p1', '一号点'], ['p2', '二号点'], ['p3', '三号点']]) } } })
+  await SpotCouponConfigModel.updateOne({ spotId: spot._id }, {
+    $set: { catalogVersion: 2 },
+    $push: { eventBindings: { eventId: pointEventId('p3'), kind: 'point', displayName: '三号点', couponIds: [couponF._id], activeInCurrentPackage: true } },
   })
-  assert.equal(redemption.redeemed, true)
-  const redemptionReplay = await redeemCoupon(staffUser, {
-    operationId: 'redeem-operation-0001',
-    proofCode: exchanged.proofCode,
-    storeId: String(store._id),
+  const newPointForOldUser = await reportPointCheckin(user1, {
+    spotId, packageId: packageKey, eventId: pointEventId('p3'), nodeId: 'p3', operationId: 'point-user1-p3-0001',
   })
-  assert.deepEqual(redemptionReplay, redemption)
+  assert.equal(newPointForOldUser.awarded.some((item) => item.couponId === String(couponC._id)), false)
+  assert.equal(await UserCouponModel.countDocuments({ userId: user1, couponId: couponC._id }), 1)
+
+  const ownerCode = await presentCouponCode(user1, String(oldA?._id))
+  await assert.rejects(() => exchangeScanToken(user1, ownerCode.token), /自己/)
+  const exchanged = await exchangeScanToken(user2, ownerCode.token)
+  const preview = await resolveScanProof(user2, exchanged.proofCode)
+  assert.equal(preview.coupon.title, '进入礼')
+  const redeemed = await redeemCoupon(user2, { operationId: 'redeem-user2-0001', proofCode: exchanged.proofCode })
+  assert.equal(redeemed.redeemed, true)
+  const redeemedAgain = await redeemCoupon(user2, { operationId: 'redeem-user2-0001', proofCode: exchanged.proofCode })
+  assert.deepEqual(redeemedAgain, redeemed)
   await assert.rejects(
-    () => redeemCoupon(staffUser, {
-      operationId: 'redeem-operation-0002',
-      proofCode: exchanged.proofCode,
-      storeId: String(store._id),
-    }),
-    /核销|过期|不可用/,
+    () => redeemCoupon(user4, { operationId: 'redeem-user4-0001', proofCode: exchanged.proofCode }),
+    /核销|过期|不可/,
   )
-  assert.equal((await RewardOwnedCouponModel.findById(owned._id))?.status, 'redeemed')
+  assert.equal((await getWalletCoupon(user1, String(oldA?._id))).status, 'used')
+  assert.ok((await listWallet(user1)).some((item) => item.title === '进入礼'))
 
-  console.log('reward integration checks passed')
+  console.log('spot coupon integration checks passed')
 } finally {
+  stopping = true
   await mongoose.disconnect()
-  // Let the driver's topology monitor observe the intentional disconnect
-  // before the ephemeral mongod processes are stopped.
   await new Promise((resolve) => setTimeout(resolve, 300))
   await mongod.stop()
 }

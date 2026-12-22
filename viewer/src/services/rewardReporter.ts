@@ -1,47 +1,48 @@
 import type {
   RewardReportOutcome,
   SceneCheckinIntent,
+  SceneEntryIntent,
   SceneNamedEventIntent,
   SceneRewardReporter,
 } from '@harmony/schema/rewardProtocol'
 import { miniRequest } from '@harmony/utils/mini-client'
 
-type RewardFailure = Extract<RewardReportOutcome, { accepted: false }>
-
-function failure(error: unknown): RewardFailure {
+function failure(error: unknown): Extract<RewardReportOutcome, { accepted: false }> {
   const message = error instanceof Error ? error.message : '活动服务暂时不可用'
-  const unauthorized = /401|unauthorized|登录/i.test(message)
   return {
     accepted: false,
-    reason: unauthorized ? 'unauthorized' : 'server',
+    reason: /401|unauthorized|登录/i.test(message) ? 'unauthorized' : 'server',
     message,
   }
 }
 
-export async function getViewerRewardContext(spotId: string) {
+export function getViewerRewardContext(spotId: string) {
   return miniRequest<{
     spotId: string
-    sceneVersionId: string
-    version: number
-    checkinPointIds: string[]
-    namedEvents: Array<{ key: string; name: string }>
+    packageId: string
+    packageVersion: number
+    catalogVersion: number
+    events: Array<{ eventId: string; active: boolean }>
   } | null>('/rewards/context', { query: { spotId } })
 }
 
-/** Viewer host adapter: all authentication and HTTP stay outside SceneryViewer. */
+async function report(path: string, intent: unknown): Promise<RewardReportOutcome> {
+  try {
+    return await miniRequest(path, { method: 'POST', body: intent })
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+/** Host-owned transport. SceneryViewer never imports this module. */
 export const viewerRewardReporter: SceneRewardReporter = {
-  async checkIn(intent: SceneCheckinIntent): Promise<RewardReportOutcome> {
-    try {
-      return await miniRequest('/rewards/events/checkins', { method: 'POST', body: intent })
-    } catch (error) {
-      return failure(error)
-    }
+  enterScene(intent: SceneEntryIntent) {
+    return report('/rewards/events/entry', intent)
   },
-  async reportNamedEvent(intent: SceneNamedEventIntent): Promise<RewardReportOutcome> {
-    try {
-      return await miniRequest('/rewards/events/named', { method: 'POST', body: intent })
-    } catch (error) {
-      return failure(error)
-    }
+  checkIn(intent: SceneCheckinIntent) {
+    return report('/rewards/events/points', intent)
+  },
+  reportNamedEvent(intent: SceneNamedEventIntent) {
+    return report('/rewards/events/named', intent)
   },
 }

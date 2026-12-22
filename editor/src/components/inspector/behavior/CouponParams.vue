@@ -11,8 +11,16 @@ const emit = defineEmits<{
 }>()
 
 const params = computed<CouponBehaviorParams>(() => ({
+  eventId: props.modelValue?.eventId ?? '',
   eventName: props.modelValue?.eventName ?? '',
 }))
+
+function createEventId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `coupon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
 
 function emitUpdate(patch: Partial<CouponBehaviorParams>) {
   emit('update:modelValue', {
@@ -32,7 +40,7 @@ function emitUpdate(patch: Partial<CouponBehaviorParams>) {
         maxlength="80"
         autocomplete="off"
         placeholder="例如：抵达观景台"
-        @input="emitUpdate({ eventName: ($event.target as HTMLInputElement).value })"
+        @input="emitUpdate({ eventId: params.eventId || createEventId(), eventName: ($event.target as HTMLInputElement).value })"
       />
       <small>执行此行为时上报 server。发哪些卡券由 Admin 的事件规则决定。</small>
     </label>

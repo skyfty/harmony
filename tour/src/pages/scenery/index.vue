@@ -42,7 +42,7 @@
       :physics-engine="resolvedPhysicsEngine"
       :reward-reporter="rewardReporter"
       :reward-spot-id="rewardSpotId"
-      :reward-scene-version-id="rewardSceneVersionId"
+      :reward-package-id="rewardPackageId"
       @loaded="handleViewerLoaded"
       @error="handleViewerError"
       @punch="handlePunch"
@@ -107,7 +107,7 @@ const packageCacheKey = ref<string>('');
 const scenicTitle = ref<string>('');
 const sceneSpotId = ref<string>('');
 const rewardSpotId = ref<string>('');
-const rewardSceneVersionId = ref<string>('');
+const rewardPackageId = ref<string>('');
 const rewardReporter = createTourRewardReporter();
 const sceneId = ref<string>('');
 const enterAt = ref<number>(0);
@@ -337,7 +337,7 @@ function handleCoupon(payload: CouponEventPayload): void {
 }
 
 function handleRewardFailed(payload: RewardReportFailure): void {
-  if (payload.reason === 'scene-version-stale') {
+  if (payload.reason === 'package-stale') {
     void loadRewardRuntimeContext();
   }
   void uni.showToast({
@@ -352,14 +352,14 @@ function openRewardWallet(): void {
 
 async function loadRewardRuntimeContext(): Promise<void> {
   if (!rewardSpotId.value) {
-    rewardSceneVersionId.value = '';
+    rewardPackageId.value = '';
     return;
   }
   try {
     const context = await getRewardRuntimeContext(rewardSpotId.value);
-    rewardSceneVersionId.value = context?.sceneVersionId ?? '';
+    rewardPackageId.value = context?.packageId ?? '';
   } catch {
-    rewardSceneVersionId.value = '';
+    rewardPackageId.value = '';
   }
 }
 
@@ -550,9 +550,9 @@ onLoad((query: Record<string, unknown> | undefined) => {
       : '';
   sceneSpotId.value = decodeQueryValue(mergedRecord.sceneSpotId);
   sceneId.value = decodeQueryValue(mergedRecord.sceneId);
-  rewardSpotId.value = decodeQueryValue(mergedRecord.rewardSpotId);
-  rewardSceneVersionId.value = decodeQueryValue(mergedRecord.rewardSceneVersionId);
-  if (rewardSpotId.value && !rewardSceneVersionId.value) {
+  rewardSpotId.value = decodeQueryValue(mergedRecord.rewardSpotId) || sceneSpotId.value;
+  rewardPackageId.value = decodeQueryValue(mergedRecord.rewardPackageId);
+  if (rewardSpotId.value && !rewardPackageId.value) {
     void loadRewardRuntimeContext();
   }
   resolvedPhysicsEngine.value = resolvePhysicsEngineFromQuery(mergedRecord.physicsEngine);

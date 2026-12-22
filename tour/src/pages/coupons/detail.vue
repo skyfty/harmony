@@ -16,7 +16,7 @@
         <text class="coupon-hero__description">{{ coupon.description }}</text>
       </view>
       <view v-if="coupon.status === 'unused'" class="code-card">
-        <text class="code-card__label">向店员出示动态券码</text>
+        <text class="code-card__label">向其他玩家出示动态券码</text>
         <image v-if="codeImage" class="code-card__image" :src="codeImage" mode="aspectFit" />
         <view v-else class="code-card__placeholder">{{ codeError || '正在生成安全券码…' }}</view>
         <text class="code-card__countdown">券码每 30 秒更新，截图不能长期使用</text>
@@ -24,10 +24,9 @@
       </view>
       <view class="coupon-facts">
         <view><text class="fact-label">使用期限</text><text>{{ formatDateTime(coupon.expiresAt) }}</text></view>
-        <view><text class="fact-label">领取时间</text><text>{{ formatDateTime(coupon.grantedAt) }}</text></view>
-        <view v-if="coupon.conditions"><text class="fact-label">使用条件</text><text>{{ coupon.conditions }}</text></view>
-        <view v-if="coupon.status === 'redeemed'"><text class="fact-label">核销时间</text><text>{{ formatDateTime(coupon.redeemedAt) }}</text></view>
-        <view v-if="coupon.status === 'revoked'"><text class="fact-label">撤回原因</text><text>{{ coupon.revokeReason }}</text></view>
+        <view><text class="fact-label">领取时间</text><text>{{ formatDateTime(coupon.claimedAt) }}</text></view>
+        <view v-if="usageRuleText"><text class="fact-label">使用规则</text><text>{{ usageRuleText }}</text></view>
+        <view v-if="coupon.status === 'used'"><text class="fact-label">核销时间</text><text>{{ formatDateTime(coupon.usedAt) }}</text></view>
       </view>
     </template>
     <canvas
@@ -39,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import { getCurrentInstance, ref } from 'vue'
+import { computed, getCurrentInstance, ref } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import QRCode from 'qrcode'
 import {
@@ -66,7 +65,7 @@ let pageActive = false
 let displayGeneration = 0
 
 function statusLabel(status: WalletCoupon['status']): string {
-  return { 'not-started': '尚未生效', unused: '可使用', redeemed: '已核销', expired: '已过期', revoked: '已撤回' }[status]
+  return { unused: '可使用', used: '已核销', expired: '已过期' }[status]
 }
 
 function formatDateTime(value: string | null): string {
@@ -76,6 +75,12 @@ function formatDateTime(value: string | null): string {
 function goBack() {
   void uni.navigateBack()
 }
+
+const usageRuleText = computed(() => {
+  const rules = coupon.value?.usageRules
+  if (!rules || typeof rules !== 'object') return ''
+  return Object.entries(rules).map(([key, value]) => `${key}: ${String(value)}`).join('；')
+})
 
 function clearTimers() {
   if (refreshTimer) clearTimeout(refreshTimer)
