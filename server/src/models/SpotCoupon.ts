@@ -12,7 +12,7 @@ const spotCouponConfigSchema = new Schema(
     eventBindings: [
       {
         eventId: { type: String, required: true },
-        kind: { type: String, enum: ['point', 'all-checkins', 'script'], required: true },
+        kind: { type: String, enum: ['all-checkins', 'script'], required: true },
         displayName: { type: String, required: true },
         sceneId: { type: String, default: '' },
         sceneName: { type: String, default: '' },
@@ -70,7 +70,7 @@ const grantRecordSchema = new Schema(
     userId: { type: id, required: true },
     spotId: { type: id, required: true },
     eventId: { type: String, required: true },
-    eventKind: { type: String, enum: ['entry', 'point', 'all-checkins', 'script'], required: true },
+    eventKind: { type: String, enum: ['entry', 'all-checkins', 'script'], required: true },
     couponId: { type: id, required: true },
     userCouponId: { type: id, ref: 'UserCoupon', default: null },
     outcome: {

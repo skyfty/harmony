@@ -306,13 +306,43 @@
           "label": "Hot"
         }
       },
+      "imageEditor": {
+        "actions": {
+          "crop": "Crop again",
+          "replace": "Replace image",
+          "remove": "Remove image"
+        },
+        "cropTitle": {
+          "cover": "Crop cover image",
+          "slide": "Crop slide"
+        },
+        "crop": {
+          "confirm": "Use this crop",
+          "skip": "Skip image",
+          "coverHelp": "The cover image is locked to 1:1 and exported at {width}×{height}. Move or resize the selection to choose the visible area.",
+          "slideHelp": "Slides are locked to 16:9. The maximum output is {width}×{height}; smaller images are not enlarged."
+        },
+        "progress": "Image {current} of {total}",
+        "pending": "Unsaved",
+        "upload": {
+          "cover": "Upload cover",
+          "slide": "Add slides"
+        },
+        "error": {
+          "notImage": "Only image files can be selected",
+          "limit": "Up to {max} images can be uploaded",
+          "coverTooSmall": "The cover source must be at least {width}×{height} to produce a clear crop",
+          "decode": "This image could not be read. Try a different source image.",
+          "export": "Image cropping failed. Try again or use a different source image."
+        }
+      },
       "error": {
         "coverImageSize": "Cover image size must be {width}x{height}",
         "slideImageSize": "Slide images should use a {ratio} ratio, recommended size {width}x{height}"
       },
       "help": {
-        "coverImageSize": "Image must be {width}x{height} to upload",
-        "slideImageSize": "Each slide image should use a {ratio} ratio, recommended size {width}x{height}, up to {max} images",
+        "coverImageSize": "Images are cropped to 1:1 and exported at {width}×{height}. The source must be at least {width}×{height}.",
+        "slideImageSize": "Images are cropped to {ratio} and exported at up to {width}×{height}, with a maximum of {max} images. Click a card to preview. Changes take effect after saving.",
         "location": "You can locate the place by address in Baidu Map first, then paste the coordinates here. Direct lng,lat pasting is also supported, for example 116.33,39.92."
       }
     },

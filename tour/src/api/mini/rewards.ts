@@ -33,7 +33,7 @@ export type RewardRuntimeContext = {
   catalogVersion: number
   events: Array<{
     eventId: string
-    kind: 'point' | 'all-checkins' | 'script'
+    kind: 'all-checkins' | 'script'
     displayName: string
     active: boolean
   }>

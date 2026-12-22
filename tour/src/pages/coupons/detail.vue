@@ -1,39 +1,43 @@
 <template>
-  <view class="coupon-detail">
-    <view class="coupon-detail__head">
-      <button class="back-button" @tap="goBack">‹</button>
-      <text class="coupon-detail__heading">卡券详情</text>
+  <view class="page">
+    <MiniAuthRecovery />
+    <PageHeader title="卡券详情" />
+    <view class="content">
+      <view v-if="errorMessage" class="coupon-state coupon-state--error">
+        <text>{{ errorMessage }}</text>
+        <button class="retry-button" @tap="load">重新加载</button>
+      </view>
+      <view v-else-if="!coupon" class="coupon-state">正在加载…</view>
+      <template v-else>
+        <view class="coupon-hero" :class="`coupon-hero--${coupon.status}`">
+          <view class="coupon-hero__top">
+            <text class="coupon-hero__type">{{ coupon.type?.name || '卡券' }}</text>
+            <text class="coupon-hero__status">{{ statusLabel(coupon.status) }}</text>
+          </view>
+          <text class="coupon-hero__title">{{ coupon.title }}</text>
+          <text class="coupon-hero__description">{{ coupon.description }}</text>
+        </view>
+        <view v-if="coupon.status === 'unused'" class="code-card">
+          <text class="code-card__label">动态券码</text>
+          <image v-if="codeImage" class="code-card__image" :src="codeImage" mode="aspectFit" />
+          <view v-else class="code-card__placeholder">{{ codeError || '正在生成安全券码…' }}</view>
+          <text class="code-card__countdown">每 30 秒更新，截图不能长期使用</text>
+          <text v-if="secondsLeft > 0" class="code-card__seconds">{{ secondsLeft }} 秒后刷新</text>
+        </view>
+        <view class="coupon-facts">
+          <view><text class="fact-label">使用期限</text><text>{{ formatDateTime(coupon.expiresAt) }}</text></view>
+          <view><text class="fact-label">领取时间</text><text>{{ formatDateTime(coupon.claimedAt) }}</text></view>
+          <view v-if="usageRuleText"><text class="fact-label">使用规则</text><text>{{ usageRuleText }}</text></view>
+          <view v-if="coupon.status === 'used'"><text class="fact-label">核销时间</text><text>{{ formatDateTime(coupon.usedAt) }}</text></view>
+        </view>
+      </template>
+      <canvas
+        canvas-id="reward-code-canvas"
+        class="code-canvas"
+        :style="{ width: `${canvasSize}px`, height: `${canvasSize}px` }"
+      />
     </view>
-    <view v-if="errorMessage" class="coupon-state coupon-state--error">
-      <text>{{ errorMessage }}</text>
-      <button @tap="load">重新加载</button>
-    </view>
-    <view v-else-if="!coupon" class="coupon-state">正在加载…</view>
-    <template v-else>
-      <view class="coupon-hero" :class="`coupon-hero--${coupon.status}`">
-        <text class="coupon-hero__status">{{ statusLabel(coupon.status) }}</text>
-        <text class="coupon-hero__title">{{ coupon.title }}</text>
-        <text class="coupon-hero__description">{{ coupon.description }}</text>
-      </view>
-      <view v-if="coupon.status === 'unused'" class="code-card">
-        <text class="code-card__label">向其他玩家出示动态券码</text>
-        <image v-if="codeImage" class="code-card__image" :src="codeImage" mode="aspectFit" />
-        <view v-else class="code-card__placeholder">{{ codeError || '正在生成安全券码…' }}</view>
-        <text class="code-card__countdown">券码每 30 秒更新，截图不能长期使用</text>
-        <text v-if="secondsLeft > 0" class="code-card__seconds">{{ secondsLeft }} 秒后刷新</text>
-      </view>
-      <view class="coupon-facts">
-        <view><text class="fact-label">使用期限</text><text>{{ formatDateTime(coupon.expiresAt) }}</text></view>
-        <view><text class="fact-label">领取时间</text><text>{{ formatDateTime(coupon.claimedAt) }}</text></view>
-        <view v-if="usageRuleText"><text class="fact-label">使用规则</text><text>{{ usageRuleText }}</text></view>
-        <view v-if="coupon.status === 'used'"><text class="fact-label">核销时间</text><text>{{ formatDateTime(coupon.usedAt) }}</text></view>
-      </view>
-    </template>
-    <canvas
-      canvas-id="reward-code-canvas"
-      class="code-canvas"
-      :style="{ width: `${canvasSize}px`, height: `${canvasSize}px` }"
-    />
+    <BottomNav active="coupon" @navigate="handleNavigate" />
   </view>
 </template>
 
@@ -41,6 +45,10 @@
 import { computed, getCurrentInstance, ref } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import QRCode from 'qrcode'
+import BottomNav from '@/components/BottomNav.vue'
+import MiniAuthRecovery from '@/components/MiniAuthRecovery.vue'
+import PageHeader from '@/components/PageHeader.vue'
+import { redirectToNav, type NavKey } from '@/utils/navKey'
 import {
   closeRewardCode,
   getRewardWalletCoupon,
@@ -72,8 +80,8 @@ function formatDateTime(value: string | null): string {
   return value ? new Date(value).toLocaleString('zh-CN') : '—'
 }
 
-function goBack() {
-  void uni.navigateBack()
+function handleNavigate(key: NavKey) {
+  redirectToNav(key)
 }
 
 const usageRuleText = computed(() => {
@@ -198,29 +206,30 @@ onUnload(() => {
 })
 </script>
 
-<style scoped>
-.coupon-detail { min-height: 100vh; padding: 44px 18px 40px; box-sizing: border-box; background: #f4efe5; color: #233144; }
-.coupon-detail__head { display: flex; align-items: center; margin-bottom: 18px; }
-.coupon-detail__heading { margin: 0 auto; padding-right: 50px; font-size: 18px; font-weight: 750; }
-.back-button { width: 40px; height: 40px; margin: 0; padding: 0; border-radius: 50%; border: 0; background: #ffffff; font-size: 28px; line-height: 36px; }
-.coupon-hero { padding: 24px; border-radius: 22px 22px 12px 12px; background: linear-gradient(140deg, #263b56, #16273d); color: white; }
-.coupon-hero--redeemed, .coupon-hero--expired, .coupon-hero--revoked { filter: grayscale(.55); }
+<style scoped lang="scss">
+.page { min-height: 100vh; box-sizing: border-box; padding-bottom: 65px; padding-bottom: calc(65px + constant(safe-area-inset-bottom)); padding-bottom: calc(65px + env(safe-area-inset-bottom)); background: linear-gradient(180deg, #f6f9ff 0%, #ffffff 100%); }
+.content { padding: 14px 16px 20px; }
+.coupon-hero { padding: 20px; border-radius: 18px; background: linear-gradient(135deg, #4f46e5, #6d67ee); color: #ffffff; box-shadow: 0 10px 26px rgba(79, 70, 229, 0.2); }
+.coupon-hero--used, .coupon-hero--expired { filter: grayscale(0.55); }
 .coupon-hero text { display: block; }
-.coupon-hero__status { font-size: 12px; opacity: .78; }
-.coupon-hero__title { margin-top: 8px; font-size: 23px; font-weight: 800; }
-.coupon-hero__description { margin-top: 10px; font-size: 14px; line-height: 1.6; opacity: .88; }
-.code-card { margin-top: -2px; padding: 24px 18px; text-align: center; border-radius: 12px 12px 22px 22px; background: white; box-shadow: 0 12px 34px rgb(49 39 23 / 9%); }
+.coupon-hero__top { display: flex; align-items: center; justify-content: space-between; }
+.coupon-hero__type { font-size: 12px; opacity: 0.82; }
+.coupon-hero__status { padding: 3px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); font-size: 12px; }
+.coupon-hero__title { margin-top: 12px; font-size: 22px; font-weight: 700; }
+.coupon-hero__description { margin-top: 8px; font-size: 13px; line-height: 1.6; opacity: 0.9; }
+.code-card { margin-top: 12px; padding: 20px 16px; text-align: center; border: 1px solid #e6eaf2; border-radius: 18px; background: rgba(255, 255, 255, 0.98); box-shadow: 0 8px 24px rgba(31, 47, 77, 0.06); }
 .code-card__label, .code-card__countdown, .code-card__seconds { display: block; }
-.code-card__label { font-weight: 750; font-size: 16px; }
-.code-card__image, .code-card__placeholder { width: 250px; height: 250px; margin: 16px auto 8px; }
-.code-card__placeholder { display: flex; align-items: center; justify-content: center; border-radius: 12px; background: #f4f4f4; color: #888; }
-.code-card__countdown { color: #7b7469; font-size: 12px; }
-.code-card__seconds { margin-top: 8px; color: #b36a17; font-size: 12px; }
-.coupon-facts { margin-top: 16px; padding: 8px 18px; border-radius: 18px; background: white; }
-.coupon-facts view { padding: 13px 0; border-bottom: 1px solid #eee9df; font-size: 14px; line-height: 1.55; }
+.code-card__label { color: #1a1f2e; font-size: 15px; font-weight: 700; }
+.code-card__image, .code-card__placeholder { width: 240px; height: 240px; margin: 14px auto 8px; }
+.code-card__placeholder { display: flex; align-items: center; justify-content: center; border-radius: 12px; background: #f5f7fb; color: #8a94a6; font-size: 13px; }
+.code-card__countdown { color: #8a94a6; font-size: 12px; }
+.code-card__seconds { margin-top: 7px; color: #4f46e5; font-size: 12px; font-weight: 600; }
+.coupon-facts { margin-top: 12px; padding: 4px 16px; border: 1px solid #e6eaf2; border-radius: 18px; background: rgba(255, 255, 255, 0.98); }
+.coupon-facts view { padding: 12px 0; border-bottom: 1px solid #eef0f4; color: #30384a; font-size: 13px; line-height: 1.55; }
 .coupon-facts view:last-child { border-bottom: 0; }
-.fact-label { display: block; margin-bottom: 4px; color: #8b8376; font-size: 12px; }
-.coupon-state { padding: 80px 20px; text-align: center; }
-.coupon-state--error { color: #a23b32; }
+.fact-label { display: block; margin-bottom: 4px; color: #8a94a6; font-size: 12px; }
+.coupon-state { padding: 64px 20px; text-align: center; color: #8a94a6; font-size: 13px; }
+.coupon-state--error { color: #d14343; }
+.retry-button { width: auto; margin: 14px auto 0; padding: 0 18px; border: 1px solid #d9deea; border-radius: 999px; background: #ffffff; color: #4f46e5; font-size: 13px; }
 .code-canvas { position: fixed; left: -9999px; top: -9999px; }
 </style>

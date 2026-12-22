@@ -632,7 +632,6 @@ import {
 	resolveViewerRenderOptimizationBudget,
 	type ViewerRenderOptimizationBudget,
 } from '../../../scenery/common/utils/viewerRenderOptimization'
-import { grantCouponById, listCouponCatalog, type CouponSceneItem } from '@harmony/utils'
 import type {
 	GuideboardComponentProps,
 	CharacterControllerComponentProps,
@@ -647,10 +646,7 @@ import type {
 	SteerComponentProps,
 } from '@schema/components'
 import {
-	COUPON_COMPONENT_TYPE,
 	couponComponentDefinition,
-	parseCouponComponentSpec,
-	type CouponComponentSpec,
 } from '@schema/components/definitions/couponComponent'
 import { setBoundingBoxFromObject } from '@/components/editor/sceneUtils'
 import {
@@ -3925,120 +3921,6 @@ function rebuildPreviewNodeMap(document: SceneJsonExportDocument | null | undefi
 	syncStoredPunchedNodeIdsForScene(document?.id ?? null)
 }
 
-type CouponNodeVisibilityEntry = {
-	couponId: string
-	hideExpired: boolean
-	hideOwned: boolean
-	rawJson: string
-	spec: CouponComponentSpec
-}
-
-function resolveCouponNodeEntry(node: SceneNode | null | undefined): CouponNodeVisibilityEntry | null {
-	if (!node) {
-		return null
-	}
-	const component = node.components?.[COUPON_COMPONENT_TYPE] as
-		| SceneNodeComponentState<{
-			couponJson?: unknown
-			hideExpired?: unknown
-			hideOwned?: unknown
-		}>
-		| undefined
-	const rawJson = typeof component?.props?.couponJson === 'string' ? component.props.couponJson : ''
-	const spec = parseCouponComponentSpec(rawJson)
-	if (!spec) {
-		return null
-	}
-	return {
-		couponId: spec.id,
-		hideExpired: component?.props?.hideExpired === true,
-		hideOwned: component?.props?.hideOwned === true,
-		rawJson,
-		spec,
-	}
-}
-
-function collectCouponIdsFromDocument(document: SceneJsonExportDocument | null | undefined): string[] {
-	if (!document) {
-		return []
-	}
-	const couponIds = new Set<string>()
-	if (Array.isArray(document.couponIds)) {
-		document.couponIds.forEach((value) => {
-			const trimmed = typeof value === 'string' ? value.trim() : ''
-			if (trimmed) {
-				couponIds.add(trimmed)
-			}
-		})
-	}
-	const stack: SceneNode[] = Array.isArray(document.nodes) ? [...document.nodes] : []
-	while (stack.length) {
-		const current = stack.pop()
-		if (!current) {
-			continue
-		}
-		const entry = resolveCouponNodeEntry(current)
-		if (entry?.couponId) {
-			couponIds.add(entry.couponId)
-		}
-		if (Array.isArray(current.children) && current.children.length) {
-			stack.push(...current.children)
-		}
-	}
-	return Array.from(couponIds)
-}
-
-function pruneCouponNodes(
-	nodes: SceneNode[] | null | undefined,
-	couponMap: Map<string, CouponSceneItem>,
-): SceneNode[] {
-	if (!Array.isArray(nodes) || !nodes.length) {
-		return []
-	}
-	const nextNodes: SceneNode[] = []
-	nodes.forEach((node) => {
-		const entry = resolveCouponNodeEntry(node)
-		if (entry) {
-			const coupon = couponMap.get(entry.couponId) ?? null
-			const validUntil = entry.spec.validUntil ? new Date(entry.spec.validUntil) : null
-			const expired = coupon?.status === 'expired' || Boolean(validUntil && Number.isFinite(validUntil.getTime()) && validUntil.getTime() <= Date.now())
-			const owned = Boolean(coupon?.owned)
-			if ((entry.hideExpired && expired) || (entry.hideOwned && owned)) {
-				return
-			}
-		}
-		if (Array.isArray(node.children) && node.children.length) {
-			node.children = pruneCouponNodes(node.children, couponMap)
-		}
-		nextNodes.push(node)
-	})
-	return nextNodes
-}
-
-async function prepareCouponSceneDocument(document: SceneJsonExportDocument): Promise<SceneJsonExportDocument> {
-	const couponIds = collectCouponIdsFromDocument(document)
-	if (!couponIds.length) {
-		return document
-	}
-	let couponMap = new Map<string, CouponSceneItem>()
-	try {
-		const coupons = await listCouponCatalog({ couponIds })
-		const couponList = Array.isArray(coupons) ? coupons : []
-		couponMap = new Map(couponList.map((item) => [item.id, item]))
-	} catch (error) {
-		console.warn('[ScenePreviewView] Failed to load coupon catalog for scene visibility', error)
-	}
-	if (!couponMap.size) {
-		return document
-	}
-	const nextDocument = typeof structuredClone === 'function'
-		? structuredClone(document)
-		: JSON.parse(JSON.stringify(document)) as SceneJsonExportDocument
-	nextDocument.nodes = pruneCouponNodes(nextDocument.nodes, couponMap)
-	nextDocument.couponIds = couponIds
-	return nextDocument
-}
-
 function resolveParentNodeId(nodeId: string): string | null {
 	return resolveSceneParentNodeId(previewParentMap, nodeId)
 }
@@ -4635,34 +4517,14 @@ function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }
 }
 
 async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'coupon' }>): Promise<void> {
-	const targetNodeId = (event.targetNodeId ?? event.nodeId).trim()
-	if (!targetNodeId) {
-		return
-	}
-	const targetNode = resolveNodeById(targetNodeId)
-	const entry = resolveCouponNodeEntry(targetNode)
-	if (!entry) {
-		return
-	}
-
-	try {
-		await grantCouponById(entry.couponId, {
-			sceneId: currentDocument?.id?.trim() || undefined,
-			sceneName: currentDocument?.name?.trim() || undefined,
-			nodeId: targetNodeId,
-			couponJson: entry.rawJson,
-			triggeredAt: event.triggeredAt,
-			source: 'scene-preview',
-			metadata: {
-				behaviorId: event.behaviorId,
-				behaviorSequenceId: event.behaviorSequenceId,
-				sequenceId: event.sequenceId,
-				action: event.action,
-			},
-		})
-	} catch (error) {
-		console.warn('[ScenePreviewView] Failed to grant coupon', error)
-	}
+	// Preview is authoring-only: it reports the semantic Coupon event locally
+	// and never talks to the reward server or selects a coupon.
+	console.info('[ScenePreview] Coupon event', {
+		eventId: event.eventId,
+		eventName: event.eventName,
+		nodeId: event.nodeId,
+		behaviorId: event.behaviorId,
+	})
 }
 
 function resolveVehicleAncestorNodeId(nodeId: string | null): string | null {
@@ -13438,7 +13300,6 @@ async function buildPreviewRuntimeDocument(
 		sourceDocument?: StoredSceneDocument | SceneJsonExportDocument | null
 	} = {},
 ): Promise<SceneJsonExportDocument> {
-	document = await prepareCouponSceneDocument(document)
 	const preparedRuntime = await prepareRuntimeGroundSceneDocument(document)
 	const runtimeDocument = preparedRuntime.document
 	const defaultSteerNodeId = resolveDefaultSteerBinding(document)
@@ -21200,7 +21061,6 @@ async function updateScene(document: SceneJsonExportDocument) {
 	resetProtagonistPoseState()
 	resetCharacterFollowCameraState()
 	clearRuntimePrefabPreviewRoots()
-	document = await prepareCouponSceneDocument(document)
 	await syncScenePreviewGroundChunkManifest(document)
 	await hydrateScenePreviewCompiledGroundPackage(document)
 

@@ -86,8 +86,6 @@ try {
     catalogVersion: 1,
     directCouponIds: [couponA._id],
     eventBindings: [
-      { eventId: pointEventId('p1'), kind: 'point', displayName: '一号点', couponIds: [couponA._id, couponB._id], activeInCurrentPackage: true },
-      { eventId: pointEventId('p2'), kind: 'point', displayName: '二号点', couponIds: [], activeInCurrentPackage: true },
       { eventId: ALL_CHECKINS_EVENT_ID, kind: 'all-checkins', displayName: '全部打卡完成', couponIds: [couponB._id, couponC._id], activeInCurrentPackage: true },
       { eventId: scriptEventId('reach-summit'), kind: 'script', displayName: '抵达山顶', couponIds: [couponD._id, couponE._id], activeInCurrentPackage: true },
     ],
@@ -109,7 +107,7 @@ try {
   const point1 = await reportPointCheckin(user1, {
     spotId, packageId: packageKey, eventId: pointEventId('p1'), nodeId: 'p1', operationId: 'point-user1-p1-0001',
   })
-  assert.deepEqual(point1.awarded.map((item) => item.title), ['单点礼'])
+  assert.equal(point1.awarded.length, 0)
   const repeatedPoint = await reportPointCheckin(user1, {
     spotId, packageId: packageKey, eventId: pointEventId('p1'), nodeId: 'p1', operationId: 'point-user1-p1-0002',
   })
@@ -117,7 +115,7 @@ try {
   const point2 = await reportPointCheckin(user1, {
     spotId, packageId: packageKey, eventId: pointEventId('p2'), nodeId: 'p2', operationId: 'point-user1-p2-0001',
   })
-  assert.deepEqual(point2.awarded.map((item) => item.title), ['全部完成礼'])
+  assert.deepEqual(point2.awarded.map((item) => item.title), ['单点礼', '全部完成礼'])
 
   const script1 = await reportScriptEvent(user1, {
     spotId, packageId: packageKey, eventId: scriptEventId('reach-summit'), operationId: 'script-user1-0001',
@@ -137,6 +135,7 @@ try {
   const point2User2 = await reportPointCheckin(user2, {
     spotId, packageId: packageKey, eventId: pointEventId('p2'), nodeId: 'p2', operationId: 'point-user2-p2-0001',
   })
+  assert.equal(point2User2.awarded.some((item) => item.title === '单点礼'), true)
   assert.equal(point2User2.failed.some((item) => item.title === '全部完成礼' && item.reason === 'sold-out'), true)
   assert.equal((await CouponModel.findById(couponC._id))?.grantedCount, 1)
 
@@ -159,7 +158,6 @@ try {
   await SceneModel.updateOne({ _id: packageId }, { $set: { metadata: { rewardCatalog: catalog(2, [['p1', '一号点'], ['p2', '二号点'], ['p3', '三号点']]) } } })
   await SpotCouponConfigModel.updateOne({ spotId: spot._id }, {
     $set: { catalogVersion: 2 },
-    $push: { eventBindings: { eventId: pointEventId('p3'), kind: 'point', displayName: '三号点', couponIds: [couponF._id], activeInCurrentPackage: true } },
   })
   const newPointForOldUser = await reportPointCheckin(user1, {
     spotId, packageId: packageKey, eventId: pointEventId('p3'), nodeId: 'p3', operationId: 'point-user1-p3-0001',

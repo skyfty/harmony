@@ -47,7 +47,7 @@ type OperationContext = {
   userId: Types.ObjectId
   spotId: Types.ObjectId
   eventId: string
-  eventKind: 'entry' | 'point' | 'all-checkins' | 'script'
+  eventKind: 'entry' | 'all-checkins' | 'script'
   acceptedAt: Date
 }
 
@@ -130,7 +130,7 @@ export function readPublishedRewardCatalog(metadata: unknown): PublishedRewardCa
 
 export type CatalogEventView = {
   eventId: string
-  kind: 'point' | 'all-checkins' | 'script'
+  kind: 'all-checkins' | 'script'
   displayName: string
   sceneId: string
   sceneName: string
@@ -143,21 +143,6 @@ export function catalogEventViews(catalog: PublishedRewardCatalog): CatalogEvent
   const views: CatalogEventView[] = []
   const allPoints = catalog.scenes.flatMap((scene) =>
     scene.points.map((point) => ({ ...point, scene })))
-  for (const point of allPoints) {
-    const displayName = point.nodeName && point.nodeName !== point.nodeId
-      ? `${point.scene.sceneName} · ${point.nodeName}`
-      : `${point.scene.sceneName} · ${point.nodeId}`
-    views.push({
-      eventId: point.eventId,
-      kind: 'point',
-      displayName,
-      sceneId: point.scene.sceneId,
-      sceneName: point.scene.sceneName,
-      nodeId: point.nodeId,
-      nodeName: point.nodeName,
-      active: true,
-    })
-  }
   views.push({
     eventId: ALL_CHECKINS_EVENT_ID,
     kind: 'all-checkins',
@@ -461,7 +446,6 @@ export async function reportPointCheckin(
     if (!point) throw new SpotCouponError(400, 'invalid_event', '当前发布包没有该打卡点')
     const collector = emptyCollector()
     const acceptedAt = new Date()
-    let firstPointCompletion = false
     const existing = await SpotPointFactModel.findOne({ userId, spotId, pointEventId: eventId })
       .session(session)
       .lean()
@@ -472,18 +456,6 @@ export async function reportPointCheckin(
         pointEventId: eventId,
         acceptedAt,
       }], { session })
-      firstPointCompletion = true
-    }
-    if (firstPointCompletion) {
-      const couponIds = await findCouponBindings(spotId, packageId, eventId, session)
-      await grantConfiguredCoupons({
-        operationId: operation,
-        userId,
-        spotId,
-        eventId,
-        eventKind: 'point',
-        acceptedAt,
-      }, couponIds, session, collector)
     }
     const progress = await checkinProgress(userId, spotId, loaded.catalog, session)
     const currentIds = new Set((await SpotPointFactModel.find({

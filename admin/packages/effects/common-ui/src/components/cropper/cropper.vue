@@ -11,6 +11,8 @@ const props = defineProps<{
   img: string;
   /** 容器宽度（默认500） */
   width?: number;
+  /** 导出画布使用的像素比；默认跟随设备像素比 */
+  pixelRatio?: number;
 }>();
 
 const CROPPER_CONSTANTS = {
@@ -619,7 +621,7 @@ const getCropImage = async (
   if (originalCropWidth <= 0 || originalCropHeight <= 0) return;
 
   // 6. 处理高清屏适配（解决Retina屏模糊）
-  const dpr = window.devicePixelRatio || 1;
+    const dpr = props.pixelRatio ?? (window.devicePixelRatio || 1);
 
   // 最终画布尺寸（优先使用传入的目标尺寸，无则用原始裁剪尺寸）
   const finalWidth = targetWidth ? Math.max(1, targetWidth) : originalCropWidth;

@@ -1,121 +1,60 @@
 <script setup lang="ts">
 import type { FormInstance } from 'ant-design-vue';
-import type { CouponTypeItem } from '#/api';
-
 import { computed, reactive, ref } from 'vue';
-import { useI18n } from 'vue-i18n';
-
+import { Button, Form, Input, InputNumber, message, Modal, Space, Switch, Tag, Tooltip } from 'ant-design-vue';
+import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue';
 import { useVbenVxeGrid } from '#/adapter/vxe-table';
 import {
-  createCouponTypeApi,
-  deleteCouponTypeApi,
-  listCouponTypesApi,
-  updateCouponTypeApi,
-} from '#/api';
-
-import {
-  Button,
-  Form,
-  Input,
-  InputNumber,
-  message,
-  Modal,
-  Space,
-  Switch,
-  Tooltip,
-} from 'ant-design-vue';
-import { EditOutlined, DeleteOutlined } from '@ant-design/icons-vue';
-
-interface CouponTypeFormModel {
-  name: string;
-  code: string;
-  iconUrl: string;
-  sort: number;
-  enabled: boolean;
-}
+  createCouponType, deleteCouponType, listCouponTypes, updateCouponType,
+  type CouponTypeItem,
+} from '#/api/core/spotCoupons';
 
 const modalOpen = ref(false);
 const submitting = ref(false);
-const editingId = ref<null | string>(null);
+const editingId = ref<string | null>(null);
 const formRef = ref<FormInstance>();
-
-const formModel = reactive<CouponTypeFormModel>({
-  name: '',
-  code: '',
-  iconUrl: '',
-  sort: 0,
-  enabled: true,
-});
-
-const { t } = useI18n();
-const modalTitle = computed(() => (editingId.value ? t('page.coupons.types.modal.edit') : t('page.coupons.types.modal.create')));
+const formModel = reactive({ name: '', code: '', iconUrl: '', sort: 0, enabled: true });
+const modalTitle = computed(() => editingId.value ? '编辑卡券类型' : '新增卡券类型');
 
 function resetForm() {
-  formModel.name = '';
-  formModel.code = '';
-  formModel.iconUrl = '';
-  formModel.sort = 0;
-  formModel.enabled = true;
+  Object.assign(formModel, { name: '', code: '', iconUrl: '', sort: 0, enabled: true });
 }
-
 function openCreate() {
   editingId.value = null;
   resetForm();
   modalOpen.value = true;
 }
-
 function openEdit(row: CouponTypeItem) {
   editingId.value = row.id;
-  formModel.name = row.name;
-  formModel.code = row.code;
-  formModel.iconUrl = row.iconUrl || '';
-  formModel.sort = row.sort || 0;
-  formModel.enabled = row.enabled !== false;
+  Object.assign(formModel, { name: row.name, code: row.code, iconUrl: row.iconUrl || '', sort: row.sort || 0, enabled: row.enabled });
   modalOpen.value = true;
 }
-
 async function submit() {
-  const form = formRef.value;
-  if (!form) {
-    return;
-  }
-  await form.validate();
+  await formRef.value?.validate();
   submitting.value = true;
   try {
+    const payload = { ...formModel, name: formModel.name.trim(), code: formModel.code.trim().toLowerCase(), iconUrl: formModel.iconUrl.trim() };
     if (editingId.value) {
-      await updateCouponTypeApi(editingId.value, {
-        name: formModel.name.trim(),
-        code: formModel.code.trim().toLowerCase(),
-        iconUrl: formModel.iconUrl.trim(),
-        sort: formModel.sort,
-        enabled: formModel.enabled,
-      });
-      message.success(t('page.coupons.types.message.updateSuccess'));
+      await updateCouponType(editingId.value, payload);
+      message.success('卡券类型已更新');
     } else {
-      await createCouponTypeApi({
-        name: formModel.name.trim(),
-        code: formModel.code.trim().toLowerCase(),
-        iconUrl: formModel.iconUrl.trim(),
-        sort: formModel.sort,
-        enabled: formModel.enabled,
-      });
-      message.success(t('page.coupons.types.message.createSuccess'));
+      await createCouponType(payload);
+      message.success('卡券类型已创建');
     }
     modalOpen.value = false;
-    gridApi.reload();
+    await gridApi.query();
   } finally {
     submitting.value = false;
   }
 }
-
 function handleDelete(row: CouponTypeItem) {
   Modal.confirm({
-    title: t('page.coupons.types.confirm.delete.title', { name: row.name }),
-    content: t('page.coupons.types.confirm.delete.content'),
+    title: `确认删除“${row.name}”？`,
+    content: '仍有卡券模板使用该类型时不能删除。',
     okType: 'danger',
     onOk: async () => {
-      await deleteCouponTypeApi(row.id);
-      message.success(t('page.coupons.types.message.deleteSuccess'));
+      await deleteCouponType(row.id);
+      message.success('卡券类型已删除');
       await gridApi.query();
     },
   });
@@ -124,60 +63,45 @@ function handleDelete(row: CouponTypeItem) {
 const [Grid, gridApi] = useVbenVxeGrid<CouponTypeItem>({
   formOptions: {
     schema: [
+      { component: 'Input', fieldName: 'keyword', label: '关键词', componentProps: { allowClear: true, placeholder: '名称或编码' } },
       {
-        component: 'Input',
-        fieldName: 'keyword',
-        label: t('page.coupons.types.form.keyword.label'),
-        componentProps: { allowClear: true, placeholder: t('page.coupons.types.form.keyword.placeholder') },
+        component: 'Select',
+        fieldName: 'enabled',
+        label: '状态',
+        componentProps: {
+          allowClear: true,
+          options: [{ label: '启用', value: true }, { label: '停用', value: false }],
+        },
       },
     ],
   },
   gridOptions: {
     border: true,
     columns: [
-      { field: 'name', minWidth: 180, title: t('page.coupons.types.table.name') },
-      { field: 'code', minWidth: 140, title: t('page.coupons.types.table.code') },
-      { field: 'iconUrl', minWidth: 280, title: t('page.coupons.types.table.iconUrl') },
-      { field: 'sort', minWidth: 100, title: t('page.coupons.types.table.sort') },
-      {
-        field: 'enabled',
-        minWidth: 100,
-        title: t('page.coupons.types.table.enabled'),
-        slots: { default: 'enabled' },
-      },
-      {
-        field: 'updatedAt',
-        minWidth: 180,
-        formatter: 'formatDateTime',
-        title: t('page.coupons.types.table.updatedAt'),
-      },
-      {
-        align: 'left',
-        field: 'actions',
-        fixed: 'right',
-        minWidth: 180,
-        slots: { default: 'actions' },
-        title: t('page.coupons.types.table.actions'),
-      },
+      { field: 'name', title: '类型名称', minWidth: 180, slots: { default: 'name' } },
+      { field: 'code', title: '类型编码', minWidth: 150 },
+      { field: 'sort', title: '排序', minWidth: 90, sortable: true },
+      { field: 'enabled', title: '状态', minWidth: 100, slots: { default: 'enabled' } },
+      { field: 'updatedAt', title: '更新时间', minWidth: 180, formatter: 'formatDateTime' },
+      { align: 'left', fixed: 'right', field: 'actions', title: '操作', minWidth: 150, slots: { default: 'actions' } },
     ],
+    pagerConfig: { pageSize: 20 },
     proxyConfig: {
       ajax: {
-        query: async ({}, formValues: Record<string, any>) => {
-          const list = await listCouponTypesApi({ keyword: formValues.keyword });
-          return {
-            items: list || [],
-            total: (list || []).length,
-          };
+        query: async ({ page }: any, formValues: Record<string, any>) => {
+          const keyword = String(formValues.keyword || '').trim().toLowerCase();
+          const all = await listCouponTypes();
+          const filtered = all.filter((item) => {
+            if (keyword && !item.name.toLowerCase().includes(keyword) && !item.code.toLowerCase().includes(keyword)) return false;
+            if (formValues.enabled !== undefined && formValues.enabled !== null && item.enabled !== formValues.enabled) return false;
+            return true;
+          });
+          const start = (page.currentPage - 1) * page.pageSize;
+          return { items: filtered.slice(start, start + page.pageSize), total: filtered.length };
         },
       },
     },
-    toolbarConfig: {
-      refresh: true,
-      search: true,
-    },
-    pagerConfig: {
-      pageSize: 50,
-    },
+    toolbarConfig: { custom: true, refresh: true, search: true, zoom: true },
   },
 });
 </script>
@@ -186,55 +110,31 @@ const [Grid, gridApi] = useVbenVxeGrid<CouponTypeItem>({
   <div class="p-5">
     <Grid>
       <template #toolbar-actions>
-        <Button v-access:code="'coupon:write'" type="primary" @click="openCreate">{{ t('page.coupons.types.toolbar.create') }}</Button>
+        <Button v-access:code="'coupon:write'" type="primary" @click="openCreate">新增卡券类型</Button>
       </template>
-
-      <template #enabled="{ row }">
-        <Switch :checked="row.enabled" disabled />
+      <template #name="{ row }">
+        <Tag v-if="row.code === 'ticket'" color="blue">门票</Tag>
+        <Tag v-else-if="row.code === 'souvenir'" color="purple">纪念品</Tag>
+        <Tag v-else-if="row.code === 'photo'" color="cyan">拍照</Tag>
+        <Tag v-else-if="row.code === 'discount'" color="orange">减免</Tag>
+        <span class="ml-1 font-medium">{{ row.name }}</span>
       </template>
-
+      <template #enabled="{ row }"><Tag :color="row.enabled ? 'green' : 'default'">{{ row.enabled ? '启用' : '停用' }}</Tag></template>
       <template #actions="{ row }">
         <Space>
-          <Tooltip :title="t('page.coupons.types.actions.edit')">
-            <Button v-access:code="'coupon:write'" size="small" type="text" @click="openEdit(row)">
-              <EditOutlined />
-            </Button>
-          </Tooltip>
-          <Tooltip :title="t('page.coupons.types.actions.delete')">
-            <Button v-access:code="'coupon:write'" danger size="small" type="text" @click="handleDelete(row)">
-              <DeleteOutlined />
-            </Button>
-          </Tooltip>
+          <Tooltip title="编辑"><Button v-access:code="'coupon:write'" size="small" type="text" @click="openEdit(row)"><EditOutlined /></Button></Tooltip>
+          <Tooltip title="删除"><Button v-access:code="'coupon:write'" danger size="small" type="text" @click="handleDelete(row)"><DeleteOutlined /></Button></Tooltip>
         </Space>
       </template>
     </Grid>
 
-    <Modal
-      :open="modalOpen"
-      :title="modalTitle"
-      :confirm-loading="submitting"
-      :ok-text="t('page.coupons.types.modal.ok')"
-      :cancel-text="t('page.coupons.types.modal.cancel')"
-      destroy-on-close
-      @cancel="() => (modalOpen = false)"
-      @ok="submit"
-    >
+    <Modal :open="modalOpen" :title="modalTitle" :confirm-loading="submitting" ok-text="保存" cancel-text="取消" destroy-on-close @cancel="modalOpen = false" @ok="submit">
       <Form ref="formRef" :model="formModel" :label-col="{ span: 6 }" :wrapper-col="{ span: 17 }">
-        <Form.Item :label="t('page.coupons.types.formFields.name.label')" name="name" :rules="[{ required: true, message: t('page.coupons.types.formFields.name.required') }]">
-          <Input v-model:value="formModel.name" allow-clear />
-        </Form.Item>
-        <Form.Item :label="t('page.coupons.types.formFields.code.label')" name="code" :rules="[{ required: true, message: t('page.coupons.types.formFields.code.required') }]">
-          <Input v-model:value="formModel.code" allow-clear :placeholder="t('page.coupons.types.formFields.code.placeholder')" />
-        </Form.Item>
-        <Form.Item :label="t('page.coupons.types.formFields.iconUrl.label')" name="iconUrl">
-          <Input v-model:value="formModel.iconUrl" allow-clear :placeholder="t('page.coupons.types.formFields.iconUrl.placeholder')" />
-        </Form.Item>
-        <Form.Item :label="t('page.coupons.types.formFields.sort.label')" name="sort">
-          <InputNumber v-model:value="formModel.sort" style="width: 100%" />
-        </Form.Item>
-        <Form.Item :label="t('page.coupons.types.formFields.enabled.label')" name="enabled">
-          <Switch v-model:checked="formModel.enabled" />
-        </Form.Item>
+        <Form.Item label="类型名称" name="name" :rules="[{ required: true, message: '请输入类型名称' }]"><Input v-model:value="formModel.name" allow-clear /></Form.Item>
+        <Form.Item label="类型编码" name="code" :rules="[{ required: true, message: '请输入类型编码' }]"><Input v-model:value="formModel.code" allow-clear placeholder="例如 ticket" /></Form.Item>
+        <Form.Item label="图标 URL"><Input v-model:value="formModel.iconUrl" allow-clear /></Form.Item>
+        <Form.Item label="排序"><InputNumber v-model:value="formModel.sort" :min="0" style="width: 100%" /></Form.Item>
+        <Form.Item label="启用"><Switch v-model:checked="formModel.enabled" /></Form.Item>
       </Form>
     </Modal>
   </div>

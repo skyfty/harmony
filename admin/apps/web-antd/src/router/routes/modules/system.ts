@@ -244,12 +244,30 @@ const routes: RouteRecordRaw[] = [
     },
     children: [
       {
-        name: 'CouponsIndex',
+        name: 'CouponTemplates',
         path: '',
-        component: () => import('#/views/coupons/manage.vue'),
+        component: () => import('#/views/coupons/templates.vue'),
         meta: {
           icon: 'lucide:ticket',
           title: $t('page.coupons.index.title'),
+        },
+      },
+      {
+        name: 'CouponTypes',
+        path: 'types',
+        component: () => import('#/views/coupons/types.vue'),
+        meta: {
+          icon: 'lucide:tags',
+          title: $t('page.coupons.types.title'),
+        },
+      },
+      {
+        name: 'UserCoupons',
+        path: 'user-coupons',
+        component: () => import('#/views/coupons/players.vue'),
+        meta: {
+          icon: 'lucide:ticket-check',
+          title: '玩家卡券',
         },
       },
     ],

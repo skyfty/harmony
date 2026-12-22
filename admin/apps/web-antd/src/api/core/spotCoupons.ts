@@ -42,9 +42,31 @@ export type IssuedCouponItem = {
   };
 };
 
+export type CouponSelectionItem = {
+  id: string;
+  typeId: string;
+  typeName: string;
+  typeCode: string;
+  title: string;
+  description: string;
+  validUntil: string;
+  stockLimit: number;
+  grantedCount: number;
+  remaining: number;
+  status: 'available' | 'sold-out' | 'expired';
+  selectable: boolean;
+};
+
+export type CouponOptionPage = {
+  items: CouponSelectionItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
 export type SpotCouponEvent = {
   eventId: string;
-  kind: 'point' | 'all-checkins' | 'script';
+  kind: 'all-checkins' | 'script';
   displayName: string;
   sceneId: string;
   sceneName: string;
@@ -71,5 +93,6 @@ export const createCoupon = (body: Record<string, unknown>) => requestClient.pos
 export const updateCoupon = (id: string, body: Record<string, unknown>) => requestClient.put(`/admin/coupons/${id}`, body);
 export const deleteCoupon = (id: string) => requestClient.delete(`/admin/coupons/${id}`);
 export const listIssuedCoupons = (params?: Record<string, unknown>) => requestClient.get<IssuedCouponItem[]>('/admin/coupons/issued', { params });
+export const listCouponOptions = (params?: Record<string, unknown>) => requestClient.get<CouponOptionPage>('/admin/coupons/options', { params });
 export const getSpotCouponConfig = (spotId: string) => requestClient.get<SpotCouponConfig>(`/admin/scene-spots/${spotId}/rewards`);
 export const saveSpotCouponConfig = (spotId: string, body: { directCouponIds: string[]; eventBindings: Array<{ eventId: string; couponIds: string[] }> }) => requestClient.put(`/admin/scene-spots/${spotId}/rewards`, body);

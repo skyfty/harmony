@@ -310,15 +310,44 @@
         "isHot": {
           "label": "热门景点"
         }
-      }
-      ,
+      },
+      "imageEditor": {
+        "actions": {
+          "crop": "重新裁剪",
+          "replace": "替换图片",
+          "remove": "删除图片"
+        },
+        "cropTitle": {
+          "cover": "裁剪介绍图",
+          "slide": "裁剪幻灯片"
+        },
+        "crop": {
+          "confirm": "使用此裁剪",
+          "skip": "跳过此图",
+          "coverHelp": "介绍图锁定为 1:1，最终生成 {width}×{height} 图片。拖动或缩小裁剪框，选择需要展示的区域。",
+          "slideHelp": "幻灯片锁定为 16:9。最大输出 {width}×{height}，较小的原图不会放大。"
+        },
+        "progress": "第 {current}/{total} 张",
+        "pending": "待保存",
+        "upload": {
+          "cover": "上传介绍图",
+          "slide": "添加幻灯片"
+        },
+        "error": {
+          "notImage": "只能选择图片文件",
+          "limit": "最多可上传 {max} 张图片",
+          "coverTooSmall": "介绍图原图至少需要 {width}×{height}，才能裁剪出清晰的结果",
+          "decode": "无法读取这张图片，请更换原图后重试",
+          "export": "图片裁剪失败，请重试或更换原图"
+        }
+      },
       "error": {
         "coverImageSize": "介绍图尺寸必须为{width}x{height}",
         "slideImageSize": "幻灯片图片建议为 {ratio} 比例，推荐尺寸 {width}x{height}"
       },
       "help": {
-        "coverImageSize": "图片必须为 {width}x{height} 大小，才能上传",
-        "slideImageSize": "每张幻灯片图片建议为 {ratio} 比例，推荐尺寸 {width}x{height}，如 1280x720 这类 {ratio} 图片也适合展示，最多可上传 {max} 张",
+        "coverImageSize": "上传时按 1:1 裁剪，最终生成 {width}×{height} 图片；原图至少需要 {width}×{height}。",
+        "slideImageSize": "上传时按 {ratio} 裁剪，最大输出 {width}×{height}，最多 {max} 张；点击卡片可预览，保存后生效。",
         "location": "可以先在百度取点页按地址定位，再复制坐标粘贴到这里；也支持直接粘贴经度,纬度，例如 116.33,39.92。"
       }
     },

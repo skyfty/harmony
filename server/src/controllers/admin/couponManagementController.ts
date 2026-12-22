@@ -145,6 +145,56 @@ export async function listManagedCoupons(ctx: Context) {
   })
 }
 
+export async function listCouponOptions(ctx: Context) {
+  await handle(ctx, async () => {
+    const query = ctx.query as Record<string, string>
+    const filter: Record<string, unknown> = { deletedAt: null }
+    const keyword = query.keyword?.trim()
+    if (keyword) {
+      const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      filter.$or = [{ title: new RegExp(escaped, 'i') }, { description: new RegExp(escaped, 'i') }]
+    }
+    if (query.typeId) filter.typeId = oid(query.typeId, '卡券类型')
+    const selectedIds = typeof query.ids === 'string'
+      ? [...new Set(query.ids.split(',').map((id) => id.trim()).filter(Boolean))]
+      : []
+    if (selectedIds.length) filter._id = { $in: selectedIds.map((id) => oid(id, '卡券')) }
+
+    const page = Math.max(1, Math.floor(Number(query.page) || 1))
+    const pageSize = Math.min(100, Math.max(1, Math.floor(Number(query.pageSize) || 20)))
+    const [rows, total] = await Promise.all([
+      CouponModel.find(filter)
+        .populate('typeId')
+        .sort({ createdAt: -1 })
+        .skip(selectedIds.length ? 0 : (page - 1) * pageSize)
+        .limit(selectedIds.length ? selectedIds.length : pageSize)
+        .lean(),
+      CouponModel.countDocuments(filter),
+    ])
+    const now = Date.now()
+    const items = rows.map((row) => {
+      const remaining = Math.max(0, row.stockLimit - row.grantedCount)
+      const expired = new Date(row.validUntil).getTime() <= now
+      const type = row.typeId as any
+      return {
+        id: String(row._id),
+        typeId: type?._id ? String(type._id) : String(row.typeId),
+        typeName: type?.name ?? '',
+        typeCode: type?.code ?? '',
+        title: row.title,
+        description: row.description,
+        validUntil: row.validUntil.toISOString(),
+        stockLimit: row.stockLimit,
+        grantedCount: row.grantedCount,
+        remaining,
+        status: expired ? 'expired' : remaining <= 0 ? 'sold-out' : 'available',
+        selectable: !expired,
+      }
+    })
+    return { items, total, page, pageSize }
+  })
+}
+
 export async function createManagedCoupon(ctx: Context) {
   await handle(ctx, async () => {
     const payload = couponPayload(ctx.request.body, true)
@@ -217,12 +267,6 @@ export async function listIssuedCoupons(ctx: Context) {
       redeemerUserId: redemptionMap.get(String(row._id))?.redeemerUserId ?? null,
     }))
   })
-}
-
-function eventKind(eventId: string): 'point' | 'all-checkins' | 'script' {
-  if (eventId === 'system:all-checkins-completed') return 'all-checkins'
-  if (eventId.startsWith('point:')) return 'point'
-  return 'script'
 }
 
 async function buildSpotRewardView(spotId: Types.ObjectId) {

@@ -2,6 +2,7 @@ import type { Context, Next } from 'koa'
 import { appConfig } from '@/config/env'
 import { getMiniProgramTestSessionUser } from '@/services/miniAuthService'
 import { verifyAdminAuthToken, verifyMiniAuthToken } from '@/utils/domainJwt'
+import { AdminModel } from '@/models/Admin'
 
 function summarizeBearerToken(token: string): string {
   if (!token) {
@@ -51,8 +52,18 @@ export async function requireAdminAuth(ctx: Context, next: Next): Promise<void> 
   const token = readBearerToken(ctx)
   try {
     const payload = verifyAdminAuthToken(token)
+    let adminId = payload.sub
+    if (appConfig.isDevelopment && payload.username) {
+      // Ephemeral local databases recreate the seeded administrator with a
+      // new ObjectId on every restart. Keep an already-issued local JWT usable
+      // by resolving the same active account by username.
+      const localAdmin = await AdminModel.findOne({ username: payload.username, status: 'active' })
+        .select({ _id: 1 })
+        .lean()
+      if (localAdmin?._id) adminId = String(localAdmin._id)
+    }
     ctx.state.adminAuthUser = {
-      id: payload.sub,
+      id: adminId,
       username: payload.username,
       roles: payload.roles,
       permissions: payload.permissions,

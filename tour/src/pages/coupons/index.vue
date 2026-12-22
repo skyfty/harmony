@@ -1,42 +1,56 @@
 <template>
-  <view class="wallet-page">
-    <view class="wallet-head">
-      <text class="wallet-head__title">我的卡券</text>
-      <text class="wallet-head__hint">卡券不可转让，核销时请出示动态券码</text>
-    </view>
-    <view class="wallet-tabs">
-      <button
-        v-for="tab in tabs"
-        :key="tab.value"
-        class="wallet-tab"
-        :class="{ 'wallet-tab--active': activeStatus === tab.value }"
-        @tap="setStatus(tab.value)"
-      >
-        {{ tab.label }}
-      </button>
-    </view>
-    <view v-if="loading" class="wallet-state">正在加载卡券…</view>
-    <view v-else-if="errorMessage" class="wallet-state wallet-state--error">
-      <text>{{ errorMessage }}</text>
-      <button @tap="reload">重新加载</button>
-    </view>
-    <view v-else-if="!visibleCoupons.length" class="wallet-state">这里还没有卡券</view>
-    <view v-else class="wallet-list">
-      <view
-        v-for="coupon in visibleCoupons"
-        :key="coupon.id"
-        class="wallet-card"
-        :class="`wallet-card--${coupon.status}`"
-        @tap="openCoupon(coupon.id)"
-      >
-        <view class="wallet-card__top">
-          <text class="wallet-card__title">{{ coupon.title }}</text>
-          <text class="wallet-card__status">{{ statusLabel(coupon.status) }}</text>
+  <view class="page">
+    <MiniAuthRecovery />
+    <PageHeader title="卡券中心" :show-back="false" />
+    <view class="content">
+      <view class="wallet-summary">
+        <view>
+          <text class="wallet-summary__title">我的卡券</text>
+          <text class="wallet-summary__hint">出示动态券码即可由其他玩家协助核销</text>
         </view>
-        <text class="wallet-card__description">{{ coupon.description }}</text>
-        <text class="wallet-card__expiry">有效期至 {{ formatDate(coupon.expiresAt) }}</text>
+        <text class="wallet-summary__count">{{ visibleCoupons.length }}</text>
+      </view>
+      <view class="wallet-tabs">
+        <view
+          v-for="tab in tabs"
+          :key="tab.value"
+          class="wallet-tab"
+          :class="{ 'wallet-tab--active': activeStatus === tab.value }"
+          @tap="setStatus(tab.value)"
+        >
+          {{ tab.label }}
+        </view>
+      </view>
+      <view v-if="loading" class="wallet-state">正在加载卡券…</view>
+      <view v-else-if="errorMessage" class="wallet-state wallet-state--error">
+        <text>{{ errorMessage }}</text>
+        <button class="retry-button" @tap="reload">重新加载</button>
+      </view>
+      <view v-else-if="!visibleCoupons.length" class="wallet-state">这里还没有卡券</view>
+      <view v-else class="wallet-list">
+        <view
+          v-for="coupon in visibleCoupons"
+          :key="coupon.id"
+          class="wallet-card"
+          :class="`wallet-card--${coupon.status}`"
+          @tap="openCoupon(coupon.id)"
+        >
+          <view class="wallet-card__top">
+            <view class="wallet-card__heading">
+              <text class="wallet-card__type">{{ coupon.type?.name || '卡券' }}</text>
+              <text class="wallet-card__title">{{ coupon.title }}</text>
+            </view>
+            <text class="wallet-card__status">{{ statusLabel(coupon.status) }}</text>
+          </view>
+          <text class="wallet-card__description">{{ coupon.description }}</text>
+          <view class="wallet-card__footer">
+            <text>有效期至 {{ formatDate(coupon.expiresAt) }}</text>
+            <text class="wallet-card__action">{{ coupon.status === 'unused' ? '查看券码 ›' : '查看详情 ›' }}</text>
+          </view>
+        </view>
       </view>
     </view>
+    <BottomNav active="coupon" @navigate="handleNavigate" />
   </view>
 </template>
 
@@ -44,6 +58,10 @@
 import { computed, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { listRewardWallet, type WalletCoupon } from '@/api/mini/rewards'
+import BottomNav from '@/components/BottomNav.vue'
+import MiniAuthRecovery from '@/components/MiniAuthRecovery.vue'
+import PageHeader from '@/components/PageHeader.vue'
+import { redirectToNav, type NavKey } from '@/utils/navKey'
 
 const tabs: Array<{ label: string; value: WalletCoupon['status'] | 'all' }> = [
   { label: '可用', value: 'unused' },
@@ -81,6 +99,10 @@ function openCoupon(id: string) {
   void uni.navigateTo({ url: `/pages/coupons/detail?id=${encodeURIComponent(id)}` })
 }
 
+function handleNavigate(key: NavKey) {
+  redirectToNav(key)
+}
+
 async function reload() {
   loading.value = true
   errorMessage.value = ''
@@ -98,25 +120,36 @@ onShow(() => {
 })
 </script>
 
-<style scoped>
-.wallet-page { min-height: 100vh; padding: 56px 18px 32px; background: #f6f2e9; color: #203047; box-sizing: border-box; }
-.wallet-head { margin: 8px 4px 20px; }
-.wallet-head__title, .wallet-head__hint, .wallet-card text { display: block; }
-.wallet-head__title { font-size: 28px; font-weight: 800; }
-.wallet-head__hint { margin-top: 6px; color: #7b7468; font-size: 13px; }
-.wallet-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
-.wallet-tab { flex: 1; padding: 8px 4px; border-radius: 20px; border: 0; background: #e9e3d8; color: #665f54; font-size: 13px; line-height: 1.4; }
-.wallet-tab::after { border: 0; }
-.wallet-tab--active { background: #203047; color: white; }
+<style scoped lang="scss">
+.page {
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding-bottom: 65px;
+  padding-bottom: calc(65px + constant(safe-area-inset-bottom));
+  padding-bottom: calc(65px + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, #f6f9ff 0%, #ffffff 100%);
+}
+.content { padding: 14px 16px 20px; }
+.wallet-summary { display: flex; align-items: center; justify-content: space-between; padding: 16px; border: 1px solid #e6eaf2; border-radius: 18px; background: rgba(255, 255, 255, 0.98); box-shadow: 0 8px 24px rgba(31, 47, 77, 0.05); }
+.wallet-summary__title, .wallet-summary__hint, .wallet-card text { display: block; }
+.wallet-summary__title { color: #1a1f2e; font-size: 18px; font-weight: 700; }
+.wallet-summary__hint { margin-top: 5px; color: #7a8599; font-size: 12px; }
+.wallet-summary__count { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 12px; background: #eef0ff; color: #4f46e5; font-size: 18px; font-weight: 700; }
+.wallet-tabs { display: flex; gap: 8px; margin: 12px 0; }
+.wallet-tab { padding: 8px 13px; border-radius: 999px; background: rgba(255, 255, 255, 0.95); color: #55617a; font-size: 13px; }
+.wallet-tab--active { background: #4f46e5; color: #ffffff; font-weight: 600; }
 .wallet-list { display: flex; flex-direction: column; gap: 12px; }
-.wallet-card { padding: 18px; border-radius: 18px; background: white; box-shadow: 0 8px 28px rgb(45 34 16 / 8%); }
-.wallet-card--redeemed, .wallet-card--expired, .wallet-card--revoked { opacity: 0.62; }
-.wallet-card__top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
-.wallet-card__title { font-size: 17px; font-weight: 750; color: #78420d; }
-.wallet-card__status { flex: none; padding: 3px 8px; border-radius: 10px; background: #fff1d8; color: #9a5911; font-size: 12px; }
-.wallet-card__description { margin-top: 8px; color: #465365; font-size: 14px; line-height: 1.55; }
-.wallet-card__expiry, .wallet-card__reason { margin-top: 12px; color: #8b8376; font-size: 12px; }
-.wallet-state { padding: 72px 20px; text-align: center; color: #7b7468; }
-.wallet-state--error { color: #a23b32; }
-.wallet-state button { margin-top: 16px; }
+.wallet-card { padding: 16px; border: 1px solid #e6eaf2; border-radius: 18px; background: rgba(255, 255, 255, 0.98); box-shadow: 0 8px 24px rgba(31, 47, 77, 0.06); }
+.wallet-card--used, .wallet-card--expired { opacity: 0.62; }
+.wallet-card__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.wallet-card__heading { min-width: 0; }
+.wallet-card__type { margin-bottom: 5px; color: #4f46e5; font-size: 11px; font-weight: 600; }
+.wallet-card__title { color: #1a1f2e; font-size: 17px; font-weight: 700; }
+.wallet-card__status { flex: none; padding: 4px 9px; border-radius: 999px; background: #eef0ff; color: #4f46e5; font-size: 12px; }
+.wallet-card__description { display: -webkit-box; margin-top: 9px; overflow: hidden; color: #5f6b80; font-size: 13px; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.wallet-card__footer { display: flex; align-items: center; justify-content: space-between; margin-top: 13px; padding-top: 11px; border-top: 1px solid #eef0f4; color: #8a94a6; font-size: 12px; }
+.wallet-card__action { color: #4f46e5; font-weight: 600; }
+.wallet-state { padding: 64px 20px; text-align: center; color: #8a94a6; font-size: 13px; }
+.wallet-state--error { color: #d14343; }
+.retry-button { width: auto; margin: 14px auto 0; padding: 0 18px; border: 1px solid #d9deea; border-radius: 999px; background: #ffffff; color: #4f46e5; font-size: 13px; }
 </style>

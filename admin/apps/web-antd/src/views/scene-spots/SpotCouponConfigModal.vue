@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { message, Modal } from 'ant-design-vue';
+import { Button, message, Modal, Tag } from 'ant-design-vue';
 import {
   getSpotCouponConfig,
-  listCoupons,
+  listCouponOptions,
   saveSpotCouponConfig,
-  type CouponItem,
+  type CouponSelectionItem,
   type SpotCouponConfig,
 } from '#/api/core/spotCoupons';
+import CouponPickerModal from './CouponPickerModal.vue';
 
 const props = defineProps<{ open: boolean; spotId: string }>();
 const emit = defineEmits<{ (event: 'update:open', value: boolean): void }>();
@@ -15,23 +16,68 @@ const emit = defineEmits<{ (event: 'update:open', value: boolean): void }>();
 const loading = ref(false);
 const saving = ref(false);
 const config = ref<SpotCouponConfig | null>(null);
-const coupons = ref<CouponItem[]>([]);
 const directIds = ref<string[]>([]);
 const bindings = ref<Record<string, string[]>>({});
+const couponNames = ref<Record<string, string>>({});
 const error = ref('');
-const availableCoupons = computed(() => coupons.value.filter((item) => !item.deletedAt));
-const kindLabel = { point: '打卡点首次完成', 'all-checkins': '全部打卡完成', script: 'Coupon 行为' };
+const pickerOpen = ref(false);
+const pickerTarget = ref<{
+  kind: 'direct' | 'event';
+  eventId?: string;
+  label: string;
+  selectedIds: string[];
+}>({ kind: 'direct', label: '进入三维场景', selectedIds: [] });
+const kindLabel = { 'all-checkins': '全部打卡完成', script: 'Coupon 行为' };
+const activeEvents = computed(() => config.value?.eventBindings.filter((event) => event.activeInCurrentPackage) ?? []);
 
-function toggle(list: string[], id: string): string[] {
-  return list.includes(id) ? list.filter((item) => item !== id) : [...list, id];
+function remember(items: CouponSelectionItem[]) {
+  const next = { ...couponNames.value };
+  for (const item of items) next[item.id] = item.title;
+  couponNames.value = next;
 }
 
-function toggleDirect(id: string) {
-  directIds.value = toggle(directIds.value, id);
+function couponTitle(id: string) {
+  return couponNames.value[id] || '已选卡券';
 }
 
-function toggleEvent(eventId: string, couponId: string) {
-  bindings.value[eventId] = toggle(bindings.value[eventId] || [], couponId);
+function bindingIds(eventId: string) {
+  return bindings.value[eventId] || [];
+}
+
+function openDirectPicker() {
+  pickerTarget.value = {
+    kind: 'direct',
+    label: '进入三维场景即送',
+    selectedIds: [...directIds.value],
+  };
+  pickerOpen.value = true;
+}
+
+function openEventPicker(eventId: string, label: string) {
+  pickerTarget.value = {
+    kind: 'event',
+    eventId,
+    label,
+    selectedIds: [...(bindings.value[eventId] || [])],
+  };
+  pickerOpen.value = true;
+}
+
+function applySelection(value: { ids: string[]; items: CouponSelectionItem[] }) {
+  remember(value.items);
+  if (pickerTarget.value.kind === 'direct') {
+    directIds.value = value.ids;
+  } else if (pickerTarget.value.eventId) {
+    bindings.value = { ...bindings.value, [pickerTarget.value.eventId]: value.ids };
+  }
+}
+
+function clearDirect() {
+  directIds.value = [];
+}
+
+function clearEvent(eventId: string) {
+  bindings.value = { ...bindings.value, [eventId]: [] };
 }
 
 async function load() {
@@ -39,12 +85,20 @@ async function load() {
   loading.value = true;
   error.value = '';
   config.value = null;
+  couponNames.value = {};
   try {
-    const [loadedConfig, allCoupons] = await Promise.all([getSpotCouponConfig(props.spotId), listCoupons()]);
-    config.value = loadedConfig;
-    coupons.value = allCoupons;
-    directIds.value = [...loadedConfig.directCouponIds];
-    bindings.value = Object.fromEntries(loadedConfig.eventBindings.map((entry) => [entry.eventId, [...entry.couponIds]]));
+    const loaded = await getSpotCouponConfig(props.spotId);
+    config.value = loaded;
+    directIds.value = [...loaded.directCouponIds];
+    bindings.value = Object.fromEntries(loaded.eventBindings.map((entry) => [entry.eventId, [...entry.couponIds]]));
+    const ids = [...new Set([
+      ...directIds.value,
+      ...loaded.eventBindings.flatMap((entry) => entry.couponIds),
+    ])];
+    if (ids.length) {
+      const resolved = await listCouponOptions({ ids: ids.join(',') });
+      remember(resolved.items);
+    }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '发布包卡券目录加载失败';
   } finally {
@@ -58,7 +112,10 @@ async function save() {
   try {
     await saveSpotCouponConfig(props.spotId, {
       directCouponIds: directIds.value,
-      eventBindings: config.value.eventBindings.map((entry) => ({ eventId: entry.eventId, couponIds: bindings.value[entry.eventId] || [] })),
+      eventBindings: config.value.eventBindings.map((entry) => ({
+        eventId: entry.eventId,
+        couponIds: bindings.value[entry.eventId] || [],
+      })),
     });
     message.success('景点卡券配置已保存，只影响之后发生的进入和事件');
     emit('update:open', false);
@@ -77,11 +134,13 @@ watch(() => [props.open, props.spotId] as const, ([open]) => {
 <template>
   <Modal
     :open="open"
-    :width="980"
+    :width="860"
     :confirm-loading="saving"
     :ok-button-props="{ disabled: loading || !config }"
     title="景点卡券配置"
     ok-text="保存配置"
+    cancel-text="取消"
+    destroy-on-close
     @ok="save"
     @cancel="emit('update:open', false)"
   >
@@ -89,46 +148,82 @@ watch(() => [props.open, props.spotId] as const, ([open]) => {
     <div v-else-if="error" class="reward-config-state reward-config-state--error">{{ error }}</div>
     <div v-else-if="config" class="reward-config">
       <div class="reward-config__package">
-        <strong>{{ config.spot.title }}</strong>
-        <span>发布包：{{ config.package.name }} · v{{ config.package.version }}</span>
+        <div>
+          <strong>{{ config.spot.title }}</strong>
+          <span>发布包：{{ config.package.name }} · v{{ config.package.version }}</span>
+        </div>
       </div>
       <div v-if="config.staleEventCount" class="reward-config__warning">
         新发布包中已不存在 {{ config.staleEventCount }} 个旧事件，它们保留为停用状态；新事件需要在列表中手动关联。
       </div>
-      <section>
-        <h3>进入三维场景即送</h3>
-        <p>玩家每次进入场景都会尝试补齐这里尚未获得的卡券；已拥有不重复发，缺货不补发。</p>
-        <div class="coupon-grid">
-          <label v-for="coupon in availableCoupons" :key="coupon.id">
-            <input type="checkbox" :checked="directIds.includes(coupon.id)" @change="toggleDirect(coupon.id)" />
-            <span><strong>{{ coupon.title }}</strong><small>剩余 {{ Math.max(0, coupon.stockLimit - coupon.grantedCount) }} / {{ coupon.stockLimit }}</small></span>
-          </label>
-        </div>
-      </section>
-      <section>
-        <h3>事件发放</h3>
-        <p>同一张券可关联多个事件；最先命中并成功领取后，其他事件不会重复发放。</p>
-        <div class="event-list">
-          <div v-for="event in config.eventBindings" :key="event.eventId" class="event-row" :class="{ stale: !event.activeInCurrentPackage }">
-            <div class="event-row__head">
-              <span class="kind">{{ kindLabel[event.kind] }}</span>
-              <strong>{{ event.displayName }}</strong>
-              <small v-if="!event.activeInCurrentPackage">当前发布包已删除此事件</small>
-              <small v-else-if="event.sceneName">场景 {{ event.sceneName }} · 节点 {{ event.nodeName || event.nodeId }}</small>
+
+      <h3>默认发放配置</h3>
+      <div class="config-list">
+        <div class="config-row">
+          <div class="config-row__identity">
+            <span class="kind">进入景点</span>
+              <div><strong>进入三维场景即送</strong></div>
+          </div>
+          <div class="config-row__value">
+            <div class="selected-tags">
+              <Tag v-for="id in directIds.slice(0, 4)" :key="id" color="blue">{{ couponTitle(id) }}</Tag>
+              <Tag v-if="directIds.length > 4">共 {{ directIds.length }} 张</Tag>
+              <span v-if="!directIds.length" class="unset">暂未配置卡券</span>
             </div>
-            <div v-if="event.activeInCurrentPackage" class="coupon-grid">
-              <label v-for="coupon in availableCoupons" :key="coupon.id">
-                <input type="checkbox" :checked="(bindings[event.eventId] || []).includes(coupon.id)" @change="toggleEvent(event.eventId, coupon.id)" />
-                <span>{{ coupon.title }}</span>
-              </label>
+            <div class="config-row__actions">
+              <Button type="primary" ghost @click="openDirectPicker">{{ directIds.length ? '修改卡券' : '选择卡券' }}</Button>
+              <Button v-if="directIds.length" type="link" danger @click="clearDirect">清空</Button>
             </div>
           </div>
         </div>
-      </section>
+      </div>
+
+      <h3>事件发放配置</h3>
+      <div class="config-list">
+        <div v-for="event in activeEvents" :key="event.eventId" class="config-row">
+          <div class="config-row__identity">
+            <span class="kind">{{ kindLabel[event.kind] }}</span>
+            <div>
+              <strong>{{ event.displayName }}</strong>
+              <small v-if="event.kind === 'script' && event.sceneName">{{ event.sceneName }} · {{ event.nodeName || event.nodeId }}</small>
+            </div>
+          </div>
+          <div class="config-row__value">
+            <div class="selected-tags">
+              <Tag v-for="id in bindingIds(event.eventId).slice(0, 4)" :key="id" color="blue">{{ couponTitle(id) }}</Tag>
+              <Tag v-if="bindingIds(event.eventId).length > 4">共 {{ bindingIds(event.eventId).length }} 张</Tag>
+              <span v-if="!bindingIds(event.eventId).length" class="unset">暂未配置卡券</span>
+            </div>
+            <div class="config-row__actions">
+              <Button type="primary" ghost @click="openEventPicker(event.eventId, event.displayName)">
+                {{ bindingIds(event.eventId).length ? '修改卡券' : '选择卡券' }}
+              </Button>
+              <Button v-if="bindingIds(event.eventId).length" type="link" danger @click="clearEvent(event.eventId)">清空</Button>
+            </div>
+          </div>
+        </div>
+        <div v-if="!activeEvents.length" class="no-events">当前发布包没有可配置事件。</div>
+      </div>
+
+      <div v-if="config.eventBindings.some((event) => !event.activeInCurrentPackage)" class="stale-events">
+        <strong>发布包中已移除的事件</strong>
+        <div v-for="event in config.eventBindings.filter((item) => !item.activeInCurrentPackage)" :key="event.eventId">
+          <Tag>{{ kindLabel[event.kind] }}</Tag>
+          <span>{{ event.displayName }}</span>
+          <small>已停用，不再触发</small>
+        </div>
+      </div>
     </div>
+
+    <CouponPickerModal
+      v-model:open="pickerOpen"
+      :selected-ids="pickerTarget.selectedIds"
+      :target-label="pickerTarget.label"
+      @confirm="applySelection"
+    />
   </Modal>
 </template>
 
 <style scoped>
-.reward-config-state{padding:60px;text-align:center;color:#78716c}.reward-config-state--error{color:#b91c1c}.reward-config__package{display:flex;justify-content:space-between;padding:12px 14px;border-radius:9px;background:#f5f5f4}.reward-config__warning{margin-top:10px;padding:10px 12px;border-radius:8px;background:#fff7e6;color:#9a5b13}.reward-config section{margin-top:20px}.reward-config h3{margin-bottom:4px;font-size:15px}.reward-config p{margin:0 0 10px;color:#78716c;font-size:13px}.coupon-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.coupon-grid label{display:flex;align-items:center;gap:7px;padding:8px;border:1px solid #e7e5e4;border-radius:7px;font-size:13px}.coupon-grid input{flex:none}.coupon-grid span{display:flex;flex-direction:column}.coupon-grid small{color:#78716c}.event-list{display:flex;flex-direction:column;gap:9px;max-height:390px;overflow:auto}.event-row{padding:11px;border:1px solid #e7e5e4;border-radius:9px}.event-row.stale{background:#fafaf9;opacity:.65}.event-row__head{display:flex;align-items:baseline;gap:8px;margin-bottom:9px}.event-row__head small{margin-left:auto;color:#78716c}.kind{padding:2px 6px;border-radius:5px;background:#eef2ff;color:#3730a3;font-size:11px}.event-row.stale .coupon-grid{display:none}@media(max-width:760px){.coupon-grid{grid-template-columns:1fr 1fr}}
+.reward-config-state{padding:60px;text-align:center;color:#78716c}.reward-config-state--error{color:#b91c1c}.reward-config__package{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e5e7eb;border-radius:9px;background:#fafafa}.reward-config__package>div{display:flex;flex-direction:column;gap:3px}.reward-config__package span{color:#78716c;font-size:12px}.reward-config__warning{margin-top:10px;padding:10px 12px;border-radius:8px;background:#fff7e6;color:#9a5b13;font-size:13px}.reward-config h3{margin:20px 0 8px;font-size:15px}.section-hint{margin:0 0 9px;color:#78716c;font-size:12px}.config-list{display:flex;flex-direction:column;gap:9px}.config-row{display:flex;align-items:center;gap:16px;padding:13px 14px;border:1px solid #e7e5e4;border-radius:10px}.config-row__identity{display:flex;min-width:260px;flex:1;align-items:flex-start;gap:9px}.config-row__identity>div{display:flex;flex-direction:column;gap:4px}.config-row__identity small{color:#78716c;font-size:12px}.config-row__value{display:flex;min-width:0;flex:1.25;align-items:center;gap:14px}.selected-tags{display:flex;min-height:24px;flex:1;flex-wrap:wrap;align-items:center;gap:4px}.selected-tags :deep(.ant-tag){margin-inline-end:0}.unset{color:#a8a29e;font-size:12px}.config-row__actions{display:flex;flex:none;align-items:center;gap:2px}.kind{flex:none;padding:2px 6px;border-radius:5px;background:#eef2ff;color:#3730a3;font-size:11px}.no-events{padding:24px;border:1px dashed #d6d3d1;border-radius:9px;text-align:center;color:#78716c}.stale-events{margin-top:16px;padding:12px;border-radius:9px;background:#fafaf9;color:#78716c}.stale-events>div{display:flex;align-items:center;gap:7px;margin-top:7px;font-size:13px}.stale-events small{margin-left:auto}@media(max-width:760px){.config-row,.config-row__value{align-items:stretch;flex-direction:column}.config-row__identity{min-width:0}.config-row__actions{align-self:flex-end}}
 </style>

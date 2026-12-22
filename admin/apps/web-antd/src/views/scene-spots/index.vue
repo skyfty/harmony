@@ -1,6 +1,7 @@
 ﻿<script setup lang="ts">
-import type { FormInstance, UploadChangeParam, UploadFile, UploadProps } from 'ant-design-vue';
+import type { FormInstance } from 'ant-design-vue';
 import type { SceneItem, SceneSpotItem } from '#/api';
+import type { SceneSpotImageItem } from './spot-image';
 
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -19,9 +20,14 @@ import { uploadFileApi } from '#/api/core/file-uploads';
 import { apiURL } from '#/api/request';
 import { $t } from '#/locales';
 
-import { Button, Form, Input, InputNumber, message, Modal, Select, Space, Switch, TreeSelect, Upload, Tooltip, Tabs } from 'ant-design-vue';
+import { Button, Form, Input, InputNumber, message, Modal, Select, Space, Switch, TreeSelect, Tooltip, Tabs } from 'ant-design-vue';
 import { EyeOutlined, CommentOutlined, EditOutlined, DeleteOutlined, StarOutlined, FireOutlined, QrcodeOutlined, LinkOutlined, GiftOutlined } from '@ant-design/icons-vue';
 import SpotCouponConfigModal from './SpotCouponConfigModal.vue';
+import SpotImageEditor from './components/SpotImageEditor.vue';
+import {
+  SCENE_SPOT_IMAGE_PRESETS,
+  createSceneSpotImageUid,
+} from './spot-image';
 
 interface SceneSpotFormModel {
   sceneId: string;
@@ -53,13 +59,9 @@ const submitting = ref(false);
 const editingId = ref<null | string>(null);
 const sceneSpotFormRef = ref<FormInstance>();
 
-const coverImageFileList = ref<UploadFile[]>([]);
-const slidesFileList = ref<UploadFile[]>([]);
-const originalCoverImageUrl = ref('');
-const originalSlides = ref<string[]>([]);
-const previewVisible = ref(false);
-const previewImage = ref('');
-const previewTitle = ref('');
+const coverImages = ref<SceneSpotImageItem[]>([]);
+const slideImages = ref<SceneSpotImageItem[]>([]);
+const hadOriginalCoverImage = ref(false);
 const wechatQRCodeModalOpen = ref(false);
 const spotCouponModalOpen = ref(false);
 const spotCouponModalSpotId = ref('');
@@ -183,16 +185,11 @@ function openBaiduMapGetPoint() {
   window.open(BAIDU_MAP_GETPOINT_URL, '_blank', 'noopener,noreferrer');
 }
 
-const uploadProps: UploadProps = {
-  accept: 'image/*',
-  beforeUpload: () => false,
-};
-
 // Validation rules for upload fields that rely on file lists
 const coverImageRules = [
   {
     validator: () => {
-      if (coverImageFileList.value.length > 0 || originalCoverImageUrl.value) {
+      if (coverImages.value.length > 0) {
         return Promise.resolve();
       }
       return Promise.reject(new Error(t('page.sceneSpots.index.formFields.coverImage.required')));
@@ -203,7 +200,7 @@ const coverImageRules = [
 const slidesRules = [
   {
     validator: () => {
-      if (slidesFileList.value.length > 0 || (originalSlides.value && originalSlides.value.length > 0)) {
+      if (slideImages.value.length > 0) {
         return Promise.resolve();
       }
       return Promise.reject(new Error(t('page.sceneSpots.index.formFields.slides.required')));
@@ -212,12 +209,7 @@ const slidesRules = [
 ];
 
 const MAX_SLIDES_COUNT = 10;
-const COVER_IMAGE_WIDTH = 256;
-const COVER_IMAGE_HEIGHT = 256;
-const SLIDE_IMAGE_RECOMMENDED_WIDTH = 750;
-const SLIDE_IMAGE_RECOMMENDED_HEIGHT = 422;
-const SLIDE_IMAGE_ASPECT_RATIO = 16 / 9;
-const SLIDE_IMAGE_RATIO_TOLERANCE = 0.02;
+const imagePresets = SCENE_SPOT_IMAGE_PRESETS;
 
 function resetForm() {
   sceneSpotFormModel.sceneId = '';
@@ -235,10 +227,9 @@ function resetForm() {
   sceneSpotFormModel.ratingCount = 0;
   sceneSpotFormModel.favoriteCount = 0;
   sceneSpotFormModel.categoryId = undefined;
-  coverImageFileList.value = [];
-  slidesFileList.value = [];
-  originalCoverImageUrl.value = '';
-  originalSlides.value = [];
+  coverImages.value = [];
+  slideImages.value = [];
+  hadOriginalCoverImage.value = false;
 }
 
 async function loadCategoryOptions() {
@@ -278,17 +269,6 @@ async function loadCategoryOptions() {
   }
 }
 
-function generateUid(prefix: string) {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function getFileUrl(file?: UploadFile): string {
-  if (!file) {
-    return '';
-  }
-  return ((file.response as any)?.url || file.url || '') as string;
-}
-
 async function uploadSceneSpotResourceFile(file: File, label: string): Promise<string> {
   const payload = new FormData();
   payload.append('file', file);
@@ -296,95 +276,6 @@ async function uploadSceneSpotResourceFile(file: File, label: string): Promise<s
   payload.append('label', label);
   const uploaded = await uploadFileApi(payload);
   return uploaded.url;
-}
-
-async function validateImageSize(file: File, width: number, height: number): Promise<boolean> {
-  return await new Promise((resolve) => {
-    try {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const ok = img.width === width && img.height === height;
-        URL.revokeObjectURL(url);
-        resolve(ok);
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve(false);
-      };
-      img.src = url;
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-async function validateImageAspectRatio(file: File, aspectRatio: number, tolerance = 0.02): Promise<boolean> {
-  return await new Promise((resolve) => {
-    try {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const ok = img.width > 0 && img.height > 0 && Math.abs(img.width / img.height - aspectRatio) <= tolerance;
-        URL.revokeObjectURL(url);
-        resolve(ok);
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve(false);
-      };
-      img.src = url;
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-async function handleCoverImageChange(info: UploadChangeParam<UploadFile<any>>) {
-  const list = info.fileList.slice(-1);
-  if (list.length > 0) {
-    const fileObj = list[0]?.originFileObj as File | undefined;
-    if (fileObj) {
-      const ok = await validateImageSize(fileObj, COVER_IMAGE_WIDTH, COVER_IMAGE_HEIGHT);
-      if (!ok) {
-        message.error(t('page.sceneSpots.index.error.coverImageSize', { width: COVER_IMAGE_WIDTH, height: COVER_IMAGE_HEIGHT }));
-        return;
-      }
-    }
-  }
-  coverImageFileList.value = list;
-}
-
-async function handleSlidesChange(info: UploadChangeParam<UploadFile<any>>) {
-  const list = info.fileList.slice(0, MAX_SLIDES_COUNT);
-  const validated: UploadFile[] = [];
-  for (const f of list) {
-    const fileObj = f.originFileObj as File | undefined;
-    if (fileObj) {
-      const ok = await validateImageAspectRatio(fileObj, SLIDE_IMAGE_ASPECT_RATIO, SLIDE_IMAGE_RATIO_TOLERANCE);
-      if (!ok) {
-        message.error(
-          t('page.sceneSpots.index.error.slideImageSize', {
-            width: SLIDE_IMAGE_RECOMMENDED_WIDTH,
-            height: SLIDE_IMAGE_RECOMMENDED_HEIGHT,
-            ratio: '16:9',
-          }),
-        );
-        continue;
-      }
-    }
-    validated.push(f);
-  }
-  slidesFileList.value = validated;
-}
-
-async function handlePreview(file: UploadFile) {
-  if (!file.url && !file.preview && file.originFileObj) {
-    file.preview = URL.createObjectURL(file.originFileObj as File);
-  }
-  previewImage.value = getFileUrl(file) || String(file.preview || '');
-  previewVisible.value = true;
-  previewTitle.value = file.name || t('page.sceneSpots.index.formFields.coverImage.label');
 }
 
 function mergeSceneOptions(items: SceneItem[], reset: boolean) {
@@ -474,25 +365,21 @@ async function openEditModal(row: SceneSpotItem) {
   sceneSpotFormModel.locationLng = data.location?.lng ?? undefined;
   sceneSpotFormModel.locationText = formatLocationText(sceneSpotFormModel.locationLng, sceneSpotFormModel.locationLat);
   sceneSpotFormModel.categoryId = data.categoryId ?? undefined;
-  originalCoverImageUrl.value = data.coverImage || '';
-  originalSlides.value = [...(data.slides || [])];
-
-  coverImageFileList.value = data.coverImage
+  hadOriginalCoverImage.value = Boolean(data.coverImage);
+  coverImages.value = data.coverImage
     ? [
         {
-          uid: generateUid('cover'),
+          uid: createSceneSpotImageUid('cover'),
           name: 'cover-image',
-          status: 'done',
-          url: data.coverImage,
+          sourceUrl: data.coverImage,
         },
       ]
     : [];
 
-  slidesFileList.value = (data.slides || []).map((slideUrl: string, index: number) => ({
-    uid: generateUid(`slide-${index}`),
+  slideImages.value = (data.slides || []).map((slideUrl: string, index: number) => ({
+    uid: createSceneSpotImageUid(`slide-${index}`),
     name: `slide-${index + 1}`,
-    status: 'done',
-    url: slideUrl,
+    sourceUrl: slideUrl,
   }));
 
   modalOpen.value = true;
@@ -617,25 +504,24 @@ async function submitSceneSpot() {
   }
 
   const finalSlideUrls: string[] = [];
-  const cover = coverImageFileList.value[0];
-  if (cover?.originFileObj) {
-    const uploadedCoverUrl = await uploadSceneSpotResourceFile(cover.originFileObj as File, `scene-spot-cover-${sceneSpotFormModel.title.trim() || 'image'}`);
+  const cover = coverImages.value[0];
+  if (cover?.file) {
+    const uploadedCoverUrl = await uploadSceneSpotResourceFile(cover.file, `scene-spot-cover-${sceneSpotFormModel.title.trim() || 'image'}`);
     payload.append('coverImage', uploadedCoverUrl);
-  } else if (editingId.value && originalCoverImageUrl.value && coverImageFileList.value.length === 0) {
+  } else if (editingId.value && hadOriginalCoverImage.value && !cover) {
     payload.append('removeCoverImage', 'true');
-  } else if (cover?.url) {
-    payload.append('coverImage', cover.url);
+  } else if (cover?.sourceUrl) {
+    payload.append('coverImage', cover.sourceUrl);
   }
 
-  for (const file of slidesFileList.value) {
-    if (file.originFileObj) {
-      const uploadedSlideUrl = await uploadSceneSpotResourceFile(file.originFileObj as File, `scene-spot-slide-${sceneSpotFormModel.title.trim() || 'image'}`);
+  for (const image of slideImages.value) {
+    if (image.file) {
+      const uploadedSlideUrl = await uploadSceneSpotResourceFile(image.file, `scene-spot-slide-${sceneSpotFormModel.title.trim() || 'image'}`);
       finalSlideUrls.push(uploadedSlideUrl);
       continue;
     }
-    const existingUrl = getFileUrl(file);
-    if (existingUrl) {
-      finalSlideUrls.push(existingUrl);
+    if (image.sourceUrl) {
+      finalSlideUrls.push(image.sourceUrl);
     }
   }
   payload.append('slides', JSON.stringify(finalSlideUrls));
@@ -915,31 +801,25 @@ onMounted(async () => {
             </Form.Item>
 
             <Form.Item :label="t('page.sceneSpots.index.formFields.coverImage.label')" name="coverImage" :rules="coverImageRules">
-              <Upload
-                v-bind="uploadProps"
-                :file-list="coverImageFileList"
-                list-type="picture-card"
-                @change="handleCoverImageChange"
-                @preview="handlePreview"
-              >
-                <div v-if="coverImageFileList.length < 1">+ {{ t('page.sceneSpots.index.formFields.coverImage.upload') }}</div>
-              </Upload>
-              <div class="upload-note">{{ t('page.sceneSpots.index.help.coverImageSize', { width: COVER_IMAGE_WIDTH, height: COVER_IMAGE_HEIGHT }) }}</div>
+              <SpotImageEditor
+                v-model="coverImages"
+                kind="cover"
+                :disabled="submitting"
+              />
+              <div class="upload-note">
+                {{ t('page.sceneSpots.index.help.coverImageSize', { width: imagePresets.cover.outputWidth, height: imagePresets.cover.outputHeight }) }}
+              </div>
             </Form.Item>
 
             <Form.Item :label="t('page.sceneSpots.index.formFields.slides.label')" name="slides" :rules="slidesRules">
-              <Upload
-                v-bind="uploadProps"
-                :file-list="slidesFileList"
-                multiple
-                list-type="picture-card"
-                @change="handleSlidesChange"
-                @preview="handlePreview"
-              >
-                <div v-if="slidesFileList.length < MAX_SLIDES_COUNT">+ {{ t('page.sceneSpots.index.formFields.coverImage.upload') }}</div>
-              </Upload>
+              <SpotImageEditor
+                v-model="slideImages"
+                kind="slide"
+                :disabled="submitting"
+                :max="MAX_SLIDES_COUNT"
+              />
               <div class="upload-note">
-                {{ t('page.sceneSpots.index.help.slideImageSize', { width: SLIDE_IMAGE_RECOMMENDED_WIDTH, height: SLIDE_IMAGE_RECOMMENDED_HEIGHT, max: MAX_SLIDES_COUNT, ratio: '16:9' }) }}
+                {{ t('page.sceneSpots.index.help.slideImageSize', { width: imagePresets.slide.outputWidth, height: imagePresets.slide.outputHeight, max: MAX_SLIDES_COUNT, ratio: imagePresets.slide.ratioLabel }) }}
               </div>
             </Form.Item>
 
@@ -985,10 +865,6 @@ onMounted(async () => {
           </Tabs.TabPane>
         </Tabs>
       </Form>
-    </Modal>
-
-    <Modal :open="previewVisible" :title="previewTitle" :footer="null" @cancel="previewVisible = false">
-      <img alt="preview" style="width: 100%" :src="previewImage" />
     </Modal>
 
     <SpotCouponConfigModal v-model:open="spotCouponModalOpen" :spot-id="spotCouponModalSpotId" />

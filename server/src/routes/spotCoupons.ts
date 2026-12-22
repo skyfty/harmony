@@ -8,6 +8,7 @@ import {
   getSpotCouponConfig,
   listCouponTypes,
   listIssuedCoupons,
+  listCouponOptions,
   listManagedCoupons,
   saveSpotCouponConfig,
   updateCouponType,
@@ -34,6 +35,7 @@ adminCoupons.post('/coupon-types', createCouponType)
 adminCoupons.put('/coupon-types/:id', updateCouponType)
 adminCoupons.delete('/coupon-types/:id', deleteCouponType)
 adminCoupons.get('/coupons', listManagedCoupons)
+adminCoupons.get('/coupons/options', listCouponOptions)
 adminCoupons.get('/coupons/issued', listIssuedCoupons)
 adminCoupons.post('/coupons', createManagedCoupon)
 adminCoupons.put('/coupons/:id', updateManagedCoupon)

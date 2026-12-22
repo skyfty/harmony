@@ -15,14 +15,46 @@ for (let attempt = 0; attempt < 100 && mongoose.connection.readyState !== 1; att
 }
 
 const { Types } = await import('mongoose')
-const { ALL_CHECKINS_EVENT_ID, REWARD_CATALOG_VERSION, pointEventId, scriptEventId } = await import('@harmony/schema/rewardCatalog')
+const { ALL_CHECKINS_EVENT_ID, REWARD_CATALOG_VERSION, pointEventId } = await import('@harmony/schema/rewardCatalog')
 const { CouponModel } = await import('@/models/Coupon')
 const { CouponTypeModel } = await import('@/models/CouponType')
+const { MiniAppModel } = await import('@/models/MiniApp')
+const { MiniAppPlatformConfigModel } = await import('@/models/MiniAppPlatformConfig')
 const { SceneModel } = await import('@/models/Scene')
 const { SceneSpotModel } = await import('@/models/SceneSpot')
 const { SpotCouponConfigModel } = await import('@/models/SpotCoupon')
 const { getMiniProgramTestSessionUser } = await import('@/services/miniAuthService')
 const { reportPointCheckin, reportSceneEntry } = await import('@/services/spotCouponService')
+
+const LOCAL_TOUR_APP_KEY = 'wxbee5b017bdf26cc1'
+if (!(await MiniAppModel.exists({ appKey: LOCAL_TOUR_APP_KEY }))) {
+  await MiniAppModel.create({
+    appKey: LOCAL_TOUR_APP_KEY,
+    appType: 'tour',
+    name: '本地 tour 调试',
+    enabled: true,
+    isDefault: true,
+    branding: { appName: 'Harmony Tour 本地调试', logoUrl: '', themeColor: '#1677ff' },
+    runtimeConfig: {
+      features: { scenery: true, locationPicker: false, albumSave: true, avatarSelection: false },
+      values: {},
+    },
+  })
+}
+if (!(await MiniAppPlatformConfigModel.exists({ appKey: LOCAL_TOUR_APP_KEY, platform: 'wechat' }))) {
+  await MiniAppPlatformConfigModel.create({
+    appKey: LOCAL_TOUR_APP_KEY,
+    platform: 'wechat',
+    enabled: true,
+    appId: 'local-test-appid',
+    loginConfig: { enabled: true, scopes: [] },
+    paymentConfig: { enabled: false, channel: 'wechat' },
+    shareConfig: { enabled: true },
+    privacyConfig: { enabled: true, requireConsentBeforeUse: false },
+    updateConfig: { enabled: false, promptMode: 'none' },
+    navigateConfig: { enabled: true },
+  })
+}
 
 if (!(await CouponTypeModel.exists({ code: 'ticket' }))) {
   const type = await CouponTypeModel.create({ name: '门票', code: 'ticket', sort: 10, enabled: true })
@@ -36,9 +68,7 @@ if (!(await CouponTypeModel.exists({ code: 'ticket' }))) {
     usageRules: { 每人限用: 1 },
   })
   const entryCoupon = await makeCoupon('进入景点礼', '打开三维场景即可领取，可在任意地点出示动态码核销。', 100)
-  const pointCoupon = await makeCoupon('观景台打卡礼', '首次完成观景台打卡后获得。', 100)
   const allCoupon = await makeCoupon('全部打卡完成礼', '完成整个发布包全部打卡点后获得。', 20)
-  const scriptCoupon = await makeCoupon('抵达山顶事件礼', '命中 Coupon 行为事件“抵达山顶”后获得。', 20)
   const packageId = new Types.ObjectId()
   await SceneModel.create({
     _id: packageId,
@@ -60,13 +90,7 @@ if (!(await CouponTypeModel.exists({ code: 'ticket' }))) {
             { eventId: pointEventId('point-1'), nodeId: 'point-1', nodeName: '观景台' },
             { eventId: pointEventId('point-2'), nodeId: 'point-2', nodeName: '山顶' },
           ],
-          scripts: [{
-            eventId: scriptEventId('reach-summit'),
-            behaviorId: 'reach-summit',
-            nodeId: 'sign',
-            nodeName: '山顶标识',
-            name: '抵达山顶',
-          }],
+          scripts: [],
         }],
       },
     },
@@ -84,10 +108,7 @@ if (!(await CouponTypeModel.exists({ code: 'ticket' }))) {
     catalogVersion: 1,
     directCouponIds: [entryCoupon._id],
     eventBindings: [
-      { eventId: pointEventId('point-1'), kind: 'point', displayName: '观景台首次打卡', couponIds: [pointCoupon._id], activeInCurrentPackage: true },
-      { eventId: pointEventId('point-2'), kind: 'point', displayName: '山顶首次打卡', couponIds: [], activeInCurrentPackage: true },
       { eventId: ALL_CHECKINS_EVENT_ID, kind: 'all-checkins', displayName: '全部打卡完成', couponIds: [allCoupon._id], activeInCurrentPackage: true },
-      { eventId: scriptEventId('reach-summit'), kind: 'script', displayName: '抵达山顶', couponIds: [scriptCoupon._id], activeInCurrentPackage: true },
     ],
   })
   let testUser: Awaited<ReturnType<typeof getMiniProgramTestSessionUser>> = null
