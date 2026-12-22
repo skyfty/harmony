@@ -7,7 +7,7 @@ WORKDIR /app
 ENV NODE_ENV=development
 RUN corepack enable
 ENV PNPM_VERSION=10.28.2
-ENV NPM_REGISTRY_URL=https://registry.npmmirror.com
+ENV NPM_REGISTRY_URL=https://registry.npmjs.org
 ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY_URL}
 
 # Remove any existing pnpm binary and install pnpm from the mirror to avoid timeouts
