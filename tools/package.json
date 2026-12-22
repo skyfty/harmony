@@ -36,6 +36,8 @@
     "dev:model-inspector": "vite --config ./model-inspector/vite.config.ts",
     "build:model-inspector": "vite build --config ./model-inspector/vite.config.ts",
     "type-check:model-inspector": "tsc -p ./model-inspector/tsconfig.json --noEmit",
+    "dev:optimized-scene-viewer": "vite --config ./optimized-scene-viewer/vite.config.ts",
+    "build:optimized-scene-viewer": "vite build --config ./optimized-scene-viewer/vite.config.ts",
     "dev:city-lab": "vite --config ./city-lab/vite.config.ts",
     "build:city-lab": "vite build --config ./city-lab/vite.config.ts",
     "type-check:city-lab": "tsc -p ./city-lab/tsconfig.json --noEmit",
@@ -48,6 +50,7 @@
     "mcp:editor": "node ./editor-mcp/mcp.mjs",
     "mcp:editor:smoke": "node ./editor-mcp/smoke-test.mjs",
     "mcp:editor:token": "node -e \"const fs=require('node:fs'),os=require('node:os'),path=require('node:path');const p=path.join(os.homedir(),'.harmony-editor-agent','token');process.stdout.write(fs.readFileSync(p,'utf8').trim())\"",
+    "optimize-scene": "node ./optimize-scene.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "prepare": "pnpm run build"
   },

@@ -246,28 +246,10 @@ const routes: RouteRecordRaw[] = [
       {
         name: 'CouponsIndex',
         path: '',
-        component: () => import('#/views/coupons/index.vue'),
+        component: () => import('#/views/rewards/index.vue'),
         meta: {
           icon: 'lucide:ticket',
-          title: $t('page.coupons.index.title'),
-        },
-      },
-      {
-        name: 'UserCoupons',
-        path: 'user-coupons',
-        component: () => import('#/views/coupons/user-coupons.vue'),
-        meta: {
-          icon: 'lucide:ticket-check',
-          title: $t('page.coupons.userCoupons.title'),
-        },
-      },
-      {
-        name: 'CouponTypes',
-        path: 'types',
-        component: () => import('#/views/coupons/types.vue'),
-        meta: {
-          icon: 'lucide:tags',
-          title: $t('page.coupons.types.title'),
+          title: '景区卡券与事件',
         },
       },
     ],

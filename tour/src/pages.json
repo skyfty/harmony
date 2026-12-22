@@ -20,7 +20,9 @@
     { "path": "pages/business/detail/index" },
     { "path": "pages/business/create/index" },
     { "path": "pages/business/renew/index" },
-    { "path": "pages/policy/index" }
+    { "path": "pages/policy/index" },
+    { "path": "pages/rewards/merchant" },
+    { "path": "pages/rewards/scan-bridge" }
   ],
   
   "subPackages": [

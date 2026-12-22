@@ -1,0 +1,99 @@
+{
+  "generatedAt": "2026-12-21T10:00:51.208Z",
+  "elapsedMs": 537,
+  "input": "D:\\Downloads\\旱地拔葱一号基地 (4).zip",
+  "inputBytes": 300381,
+  "output": "D:\\harmony\\.codex-artifacts\\optimized-scene-current.zip",
+  "outputBytes": 311902,
+  "packageId": "afa442b02e385733",
+  "diagnostics": {
+    "nodeCount": 231,
+    "staticNodeCount": 174,
+    "dynamicNodeCount": 57,
+    "batchableStaticNodeCount": 136,
+    "staticDrawGroupCount": 41,
+    "mergeGroupCount": 35,
+    "instanceGroupCount": 6,
+    "regionCount": 7,
+    "resourceCount": 58,
+    "embeddedResourceCount": 6,
+    "externalResourceCount": 52,
+    "unreferencedEmbeddedResourceCount": 0,
+    "dynamicReasons": {
+      "script-controlled-visibility": 4,
+      "referenced-by-runtime-script": 21,
+      "transparent-draw-order": 21,
+      "behavior-script": 11,
+      "physics": 6,
+      "controlled-actor": 1,
+      "nomination": 1,
+      "runtime-visual-effect": 6,
+      "controlled-character": 1,
+      "runtime-generator": 1,
+      "animation": 1,
+      "dynamic-parent": 1,
+      "multiplayer": 1
+    },
+    "warnings": [
+      "52 referenced resources remain external in this first-stage package"
+    ]
+  },
+  "regions": [
+    {
+      "id": "r_0_0",
+      "neighbors": 0,
+      "drawGroups": 1,
+      "dynamicNodes": 3,
+      "resources": 1,
+      "estimatedResourceBytes": 18502564
+    },
+    {
+      "id": "r_30_2",
+      "neighbors": 0,
+      "drawGroups": 1,
+      "dynamicNodes": 0,
+      "resources": 1,
+      "estimatedResourceBytes": 7501212
+    },
+    {
+      "id": "r_4_-1",
+      "neighbors": 0,
+      "drawGroups": 0,
+      "dynamicNodes": 0,
+      "resources": 0,
+      "estimatedResourceBytes": 0
+    },
+    {
+      "id": "r_8_-1",
+      "neighbors": 3,
+      "drawGroups": 29,
+      "dynamicNodes": 39,
+      "resources": 44,
+      "estimatedResourceBytes": 12100347
+    },
+    {
+      "id": "r_8_-2",
+      "neighbors": 2,
+      "drawGroups": 4,
+      "dynamicNodes": 13,
+      "resources": 19,
+      "estimatedResourceBytes": 2116445
+    },
+    {
+      "id": "r_8_0",
+      "neighbors": 2,
+      "drawGroups": 1,
+      "dynamicNodes": 0,
+      "resources": 1,
+      "estimatedResourceBytes": 0
+    },
+    {
+      "id": "r_9_-1",
+      "neighbors": 3,
+      "drawGroups": 5,
+      "dynamicNodes": 2,
+      "resources": 7,
+      "estimatedResourceBytes": 318875
+    }
+  ]
+}

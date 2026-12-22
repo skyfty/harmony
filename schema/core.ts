@@ -1329,8 +1329,11 @@ export interface PunchBehaviorParams {
 }
 
 export interface CouponBehaviorParams {
-  /** Target node that carries the coupon component. Defaults to the behavior owner node. */
-  targetNodeId: string | null
+  /**
+   * Server-side event trigger name. Executing the behavior reports this name;
+   * no coupon or reward is selected in the scene.
+   */
+  eventName: string
 }
 
 export interface InputBlockBehaviorParams {

@@ -14,6 +14,7 @@ import authRouter from './auth'
 import menuRouter from './menu'
 import terrainImageryRouter from './terrainImagery'
 import wechatPayRouter from './wechatPay'
+import { adminRewards, miniRewards } from './rewards'
 
 export const routes: Router[] = [
   roleRouter,
@@ -21,6 +22,8 @@ export const routes: Router[] = [
   resourceRouter,
   hotFeaturedRouter,
   miniprogramRouter,
+  miniRewards,
+  adminRewards,
   aiTagRouter,
   userSceneRouter,
   userProjectRouter,

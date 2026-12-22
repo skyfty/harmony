@@ -748,11 +748,41 @@
         <text v-for="item in warnings" :key="item" class="warning-item">{{ item }}</text>
       </view>
     </view>
+    <view v-if="rewardNotice" class="reward-celebration" role="dialog" aria-label="获得卡券">
+      <view class="reward-confetti" aria-hidden="true">
+        <text v-for="piece in rewardConfettiPieces" :key="piece" :style="{ '--piece': piece }" />
+      </view>
+      <view class="reward-celebration__card">
+        <text class="reward-celebration__eyebrow">打卡完成</text>
+        <text class="reward-celebration__title">恭喜获得卡券</text>
+        <view
+          v-for="award in rewardNotice.awarded"
+          :key="award.userCouponId"
+          class="reward-celebration__award"
+        >
+          <text class="reward-celebration__award-title">{{ award.title }} × {{ award.quantity }}</text>
+          <text class="reward-celebration__award-expiry">有效期至 {{ formatRewardDate(award.expiresAt) }}</text>
+        </view>
+        <view v-if="rewardNotice.failed.length" class="reward-celebration__misses">
+          <text v-for="item in rewardNotice.failed" :key="item.programId">{{ item.title }}：未发放（{{ rewardFailureLabel(item.reason) }}）</text>
+        </view>
+        <view class="reward-celebration__actions">
+          <button class="reward-celebration__secondary" @click.stop="rewardNotice = null">继续游览</button>
+          <button class="reward-celebration__primary" @click.stop="openRewardWallet">查看卡券</button>
+        </view>
+      </view>
+    </view>
   </view>
 </template>
 
 <script setup lang="ts">
 import { effectScope, watchEffect, ref, computed, onMounted, onUnmounted, watch, reactive, nextTick, getCurrentInstance, withDefaults, type EffectScope, type ComponentPublicInstance } from 'vue';
+import {
+  isRewardReportSuccess,
+  type RewardReportOutcome,
+  type RewardReportResult,
+  type SceneRewardReporter,
+} from '@harmony/schema/rewardProtocol';
 import { useRuntimeMemoryGuard } from '../composables/useRuntimeMemoryGuard';
 import { resolveViewerRenderBudget } from '../common/viewerRenderBudget';
 import {
@@ -1037,7 +1067,6 @@ import {
   updateBillboardInstanceCameraWorldPosition,
   updateBillboardInstanceMatrix,
 } from '@harmony/schema/instancedBillboardCache';
-import { listCouponCatalog, grantCouponById, type CouponSceneItem } from '@harmony/utils';
 import { addMesh as addInstancedBoundsMesh, flush as flushInstancedBounds, tick as tickInstancedBounds, clear as clearInstancedBounds, hasPending as instancedBoundsHasPending } from '@harmony/schema/instancedBoundsTracker';
 import { syncContinuousInstancedModelCommitted } from '@harmony/schema/continuousInstancedModel';
 import { WALL_INSTANCED_BINDINGS_USERDATA_KEY, hasWallInstancedBindings, syncWallInstancedBindingsForObject } from '@harmony/schema/wallInstancing';
@@ -1807,6 +1836,10 @@ type SceneryProps = {
   maxFps?: number;
   /** Runtime-only render optimization. Authored scene data is never changed. */
   renderOptimization?: boolean;
+  /** Host-owned activity transport. The viewer never performs HTTP itself. */
+  rewardReporter?: SceneRewardReporter;
+  rewardSpotId?: string;
+  rewardSceneVersionId?: string;
 };
 
 type WatchSnapshotSavedPayload = {
@@ -1853,21 +1886,54 @@ const emit = defineEmits<{
     sceneName: string;
     clientCouponTime: string;
     behaviorCouponTime: string;
+    eventNameId: string;
     location: {
       nodeId: string;
       nodeName: string;
     };
-    coupon: {
-      id: string;
-      rawJson: string;
-      type: string | null;
-      name: string | null;
-      description: string | null;
-      validUntil: string | null;
-    };
   }];
+  'reward-result': [payload: RewardReportResult];
+  'reward-failed': [payload: Extract<RewardReportOutcome, { accepted: false }>];
+  'open-wallet': [];
   'watch-snapshot-saved': [payload: WatchSnapshotSavedPayload];
 }>();
+
+const rewardNotice = ref<RewardReportResult | null>(null);
+const rewardConfettiPieces = Array.from({ length: 18 }, (_, index) => index);
+
+function createRewardOperationId(): string {
+  return `vw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function formatRewardDate(value: string): string {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleDateString() : value;
+}
+
+function rewardFailureLabel(reason: 'sold-out' | 'user-limit' | 'inactive' | 'expired'): string {
+  return {
+    'sold-out': '已领完',
+    'user-limit': '已达领取上限',
+    inactive: '活动未启用',
+    expired: '活动已结束',
+  }[reason];
+}
+
+function acceptRewardOutcome(outcome: RewardReportOutcome): void {
+  if (!isRewardReportSuccess(outcome)) {
+    emit('reward-failed', outcome);
+    return;
+  }
+  emit('reward-result', outcome);
+  if (outcome.awarded.length) {
+    rewardNotice.value = outcome;
+  }
+}
+
+function openRewardWallet(): void {
+  rewardNotice.value = null;
+  emit('open-wallet');
+}
 
 const scenePerformanceProbe = createScenePerformanceProbe({
   enabled: true,
@@ -10778,88 +10844,6 @@ function resolveCouponNodeEntry(node: SceneNode | null | undefined): CouponNodeV
     rawJson,
     spec,
   };
-}
-
-function collectCouponIdsFromDocument(document: SceneJsonExportDocument | null | undefined): string[] {
-  if (!document) {
-    return [];
-  }
-  const couponIds = new Set<string>();
-  if (Array.isArray(document.couponIds)) {
-    document.couponIds.forEach((value) => {
-      const trimmed = typeof value === 'string' ? value.trim() : '';
-      if (trimmed) {
-        couponIds.add(trimmed);
-      }
-    });
-  }
-  const stack: SceneNode[] = Array.isArray(document.nodes) ? [...document.nodes] : [];
-  while (stack.length) {
-    const current = stack.pop();
-    if (!current) {
-      continue;
-    }
-    const entry = resolveCouponNodeEntry(current);
-    if (entry?.couponId) {
-      couponIds.add(entry.couponId);
-    }
-    if (Array.isArray(current.children) && current.children.length) {
-      stack.push(...current.children);
-    }
-  }
-  return Array.from(couponIds);
-}
-
-function pruneCouponNodes(
-  nodes: SceneNode[] | null | undefined,
-  couponMap: Map<string, CouponSceneItem>,
-): SceneNode[] {
-  if (!Array.isArray(nodes) || !nodes.length) {
-    return [];
-  }
-  const nextNodes: SceneNode[] = [];
-  nodes.forEach((node) => {
-    const entry = resolveCouponNodeEntry(node);
-    if (entry) {
-      const coupon = couponMap.get(entry.couponId) ?? null;
-      const validUntil = entry.spec.validUntil ? new Date(entry.spec.validUntil) : null;
-      const expired = coupon?.status === 'expired' || Boolean(validUntil && Number.isFinite(validUntil.getTime()) && validUntil.getTime() <= Date.now());
-      const owned = Boolean(coupon?.owned);
-      if ((entry.hideExpired && expired) || (entry.hideOwned && owned)) {
-        return;
-      }
-    }
-    if (Array.isArray(node.children) && node.children.length) {
-      node.children = pruneCouponNodes(node.children, couponMap);
-    }
-    nextNodes.push(node);
-  });
-  return nextNodes;
-}
-
-async function prepareCouponSceneDocument(document: SceneJsonExportDocument): Promise<SceneJsonExportDocument> {
-  const couponIds = collectCouponIdsFromDocument(document);
-  if (!couponIds.length) {
-    return document;
-  }
-
-  let couponMap = new Map<string, CouponSceneItem>();
-  try {
-    const coupons = await listCouponCatalog({ couponIds });
-    const couponList = Array.isArray(coupons) ? coupons : [];
-    couponMap = new Map(couponList.map((item) => [item.id, item]));
-  } catch (error) {
-    console.warn('[SceneryViewer] Failed to load coupon catalog for scene visibility', error);
-  }
-
-  if (!couponMap.size) {
-    return document;
-  }
-
-  const nextDocument = JSON.parse(JSON.stringify(document));
-  nextDocument.nodes = pruneCouponNodes(nextDocument.nodes, couponMap);
-  nextDocument.couponIds = couponIds;
-  return nextDocument;
 }
 
 function setVehicleDriveNodeVisibility(nodeId: string, visible: boolean): void {
@@ -27552,7 +27536,27 @@ async function handleExitSceneEvent(): Promise<void> {
   applySceneNodeTransformSnapshot(snapshot.nodeTransforms);
 }
 
-function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }>): void {
+async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }>): Promise<void> {
+  if (props.rewardReporter && props.rewardSpotId) {
+    if (!props.rewardSceneVersionId) {
+      acceptRewardOutcome({
+        accepted: false,
+        reason: 'scene-version-stale',
+        message: '活动场景尚未就绪，请稍后重试',
+      });
+      return;
+    }
+    const outcome = await props.rewardReporter.checkIn({
+      spotId: props.rewardSpotId,
+      sceneVersionId: props.rewardSceneVersionId,
+      nodeId: event.nodeId,
+      operationId: createRewardOperationId(),
+    });
+    acceptRewardOutcome(outcome);
+    if (!isRewardReportSuccess(outcome)) {
+      return;
+    }
+  }
   const wasAlreadyPunched = punchedNodeIds.value.has(event.nodeId);
   if (shouldPlayPunchCelebration(event.celebrationEffectId, event.celebrationOnlyFirst, wasAlreadyPunched)) {
     if (!punchCelebrationRuntime.play(
@@ -27611,36 +27615,37 @@ function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }
 }
 
 async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'coupon' }>): Promise<void> {
-  const targetNodeId = (event.targetNodeId ?? event.nodeId).trim();
-  if (!targetNodeId) {
-    return;
-  }
-  const targetNode = resolveNodeById(targetNodeId);
-  const entry = resolveCouponNodeEntry(targetNode);
-  if (!entry) {
+  const eventName = event.eventName.trim();
+  if (!eventName) {
+    console.warn('[SceneryViewer] Coupon behavior has no event name');
     return;
   }
   const sceneId = (currentSceneId.value ?? currentDocument?.id ?? '').trim();
   const sceneName = (currentDocument?.name ?? '').trim();
-  const nodeName = typeof targetNode?.name === 'string' ? targetNode.name : '';
+  const node = previewNodeMap.get(event.nodeId);
+  const nodeName = typeof node?.name === 'string' ? node.name : '';
 
-  try {
-    await grantCouponById(entry.couponId, {
-      sceneId: sceneId || undefined,
-      sceneName: sceneName || undefined,
-      nodeId: targetNodeId,
-      couponJson: entry.rawJson,
-      triggeredAt: event.triggeredAt,
-      source: 'scenery-viewer',
-      metadata: {
+  if (props.rewardReporter && props.rewardSpotId && !props.rewardSceneVersionId) {
+    acceptRewardOutcome({
+      accepted: false,
+      reason: 'scene-version-stale',
+      message: '活动场景尚未就绪，请稍后重试',
+    });
+  } else if (props.rewardReporter && props.rewardSpotId && props.rewardSceneVersionId) {
+    const outcome = await props.rewardReporter.reportNamedEvent({
+      spotId: props.rewardSpotId,
+      sceneVersionId: props.rewardSceneVersionId,
+      eventName,
+      source: {
+        nodeId: event.nodeId,
         behaviorId: event.behaviorId,
         behaviorSequenceId: event.behaviorSequenceId,
         sequenceId: event.sequenceId,
         action: event.action,
       },
+      operationId: createRewardOperationId(),
     });
-  } catch (error) {
-    console.warn('[SceneryViewer] Failed to grant coupon', error);
+    acceptRewardOutcome(outcome);
   }
 
   emit('coupon', {
@@ -27649,17 +27654,10 @@ async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
     sceneName,
     clientCouponTime: new Date().toISOString(),
     behaviorCouponTime: event.triggeredAt,
+    eventNameId: eventName,
     location: {
-      nodeId: targetNodeId,
+      nodeId: event.nodeId,
       nodeName,
-    },
-    coupon: {
-      id: entry.couponId,
-      rawJson: entry.rawJson,
-      type: entry.spec.type,
-      name: entry.spec.name,
-      description: entry.spec.description,
-      validUntil: entry.spec.validUntil,
     },
   });
 }
@@ -29727,7 +29725,7 @@ async function buildSceneGraphWithProgress(
   let runtimePayload: ScenePreviewPayload = payload;
   let lastResourceProgressLogKey = '';
   try {
-    const runtimeDocument = await prepareCouponSceneDocument(payload.document);
+    const runtimeDocument = payload.document;
     payload.document = runtimeDocument;
     runtimePayload = {
       ...payload,
@@ -35243,4 +35241,136 @@ onUnmounted(() => {
   }
 }
 
+.reward-celebration {
+  position: absolute;
+  z-index: 10000;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgb(9 18 32 / 0.62);
+  backdrop-filter: blur(8px);
+}
+
+.reward-confetti {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.reward-confetti text {
+  position: absolute;
+  top: -24px;
+  left: calc((var(--piece) * 5.5%) + 1%);
+  width: 8px;
+  height: 16px;
+  border-radius: 2px;
+  background: hsl(calc(var(--piece) * 37), 88%, 62%);
+  animation: reward-confetti-fall calc(1.7s + var(--piece) * 0.06s) linear infinite;
+  animation-delay: calc(var(--piece) * -0.13s);
+}
+
+.reward-celebration__card {
+  position: relative;
+  width: min(92vw, 420px);
+  padding: 28px;
+  text-align: center;
+  border: 1px solid rgb(255 255 255 / 0.32);
+  border-radius: 22px;
+  background: linear-gradient(145deg, #fff9ed, #fff);
+  box-shadow: 0 24px 80px rgb(5 15 30 / 0.38);
+  color: #263042;
+  animation: reward-card-arrive 420ms cubic-bezier(0.2, 0.9, 0.25, 1.2);
+}
+
+.reward-celebration__eyebrow {
+  display: block;
+  color: #a46717;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.reward-celebration__title {
+  display: block;
+  margin: 6px 0 18px;
+  font-size: 25px;
+  font-weight: 800;
+}
+
+.reward-celebration__award {
+  margin-top: 10px;
+  padding: 14px;
+  text-align: left;
+  border: 1px solid #f0d8ad;
+  border-radius: 13px;
+  background: #fff5df;
+}
+
+.reward-celebration__award-title,
+.reward-celebration__award-expiry,
+.reward-celebration__misses text {
+  display: block;
+}
+
+.reward-celebration__award-title {
+  color: #743e09;
+  font-weight: 750;
+}
+
+.reward-celebration__award-expiry,
+.reward-celebration__misses {
+  margin-top: 5px;
+  color: #786b5c;
+  font-size: 12px;
+}
+
+.reward-celebration__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.reward-celebration__actions button {
+  flex: 1;
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+
+.reward-celebration__primary {
+  border: 0;
+  background: #d87916;
+  color: white;
+}
+
+.reward-celebration__secondary {
+  border: 1px solid #d8dce3;
+  background: white;
+  color: #263042;
+}
+
+@keyframes reward-confetti-fall {
+  to {
+    transform: translate3d(24px, 110vh, 0) rotate(720deg);
+  }
+}
+
+@keyframes reward-card-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.92);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reward-confetti {
+    display: none;
+  }
+
+  .reward-celebration__card {
+    animation: none;
+  }
+}
 </style>

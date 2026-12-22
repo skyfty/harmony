@@ -35,7 +35,7 @@ test('WeChat keeps a 2x render buffer without an explicit profile', () => {
   })
 })
 
-test('memory pressure overrides high and balanced device profiles', () => {
+test('memory pressure keeps the WeChat render buffer fixed at 2x', () => {
   for (const memoryState of ['moderate', 'critical'] as const) {
     for (const profile of [highProfile, balancedProfile]) {
       assert.deepEqual(resolveViewerRenderBudget({
@@ -46,10 +46,26 @@ test('memory pressure overrides high and balanced device profiles', () => {
         profile,
         memoryState,
       }), {
-        pixelRatio: 1,
+        pixelRatio: 2,
         shadowsEnabled: false,
       })
     }
+  }
+})
+
+test('memory pressure still lowers the H5 render buffer', () => {
+  for (const memoryState of ['moderate', 'critical'] as const) {
+    assert.deepEqual(resolveViewerRenderBudget({
+      basePixelRatio: 2,
+      baseShadowsEnabled: true,
+      isWeChatMiniProgram: false,
+      landscapePixelRatioCap: null,
+      profile: highProfile,
+      memoryState,
+    }), {
+      pixelRatio: 1,
+      shadowsEnabled: false,
+    })
   }
 })
 

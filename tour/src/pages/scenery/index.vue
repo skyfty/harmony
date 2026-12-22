@@ -40,10 +40,15 @@
       :debug-console-max-entries="200"
       :initial-punched-node-ids="initialPunchedNodeIds"
       :physics-engine="resolvedPhysicsEngine"
+      :reward-reporter="rewardReporter"
+      :reward-spot-id="rewardSpotId"
+      :reward-scene-version-id="rewardSceneVersionId"
       @loaded="handleViewerLoaded"
       @error="handleViewerError"
       @punch="handlePunch"
       @coupon="handleCoupon"
+      @reward-failed="handleRewardFailed"
+      @open-wallet="openRewardWallet"
       @watch-snapshot-saved="handleWatchSnapshotSaved"
     />
 
@@ -86,6 +91,9 @@ import { clearSceneryShareContext, setSceneryShareContext } from '@/services/sha
 import { ensureMiniCapability } from '@/platform/runtime';
 import type { ExternalSkin } from '@harmony/schema/core';
 import { ensureSchemaRuntime } from './uni_modules/scenery/common/schemaRuntime';
+import type { RewardReportFailure } from '@harmony/schema/rewardProtocol';
+import { getRewardRuntimeContext } from '@/api/mini/rewards';
+import { createTourRewardReporter } from '@/services/rewardReporter';
 
 defineOptions({
   name: 'SceneryPage',
@@ -98,6 +106,9 @@ const packageUrl = ref<string>('');
 const packageCacheKey = ref<string>('');
 const scenicTitle = ref<string>('');
 const sceneSpotId = ref<string>('');
+const rewardSpotId = ref<string>('');
+const rewardSceneVersionId = ref<string>('');
+const rewardReporter = createTourRewardReporter();
 const sceneId = ref<string>('');
 const enterAt = ref<number>(0);
 const selectedVehicleIdentifier = ref<string>('');
@@ -273,17 +284,10 @@ type CouponEventPayload = {
   sceneId: string;
   clientCouponTime: string;
   behaviorCouponTime: string;
+  eventNameId: string;
   location: {
     nodeId: string;
     nodeName: string;
-  };
-  coupon: {
-    id: string;
-    rawJson: string;
-    type: string | null;
-    name: string | null;
-    description: string | null;
-    validUntil: string | null;
   };
 };
 
@@ -327,13 +331,36 @@ function handleWatchSnapshotSaved(payload: WatchSnapshotSavedPayload): void {
 }
 
 function handleCoupon(payload: CouponEventPayload): void {
-  if (!payload.coupon.id) {
-    return;
+  // The viewer has already handed the named event to the host reporter.
+  // Rewards are presented only when the server returns newly issued coupons.
+  void payload;
+}
+
+function handleRewardFailed(payload: RewardReportFailure): void {
+  if (payload.reason === 'scene-version-stale') {
+    void loadRewardRuntimeContext();
   }
   void uni.showToast({
-    title: payload.coupon.name || '已获得奖励',
+    title: payload.reason === 'unauthorized' ? '登录后才可以记录打卡' : payload.message || '上报失败，请重试',
     icon: 'none',
   });
+}
+
+function openRewardWallet(): void {
+  void uni.navigateTo({ url: '/pages/rewards/wallet' });
+}
+
+async function loadRewardRuntimeContext(): Promise<void> {
+  if (!rewardSpotId.value) {
+    rewardSceneVersionId.value = '';
+    return;
+  }
+  try {
+    const context = await getRewardRuntimeContext(rewardSpotId.value);
+    rewardSceneVersionId.value = context?.sceneVersionId ?? '';
+  } catch {
+    rewardSceneVersionId.value = '';
+  }
 }
 
 function handleViewerLoaded(): void {
@@ -523,6 +550,11 @@ onLoad((query: Record<string, unknown> | undefined) => {
       : '';
   sceneSpotId.value = decodeQueryValue(mergedRecord.sceneSpotId);
   sceneId.value = decodeQueryValue(mergedRecord.sceneId);
+  rewardSpotId.value = decodeQueryValue(mergedRecord.rewardSpotId);
+  rewardSceneVersionId.value = decodeQueryValue(mergedRecord.rewardSceneVersionId);
+  if (rewardSpotId.value && !rewardSceneVersionId.value) {
+    void loadRewardRuntimeContext();
+  }
   resolvedPhysicsEngine.value = resolvePhysicsEngineFromQuery(mergedRecord.physicsEngine);
   const requestedControllableType = normalizeSceneryControllableType(
     decodeQueryValue(mergedRecord.controllableType),

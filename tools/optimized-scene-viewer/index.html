@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Harmony Optimized Scene Inspector</title>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>优化场景诊断 Viewer</h1>
+          <p>验证专用包、区域常驻与相机旋转不触发区域加载。</p>
+        </div>
+        <label class="file-button">
+          打开优化场景 ZIP
+          <input id="package-file" type="file" accept=".zip" />
+        </label>
+      </header>
+      <section id="empty" class="empty">
+        <strong>尚未加载优化场景包</strong>
+        <span>先运行 tools/optimize-scene.mjs 生成 *.optimized.harmony.zip</span>
+      </section>
+      <section id="workspace" hidden>
+        <aside>
+          <dl id="summary"></dl>
+          <div class="actions">
+            <button id="rotate" type="button">开始原地旋转测试</button>
+            <button id="reset" type="button">重置调度器</button>
+          </div>
+          <h2>实时诊断</h2>
+          <pre id="diagnostics"></pre>
+        </aside>
+        <div class="stage">
+          <canvas id="scene-canvas"></canvas>
+          <canvas id="map" width="960" height="720"></canvas>
+          <p class="caption">上方为真实 Three.js 场景预览，下方为区域调度俯视图。只有区域准备完成的通知会创建模型；相机旋转不会触发加载。</p>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

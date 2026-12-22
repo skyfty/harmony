@@ -154,7 +154,6 @@ miniRouter.get('/products', optionalMiniAuth, listProducts)
 miniRouter.get('/products/:id', optionalMiniAuth, getProduct)
 miniRouter.get('/product-categories', optionalMiniAuth, listProductCategories)
 miniRouter.get('/controllable-assets', optionalMiniAuth, listControllableAssets)
-miniRouter.get('/coupons/catalog', optionalMiniAuth, listCouponCatalog)
 
 miniRouter.use(requireMiniAuth)
 
@@ -214,12 +213,6 @@ miniRouter.get('/user-skin-selections', listUserSkinSelections)
 miniRouter.post('/skins/:id/select', setCurrentSkin)
 miniRouter.delete('/skins/:id/select', unsetCurrentSkin)
 
-// coupons (user-scoped)
-miniRouter.get('/coupons', listUserCoupons)
-miniRouter.get('/coupons/:id', getUserCouponDetail)
-miniRouter.post('/coupons/:id/use', useUserCoupon)
-miniRouter.post('/coupons/:id/claim', claimCoupon)
-miniRouter.post('/coupons/:id/grant', grantCoupon)
 
 // orders
 miniRouter.get('/orders', listOrders)

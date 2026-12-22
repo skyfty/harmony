@@ -25,6 +25,13 @@ export function resolveViewerRenderBudget(input: ViewerRenderBudgetInput): Viewe
   let pixelRatio = basePixelRatio
   let shadowsEnabled = input.baseShadowsEnabled
 
+  // The mini-program viewer always renders at a fixed 2x buffer. Reducing this
+  // value makes scene content noticeably blurry, so memory pressure should
+  // only reduce rendering features such as shadows.
+  if (input.isWeChatMiniProgram) {
+    pixelRatio = 2
+  }
+
   if (input.profile) {
     if (input.profile.quality === 'low') {
       shadowsEnabled = false
@@ -48,12 +55,6 @@ export function resolveViewerRenderBudget(input: ViewerRenderBudgetInput): Viewe
     }
   }
 
-  // Keep the mini-program viewer at a fixed 2x buffer. Lowering it to 0.75 was
-  // observed not to improve movement-heavy scene FPS, which indicates that the
-  // limiting cost is not primarily fragment fill. Diagnose the remaining cost
-  // through the per-stage probe and draw-call counters instead of silently
-  // trading away visual sharpness. Device profiles may still reduce shadows and
-  // lazy-load meshes.
   if (!input.isWeChatMiniProgram && input.landscapePixelRatioCap !== null) {
     pixelRatio = Math.min(
       pixelRatio,
@@ -62,7 +63,9 @@ export function resolveViewerRenderBudget(input: ViewerRenderBudgetInput): Viewe
   }
 
   if (input.memoryState !== 'normal') {
-    pixelRatio = Math.min(pixelRatio, 1)
+    if (!input.isWeChatMiniProgram) {
+      pixelRatio = Math.min(pixelRatio, 1)
+    }
     shadowsEnabled = false
   }
 

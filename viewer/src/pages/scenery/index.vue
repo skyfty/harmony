@@ -13,9 +13,13 @@
       :server-asset-base-url="serverAssetBaseUrl"
       :initial-punched-node-ids="initialPunchedNodeIds"
       :physics-engine="resolvedPhysicsEngine"
+      :reward-reporter="rewardReporter"
+      :reward-spot-id="rewardSpotId"
+      :reward-scene-version-id="rewardSceneVersionId"
       @loaded="handleViewerLoaded"
       @error="handleViewerError"
       @punch="handlePunch"
+      @reward-failed="handleRewardFailed"
     />
 
     <view v-else class="loading-state">
@@ -39,6 +43,8 @@ import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue?as
 import { createSceneryPhysicsBridge } from './createSceneryPhysicsBridge';
 import { ensureSchemaRuntime } from './uni_modules/scenery/common/schemaRuntime';
 import { useSceneLoadingCopy } from './uni_modules/scenery/composables/useSceneLoadingCopy';
+import type { RewardReportFailure } from '@harmony/schema/rewardProtocol';
+import { getViewerRewardContext, viewerRewardReporter } from '@/services/rewardReporter';
 
 const projectId = ref<string>('');
 const packageUrl = ref<string>('');
@@ -46,6 +52,9 @@ const packageCacheKey = ref<string>('');
 // sceneUrl removed: use packageUrl instead
 const sceneSpotId = ref<string>('');
 const sceneId = ref<string>('');
+const rewardSpotId = ref<string>('');
+const rewardSceneVersionId = ref<string>('');
+const rewardReporter = viewerRewardReporter;
 const selectedVehicleIdentifier = ref<string>('');
 const controllableAssets = ref<ExternalControllableAsset[]>([]);
 const initialPunchedNodeIds = ref<string[]>([]);
@@ -138,6 +147,29 @@ function handleViewerError(message: string): void {
   loadError.value = message || '场景预览加载失败';
 }
 
+function handleRewardFailed(payload: RewardReportFailure): void {
+  if (payload.reason === 'scene-version-stale' && rewardSpotId.value) {
+    void loadRewardContext();
+  }
+  void uni.showToast({
+    title: payload.reason === 'unauthorized' ? '登录后才可以记录打卡' : payload.message,
+    icon: 'none',
+  });
+}
+
+async function loadRewardContext(): Promise<void> {
+  if (!rewardSpotId.value) {
+    rewardSceneVersionId.value = '';
+    return;
+  }
+  try {
+    const context = await getViewerRewardContext(rewardSpotId.value);
+    rewardSceneVersionId.value = context?.sceneVersionId ?? '';
+  } catch {
+    rewardSceneVersionId.value = '';
+  }
+}
+
 async function loadPunchProgress(): Promise<void> {
   if (!sceneId.value || !sceneSpotId.value) {
     initialPunchedNodeIds.value = [];
@@ -181,6 +213,9 @@ onLoad((query: Record<string, unknown> | undefined) => {
       packageCacheKey.value = decodeQueryValue(record.packageCacheKey);
       sceneSpotId.value = typeof record.sceneSpotId === 'string' ? record.sceneSpotId : '';
       sceneId.value = typeof record.sceneId === 'string' ? record.sceneId : '';
+      rewardSpotId.value = typeof record.rewardSpotId === 'string' ? record.rewardSpotId : '';
+      rewardSceneVersionId.value = typeof record.rewardSceneVersionId === 'string' ? record.rewardSceneVersionId : '';
+      if (rewardSpotId.value && !rewardSceneVersionId.value) await loadRewardContext();
       selectedVehicleIdentifier.value = typeof record.vehicleIdentifier === 'string' ? record.vehicleIdentifier : 'car1';
       resolvedPhysicsEngine.value = resolvePhysicsEngineFromQuery(record.physicsEngine);
       actorResolutionMode.value = record.actorMode === 'player' ? 'player' : 'local-debug';
