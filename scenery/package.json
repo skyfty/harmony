@@ -38,6 +38,8 @@
     "test:asset-preload-plan": "node --experimental-strip-types --test tests/assetPreloadPlan.test.mts",
     "test:checkin-heart-strip": "node --experimental-strip-types --test tests/checkinHeartStrip.test.mts",
     "test:skin-selection-gate": "node --experimental-strip-types --test tests/skinSelectionGate.test.mts",
+    "test:skin-asset-fallback": "node --experimental-strip-types --test tests/skinAssetFallback.test.mts",
+    "test:external-actor-fallback": "node --experimental-strip-types --test tests/externalActorFallback.test.mts",
     "test:runtime-memory-guard": "node --experimental-strip-types --test tests/runtimeMemoryGuard.test.mts",
     "test:wechat-watch-snapshot": "node --experimental-strip-types --test tests/wechatWatchSnapshot.test.mts",
     "test:texture-dimension": "node --experimental-strip-types --test tests/textureDimensionBudget.test.mts",

@@ -830,6 +830,8 @@ import {
   SKIN_SELECTION_READY_TIMEOUT_MS,
   shouldWaitForSkinSelection,
 } from '../common/skinSelectionGate';
+import { resolveSkinAssetFallback } from '../common/skinAssetFallback';
+import { canCommitExternalActorOverride } from '../common/externalActorFallback';
 // #ifdef MP-WEIXIN
 import '@minisheep/three-platform-adapter/wechat';
 // #endif
@@ -1319,6 +1321,7 @@ import {
 import {
   cleanupInactiveSkinAttachments,
   getCachedSkinAsset,
+  getFailedSkinAssetIds,
   getUnreadySkinAssetIds,
   getOrLoadSkinAsset,
   resetSkinRuntime,
@@ -7469,6 +7472,9 @@ function mergeSceneAssetOverrides(
 }
 
 function shouldSpawnRuntimePrefabRequest(request: RuntimePrefabSpawnRequest): boolean {
+  if (suppressedExternalActorRuntimeRequestKeys.has(buildRuntimePrefabRequestKey(request))) {
+    return false;
+  }
   if (!request.requestId?.startsWith('vehicle-prefab:')) {
     return true;
   }
@@ -8122,6 +8128,33 @@ function resolveRuntimePrefabSurfaceY(
 }
 
 const runtimePrefabSourceCache = new Map<string, Promise<RuntimePrefabSource | null>>();
+const suppressedExternalActorRuntimeRequestKeys = new Set<string>();
+const appliedExternalActorRuntimeRequestKeys = new Set<string>();
+let externalActorOverrideAppliedForInitialization = false;
+let suppressExternalActorOverridesForInitialization = false;
+let retryingAfterExternalActorOverrideFallback = false;
+
+function suppressExternalActorRuntimeRequest(request: RuntimePrefabSpawnRequest | null | undefined): void {
+  const normalized = normalizeRuntimePrefabRequest(request);
+  if (normalized) {
+    suppressedExternalActorRuntimeRequestKeys.add(buildRuntimePrefabRequestKey(normalized));
+  }
+}
+
+function reportExternalActorOverrideFallback(
+  selectedAsset: ExternalControllableAsset,
+  stage: string,
+  error?: unknown,
+): void {
+  const identifier = selectedAsset.identifier?.trim() || selectedAsset.id;
+  console.warn('[SceneryViewer] External controllable actor is unavailable; keeping the scene default actor', {
+    identifier,
+    type: selectedAsset.type,
+    stage,
+    error,
+  });
+  appendSceneInitWarning('用户角色资源加载失败，已使用场景默认角色。');
+}
 
 const runtimePrefabSourceResolverOptions = {
   resolveText: async (request: RuntimePrefabSpawnRequest) => {
@@ -8294,11 +8327,13 @@ async function warmSceneEntryAnimationAssets(
     return;
   }
   if (failures.length) {
-    resourcePreload.active = false;
-    throw new Error(`角色外部动画资产预加载失败: ${failures.join(', ')}`);
+    console.warn('[SceneryViewer] External animation preload failed; continuing without the unavailable clips', {
+      assetIds: failures,
+    });
+    appendSceneInitWarning('部分角色动画资源加载失败，已继续使用可用动作。');
   }
-  resourcePreload.loaded = assetIds.length;
   resourcePreload.active = false;
+  resourcePreload.loaded = assetIds.length;
 }
 
 function collectSceneNodesForRuntimeVerification(
@@ -8325,8 +8360,8 @@ function verifySceneRuntimeAssetsReadyForEntry(
 ): void {
   const failures: string[] = [];
   const nodes = collectSceneNodesForRuntimeVerification(document);
-  const skinOverrides = collectSkinSlotOverrides();
-  const characterSkinTargetNodeIds = Object.keys(skinOverrides).length
+  const configuredSkinOverrides = collectSkinSlotOverrides();
+  const characterSkinTargetNodeIds = Object.keys(configuredSkinOverrides).length
     ? collectCharacterSkinTargetNodeIds(document)
     : new Set<string>();
 
@@ -8354,14 +8389,21 @@ function verifySceneRuntimeAssetsReadyForEntry(
       const missingAssets = externalAssetChecks
         .filter((entry) => !entry.cached || entry.clipNames.length === 0)
         .map((entry) => entry.assetId);
+      // External clips are optional enhancements. The character can still
+      // render and play built-in clips when an animation asset is unavailable.
       if (missingAssets.length) {
-        failures.push(`animation-asset:${node.id}:${missingAssets.join(',')}`);
+        console.warn('[SceneryViewer] Continuing without unavailable external animation clips', {
+          nodeId: node.id,
+          assetIds: missingAssets,
+        });
       }
       if (!runtimeObject || isRuntimeObjectPlaceholder(runtimeObject)) {
         failures.push(`animation-root-placeholder:${node.id}`);
       }
       if (!controller) {
-        failures.push(`animation-controller-missing:${node.id}`);
+        console.warn('[SceneryViewer] Animation controller is unavailable; continuing with static character pose', {
+          nodeId: node.id,
+        });
       }
       const unresolvedClips = (controller?.clips ?? [])
         .map((clip) => {
@@ -8386,8 +8428,8 @@ function verifySceneRuntimeAssetsReadyForEntry(
     if (skinComponent && skinComponent.enabled !== false) {
       const baseProps = clampSkinComponentProps(skinComponent.props);
       const effectiveProps = characterSkinTargetNodeIds.has(node.id)
-        ? clampSkinComponentProps({ ...baseProps, ...skinOverrides })
-        : baseProps;
+        ? resolveEffectiveCharacterSkinProps(baseProps)
+        : resolveSkinAssetFallback(baseProps, null, getFailedSkinAssetIds());
       const missingSkinAssetIds = getUnreadySkinAssetIds(effectiveProps);
       if (missingSkinAssetIds.length) {
         failures.push(`skin-assets:${node.id}:${missingSkinAssetIds.join(',')}`);
@@ -8483,11 +8525,13 @@ async function warmSceneEntrySkinAssets(
   }
 
   if (failures.length) {
-    resourcePreload.active = false;
-    throw new Error(`角色外观资产预加载失败: ${failures.join(', ')}`);
+    console.warn('[SceneryViewer] Skin asset preload failed; falling back to scene appearance', {
+      assetIds: failures,
+    });
+    appendSceneInitWarning('部分角色外观资源加载失败，已使用场景默认外观。');
   }
-  resourcePreload.loaded = assetIds.length;
   resourcePreload.active = false;
+  resourcePreload.loaded = assetIds.length;
 }
 
 function collectDeferredEntryLargeAssetPlan(
@@ -8887,10 +8931,10 @@ async function prepareRenderPayloadForGuideRouteActors(payload: ScenePreviewPayl
     defaultSteerIdentifier,
     resolveDefaultSteerTargetType(),
   );
-  const nextDocument = JSON.parse(JSON.stringify(payload.document)) as SceneJsonExportDocument;
+  let nextDocument = JSON.parse(JSON.stringify(payload.document)) as SceneJsonExportDocument;
   let finalTargetNodeId = binding?.targetNodeId ?? null;
 
-  if (binding && resolutionMode === 'player') {
+  if (binding && resolutionMode === 'player' && !suppressExternalActorOverridesForInitialization) {
     const targetKind = binding.steerProps.targetType === 'character'
       ? 'character'
       : binding.steerProps.targetType === 'vehicle'
@@ -8900,58 +8944,95 @@ async function prepareRenderPayloadForGuideRouteActors(payload: ScenePreviewPayl
       ? selectGuideRoutePlayerActorAsset(props.controllableAssets, targetKind)
       : resolveSelectedControllableAsset(binding.steerProps.targetType);
     if (selectedAsset && targetKind) {
-      const matchedRequest = buildControllableAssetSpawnRequest(selectedAsset);
-      if (!matchedRequest) {
-        throw new Error(`可实例化资产 "${selectedAsset.identifier?.trim() || selectedAsset.id}" 缺少 prefabUrl 或 assetId`);
-      }
-
-      const source = await resolveRuntimePrefabSource(matchedRequest, runtimePrefabSourceResolverOptions);
-      if (!source) {
-        throw new Error(`无法加载可实例化资产 "${selectedAsset.identifier?.trim() || selectedAsset.id}" 的预制体资源`);
-      }
-
-      const documentNodeMap = new Map<string, SceneNode>();
-      const documentParentMap = new Map<string, string | null>();
-      rebuildSceneNodeIndex(nextDocument.nodes ?? null, documentNodeMap, documentParentMap);
-      const targetNode = resolveSceneNodeById(documentNodeMap, binding.targetNodeId);
-      const steerHostNode = resolveSceneNodeById(documentNodeMap, binding.steerNodeId);
-      const steerHostComponent = steerHostNode
-        ? resolveEnabledComponentState<SteerComponentProps>(steerHostNode, STEER_COMPONENT_TYPE)
-        : null;
-      if (targetNode && steerHostNode && steerHostComponent) {
-        const cloned = cloneRuntimePrefabNode(source.prefab);
-        applySteerTargetTransform(targetNode, cloned.root);
-        const replacementTargetNode = findFirstSteerTargetNode(cloned.root, binding.steerProps.targetType);
-        const replacementTargetNodeId = replacementTargetNode?.id ?? cloned.root.id ?? null;
-        if (!replacementTargetNodeId) {
-          throw new Error(`资产 "${selectedAsset.identifier?.trim() || selectedAsset.id}" 不包含 targetType="${binding.steerProps.targetType}" 的可控节点`);
+      let matchedRequest: RuntimePrefabSpawnRequest | null = null;
+      let automaticRequest: RuntimePrefabSpawnRequest | null = null;
+      try {
+        matchedRequest = buildControllableAssetSpawnRequest(selectedAsset);
+        if (!matchedRequest) {
+          reportExternalActorOverrideFallback(selectedAsset, 'missing-source');
+        } else {
+          const selectedIdentifier = selectedAsset.identifier?.trim() || selectedAsset.id;
+          automaticRequest = findMatchingSteerRuntimePrefabRequest(props.runtimePrefabSpawns, selectedIdentifier);
+          const source = await resolveRuntimePrefabSource(matchedRequest, runtimePrefabSourceResolverOptions);
+          if (!source) {
+            reportExternalActorOverrideFallback(selectedAsset, 'prefab-resolve');
+          } else {
+            // Apply the replacement to a private clone. Any validation or
+            // remapping failure must leave the authored default actor intact.
+            const candidateDocument = JSON.parse(JSON.stringify(nextDocument)) as SceneJsonExportDocument;
+            const documentNodeMap = new Map<string, SceneNode>();
+            const documentParentMap = new Map<string, string | null>();
+            rebuildSceneNodeIndex(candidateDocument.nodes ?? null, documentNodeMap, documentParentMap);
+            const targetNode = resolveSceneNodeById(documentNodeMap, binding.targetNodeId);
+            const steerHostNode = resolveSceneNodeById(documentNodeMap, binding.steerNodeId);
+            const steerHostComponent = steerHostNode
+              ? resolveEnabledComponentState<SteerComponentProps>(steerHostNode, STEER_COMPONENT_TYPE)
+              : null;
+            const cloned = cloneRuntimePrefabNode(source.prefab);
+            if (targetNode) {
+              applySteerTargetTransform(targetNode, cloned.root);
+            }
+            const replacementTargetNode = findFirstSteerTargetNode(cloned.root, binding.steerProps.targetType);
+            const replacementTargetNodeId = replacementTargetNode?.id ?? cloned.root.id ?? null;
+            if (
+              !canCommitExternalActorOverride({
+                sourceAvailable: Boolean(source),
+                targetNodeAvailable: Boolean(targetNode),
+                steerHostAvailable: Boolean(steerHostNode && steerHostComponent),
+                replacementActorAvailable: Boolean(replacementTargetNode),
+                replacementTargetNodeIdAvailable: Boolean(replacementTargetNodeId),
+              })
+              || !targetNode
+              || !steerHostNode
+              || !steerHostComponent
+              || !replacementTargetNode
+              || !replacementTargetNodeId
+            ) {
+              reportExternalActorOverrideFallback(selectedAsset, 'invalid-actor-prefab');
+            } else {
+              const nodeReferenceRemap = createRuntimeReplacementNodeReferenceMap(
+                targetNode,
+                replacementTargetNode ?? cloned.root,
+              );
+              if (replaceSceneNodeById(candidateDocument.nodes, targetNode.id, cloned.root)) {
+                mergeRuntimePrefabAssetRegistry(candidateDocument, source.prefab);
+                remapSceneNodeReferences(candidateDocument.nodes, nodeReferenceRemap);
+                transferSceneActorAutoTourComponent(targetNode, replacementTargetNode ?? cloned.root);
+                markGuideRouteActorSource(
+                  replacementTargetNode ?? cloned.root,
+                  targetKind,
+                  'player',
+                  selectedAsset.identifier?.trim() || selectedAsset.id,
+                );
+                steerHostComponent.props = clampSteerComponentProps({
+                  ...(steerHostComponent.props ?? {}),
+                  targetNodeId: replacementTargetNodeId,
+                  defaultIdentifier: selectedAsset.identifier?.trim()
+                    || defaultSteerIdentifier
+                    || binding.steerProps.defaultIdentifier
+                    || null,
+                });
+                candidateDocument.updatedAt = new Date().toISOString();
+                nextDocument = candidateDocument;
+                finalTargetNodeId = replacementTargetNodeId;
+                externalActorOverrideAppliedForInitialization = true;
+                appliedRuntimePrefabSpawnKeys.add(buildRuntimePrefabRequestKey(matchedRequest));
+                if (automaticRequest) {
+                  appliedExternalActorRuntimeRequestKeys.add(buildRuntimePrefabRequestKey(automaticRequest));
+                  appliedRuntimePrefabSpawnKeys.add(buildRuntimePrefabRequestKey(automaticRequest));
+                }
+              } else {
+                reportExternalActorOverrideFallback(selectedAsset, 'replace-target');
+              }
+            }
+          }
         }
-        const nodeReferenceRemap = createRuntimeReplacementNodeReferenceMap(
-          targetNode,
-          replacementTargetNode ?? cloned.root,
-        );
-        if (replaceSceneNodeById(nextDocument.nodes, targetNode.id, cloned.root)) {
-          mergeRuntimePrefabAssetRegistry(nextDocument, source.prefab);
-          remapSceneNodeReferences(nextDocument.nodes, nodeReferenceRemap);
-          transferSceneActorAutoTourComponent(targetNode, replacementTargetNode ?? cloned.root);
-          markGuideRouteActorSource(
-            replacementTargetNode ?? cloned.root,
-            targetKind,
-            'player',
-            selectedAsset.identifier?.trim() || selectedAsset.id,
-          );
-          steerHostComponent.props = clampSteerComponentProps({
-            ...(steerHostComponent.props ?? {}),
-            targetNodeId: replacementTargetNodeId,
-            defaultIdentifier: selectedAsset.identifier?.trim()
-              || defaultSteerIdentifier
-              || binding.steerProps.defaultIdentifier
-              || null,
-          });
-          nextDocument.updatedAt = new Date().toISOString();
-          finalTargetNodeId = replacementTargetNodeId;
-          appliedRuntimePrefabSpawnKeys.add(buildRuntimePrefabRequestKey(matchedRequest));
-        }
+      } catch (error) {
+        reportExternalActorOverrideFallback(selectedAsset, 'unexpected', error);
+      }
+      if (!externalActorOverrideAppliedForInitialization) {
+        suppressExternalActorRuntimeRequest(matchedRequest);
+        suppressExternalActorRuntimeRequest(automaticRequest);
       }
     }
   }
@@ -22065,6 +22146,24 @@ function collectSkinSlotOverrides(): Partial<Record<SkinSlotKey, string>> {
   return result;
 }
 
+function collectAcceptedSkinSlotOverrides(): Partial<Record<SkinSlotKey, string>> {
+  const accepted: Partial<Record<SkinSlotKey, string>> = {};
+  Object.entries(collectSkinSlotOverrides()).forEach(([slotKey, assetId]) => {
+    if (assetId && getCachedSkinAsset(assetId)) {
+      accepted[slotKey as SkinSlotKey] = assetId;
+    }
+  });
+  return accepted;
+}
+
+function resolveEffectiveCharacterSkinProps(baseProps: SkinComponentProps): SkinComponentProps {
+  return resolveSkinAssetFallback(
+    baseProps,
+    collectAcceptedSkinSlotOverrides(),
+    getFailedSkinAssetIds(),
+  );
+}
+
 function isSkinAppearanceReady(props: SkinComponentProps): boolean {
   return SKIN_SLOT_DESCRIPTORS.every((slot) => {
     const assetId = props[slot.key];
@@ -22191,13 +22290,18 @@ function refreshSkinRuntime(): void {
   const generation = ++skinRuntimeRefreshGeneration;
   const activeKeys = new Set<string>();
   const missingAssetIds = new Set<string>();
-  const skinOverrides = collectSkinSlotOverrides();
-  const characterSkinTargetNodeIds = Object.keys(skinOverrides).length
+  const configuredSkinOverrides = collectSkinSlotOverrides();
+  const characterSkinTargetNodeIds = Object.keys(configuredSkinOverrides).length
     ? collectCharacterSkinTargetNodeIds(currentDocument)
     : new Set<string>();
-  if (Object.keys(skinOverrides).length) {
+  if (Object.keys(configuredSkinOverrides).length) {
     // 运行时生成的 character 缺少 skinComponent 时注入，保证用户皮肤可以挂载。
     injectMissingCharacterSkinComponents(currentDocument);
+    Object.values(configuredSkinOverrides).forEach((assetId) => {
+      if (assetId && getCachedSkinAsset(assetId) === undefined) {
+        missingAssetIds.add(assetId);
+      }
+    });
   }
 
   nodeObjectMap.forEach((_object, nodeId) => {
@@ -22210,8 +22314,8 @@ function refreshSkinRuntime(): void {
     activeKeys.add(key);
     const props = clampSkinComponentProps(component.props);
     const effectiveProps = characterSkinTargetNodeIds.has(nodeId)
-      ? clampSkinComponentProps({ ...props, ...skinOverrides })
-      : props;
+      ? resolveEffectiveCharacterSkinProps(props)
+      : resolveSkinAssetFallback(props, null, getFailedSkinAssetIds());
     const unreadySkinAssetIds = getUnreadySkinAssetIds(effectiveProps);
     unreadySkinAssetIds.forEach((assetId) => missingAssetIds.add(assetId));
     if (!isSkinAppearanceReady(effectiveProps)) {
@@ -22253,10 +22357,19 @@ function refreshSkinRuntime(): void {
     const resourceCache = viewerResourceCache;
     const requestedIds = Array.from(missingAssetIds);
     void (async () => {
-      await Promise.all(requestedIds.map((assetId) => (
+      const loaded = await Promise.all(requestedIds.map((assetId) => (
         getOrLoadSkinAsset(assetId, () => loadAssetObject(resourceCache, assetId))
       )));
       if (generation !== skinRuntimeRefreshGeneration) {
+        return;
+      }
+      if (!loaded.some(Boolean)) {
+        // Keep the scene-default appearance visible; getOrLoadSkinAsset keeps
+        // failed entries retryable for a later selection or scene entry.
+        console.warn('[SceneryViewer] Skin asset update failed; keeping the scene appearance', {
+          assetIds: requestedIds,
+        });
+        appendSceneInitWarning('部分角色外观资源加载失败，已保留场景默认外观。');
         return;
       }
       // 外部换装资产加载完成后重新同步，使槽位挂件进入对应角色节点。
@@ -29246,10 +29359,20 @@ async function startRenderIfReady() {
     return;
   }
 
+  const retryingAfterActorFallback = retryingAfterExternalActorOverrideFallback;
+  retryingAfterExternalActorOverrideFallback = false;
+  if (!retryingAfterActorFallback) {
+    suppressExternalActorOverridesForInitialization = false;
+    suppressedExternalActorRuntimeRequestKeys.clear();
+    appliedExternalActorRuntimeRequestKeys.clear();
+  }
+  externalActorOverrideAppliedForInitialization = false;
   initializing = true;
   loading.value = true;
   error.value = null;
-  warnings.value = [];
+  if (!retryingAfterActorFallback) {
+    warnings.value = [];
+  }
   initializeToken += 1;
   const token = initializeToken;
   beginScenePresentationLoading();
@@ -29281,6 +29404,8 @@ async function startRenderIfReady() {
     }
     const rendered = await commitSceneEntryRendering(preparedPayload, canvas, token);
     if (rendered) {
+      externalActorOverrideAppliedForInitialization = false;
+      suppressExternalActorOverridesForInitialization = false;
       hasRenderedSceneOnce = true;
       settleScenePresentationInitialization(token);
       emit('loaded');
@@ -29295,6 +29420,21 @@ async function startRenderIfReady() {
     }
   } catch (initializationError) {
     if (initializationError instanceof CooperativeTaskAbortedError) {
+      return;
+    }
+    if (
+      isCurrentInitializationToken(token)
+      && externalActorOverrideAppliedForInitialization
+      && !suppressExternalActorOverridesForInitialization
+    ) {
+      console.warn('[SceneryViewer] External controllable actor failed during scene initialization; retrying with the scene default actor', initializationError);
+      appendSceneInitWarning('用户角色资源未完全就绪，已使用场景默认角色。');
+      appliedExternalActorRuntimeRequestKeys.forEach((key) => suppressedExternalActorRuntimeRequestKeys.add(key));
+      externalActorOverrideAppliedForInitialization = false;
+      suppressExternalActorOverridesForInitialization = true;
+      retryingAfterExternalActorOverrideFallback = true;
+      pendingRestartAfterCurrentInit = true;
+      resetScenePresentation();
       return;
     }
     console.error('Renderer initialization failed', initializationError);
