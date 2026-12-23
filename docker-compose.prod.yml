@@ -5,7 +5,7 @@ services:
   mongo:
     image: mongo:7
     container_name: harmony-mongo
-    command: ["--bind_ip_all", "--auth", "--replSet", "rs0"]
+    entrypoint: ["/bin/bash", "/usr/local/bin/start-harmony-mongo.sh"]
     expose:
       - "27017"
     environment:
@@ -16,6 +16,8 @@ services:
       - MONGO_APP_PASSWORD=${MONGO_APP_PASSWORD:?MONGO_APP_PASSWORD is required}
     volumes:
       - /www/web/v_touchmagic_cn/data/mongo-data:/data/db
+      - /www/web/v_touchmagic_cn/data/mongo-key:/etc/mongodb/key
+      - ./server/mongo-init/start-harmony-mongo.sh:/usr/local/bin/start-harmony-mongo.sh:ro
       - ./server/mongo-init/01-create-app-user.js:/docker-entrypoint-initdb.d/01-create-app-user.js:ro
     healthcheck:
       test:
