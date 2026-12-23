@@ -94,6 +94,7 @@ try {
   const user2 = new Types.ObjectId()
   const user3 = new Types.ObjectId()
   const user4 = new Types.ObjectId()
+  const user5 = new Types.ObjectId()
   const spotId = String(spot._id)
   const packageKey = String(packageId)
 
@@ -138,6 +139,27 @@ try {
   assert.equal(point2User2.awarded.some((item) => item.title === '单点礼'), true)
   assert.equal(point2User2.failed.some((item) => item.title === '全部完成礼' && item.reason === 'sold-out'), true)
   assert.equal((await CouponModel.findById(couponC._id))?.grantedCount, 1)
+
+  // Configurations saved by the broken admin serializer omitted this flag.
+  // The reward reader must still honor the configured binding.
+  await SpotCouponConfigModel.updateOne(
+    { spotId: spot._id },
+    { $unset: { 'eventBindings.0.activeInCurrentPackage': 1 } },
+  )
+  const malformedConfig = await SpotCouponConfigModel.findOne({ spotId: spot._id }).lean()
+  assert.equal(malformedConfig?.eventBindings[0]?.activeInCurrentPackage, undefined)
+  await CouponModel.updateOne({ _id: couponC._id }, { $inc: { stockLimit: 1 } })
+  await reportPointCheckin(user5, {
+    spotId, packageId: packageKey, eventId: pointEventId('p1'), nodeId: 'p1', operationId: 'point-user5-p1-0001',
+  })
+  const repairedCompletion = await reportPointCheckin(user5, {
+    spotId, packageId: packageKey, eventId: pointEventId('p2'), nodeId: 'p2', operationId: 'point-user5-p2-0001',
+  })
+  assert.equal(repairedCompletion.awarded.some((item) => item.title === '全部完成礼'), true)
+  await SpotCouponConfigModel.updateOne(
+    { spotId: spot._id },
+    { $set: { 'eventBindings.0.activeInCurrentPackage': true } },
+  )
 
   await reportScriptEvent(user2, { spotId, packageId: packageKey, eventId: scriptEventId('reach-summit'), operationId: 'script-user2-0001' })
   await CouponModel.updateOne({ _id: couponE._id }, { $set: { stockLimit: 2 } })

@@ -79,6 +79,7 @@ export type SpotCouponEvent = {
   nodeId: string;
   nodeName: string;
   couponIds: string[];
+  activeInCurrentPackage: boolean;
 };
 
 export type SpotCouponConfig = {

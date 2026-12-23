@@ -12,6 +12,16 @@ export type SpotCouponCatalogEvent = {
 type StoredSpotCouponEvent = {
   eventId: string
   couponIds: ReadonlyArray<string | { toString(): string }>
+  activeInCurrentPackage?: boolean
+}
+
+export function isSpotCouponEventBindingActive(
+  binding: Pick<StoredSpotCouponEvent, 'activeInCurrentPackage'>,
+): boolean {
+  // Older bindings saved by currentSpotCouponEventBindings omitted this field.
+  // Treat the omission as active so deploying the read fix repairs those
+  // configurations without requiring an admin to save them again.
+  return binding.activeInCurrentPackage !== false
 }
 
 export function currentSpotCouponEventBindings(
@@ -26,6 +36,7 @@ export function currentSpotCouponEventBindings(
     return [{
       ...identity,
       couponIds: (storedById.get(event.eventId)?.couponIds ?? []).map(String),
+      activeInCurrentPackage: true,
     }]
   })
 }

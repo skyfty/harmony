@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { currentSpotCouponEventBindings } from '../src/utils/spotCouponConfig'
+import {
+  currentSpotCouponEventBindings,
+  isSpotCouponEventBindingActive,
+} from '../src/utils/spotCouponConfig'
 
 const event = (eventId: string, active = true) => ({
   eventId,
@@ -32,6 +35,7 @@ test('spot coupon configuration only exposes active events from the current pack
     nodeId: 'node-kept',
     nodeName: '节点 kept',
     couponIds: ['coupon-1'],
+    activeInCurrentPackage: true,
   }])
 })
 
@@ -44,4 +48,10 @@ test('new package events start without coupons and stale event data is never ret
   assert.deepEqual(bindings.map((binding) => [binding.eventId, binding.couponIds]), [
     ['new-event', []],
   ])
+})
+
+test('bindings from the current catalog are active even when older rows omitted the flag', () => {
+  assert.equal(isSpotCouponEventBindingActive({ activeInCurrentPackage: true }), true)
+  assert.equal(isSpotCouponEventBindingActive({}), true)
+  assert.equal(isSpotCouponEventBindingActive({ activeInCurrentPackage: false }), false)
 })

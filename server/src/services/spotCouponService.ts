@@ -27,6 +27,7 @@ import {
 } from '@/models/SpotCoupon'
 import { UserCouponModel } from '@/models/UserCoupon'
 import { couponAvailableAtSpot } from '@/utils/couponScope'
+import { isSpotCouponEventBindingActive } from '@/utils/spotCouponConfig'
 
 const CODE_LIFETIME_MS = 30_000
 const SCAN_PROOF_LIFETIME_MS = 60_000
@@ -243,7 +244,9 @@ async function findCouponBindings(
     packageId,
     'eventBindings.eventId': eventId,
   }).session(session).lean()
-  const binding = config?.eventBindings.find((entry) => entry.eventId === eventId && entry.activeInCurrentPackage)
+  const binding = config?.eventBindings.find(
+    (entry) => entry.eventId === eventId && isSpotCouponEventBindingActive(entry),
+  )
   return (binding?.couponIds ?? []).map((couponId) => new Types.ObjectId(String(couponId)))
 }
 
