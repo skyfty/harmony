@@ -53,6 +53,25 @@ export function resolveScenicSpotHeartItems(
   return items
 }
 
+/**
+ * Local reward previews must only complete from punches performed in the
+ * current page session. Persisted or preloaded progress may light hearts, but
+ * cannot stand in for actions the user did not perform during this preview.
+ */
+export function shouldTriggerSimulatedAllCheckinsReward(
+  allPunchNodeIds: Iterable<string> | null | undefined,
+  punchedNodeIds: Iterable<string> | null | undefined,
+  sessionPunchedNodeIds: Iterable<string> | null | undefined,
+): boolean {
+  const allIds = normalizeNodeIds(allPunchNodeIds)
+  if (!allIds.length) {
+    return false
+  }
+  const punched = new Set(normalizeNodeIds(punchedNodeIds))
+  const sessionPunched = new Set(normalizeNodeIds(sessionPunchedNodeIds))
+  return allIds.every((nodeId) => punched.has(nodeId) && sessionPunched.has(nodeId))
+}
+
 export function resolveCheckinHeartRowCount(
   total: number,
   maxColumns = CHECKIN_HEART_MAX_COLUMNS,

@@ -6,6 +6,7 @@ import {
   resolveCheckinHeartItems,
   resolveCheckinHeartRowCount,
   resolveScenicSpotHeartItems,
+  shouldTriggerSimulatedAllCheckinsReward,
 } from '../common/utils/checkinHeartStrip.ts'
 
 test('check-in hearts preserve scene order and unique node ids', () => {
@@ -65,4 +66,24 @@ test('scenic spot hearts ignore unlinked or repeated catalog entries', () => {
     [{ nodeId: 'spot-a', checked: false }],
   )
   assert.deepEqual(resolveScenicSpotHeartItems(null, ['spot-a']), [])
+})
+
+test('simulated completion requires every point to be activated in the current session', () => {
+  assert.equal(
+    shouldTriggerSimulatedAllCheckinsReward(
+      ['spot-a', 'spot-b', 'spot-c'],
+      ['spot-a', 'spot-b', 'spot-c'],
+      ['spot-a'],
+    ),
+    false,
+  )
+  assert.equal(
+    shouldTriggerSimulatedAllCheckinsReward(
+      ['spot-a', 'spot-b', 'spot-c'],
+      ['spot-a', 'spot-b', 'spot-c'],
+      ['spot-a', 'spot-b', 'spot-c'],
+    ),
+    true,
+  )
+  assert.equal(shouldTriggerSimulatedAllCheckinsReward([], [], []), false)
 })

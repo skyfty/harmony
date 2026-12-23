@@ -1208,6 +1208,7 @@ import {
   CHECKIN_HEART_MAX_COLUMNS,
   resolveCheckinHeartRowCount,
   resolveScenicSpotHeartItems,
+  shouldTriggerSimulatedAllCheckinsReward,
 } from '../common/utils/checkinHeartStrip';
 import {
   resolveGuideWaypointMenuAvailability,
@@ -3781,6 +3782,8 @@ const activePunchBadgeNodeIdsScratch = new Set<string>();
 const punchedNodeIds = ref<Set<string>>(new Set());
 const punchTotalCount = ref(0);
 const punchSceneRevision = ref(0);
+let simulatedRewardPunchSceneId = '';
+const simulatedRewardSessionPunchedNodeIds = new Set<string>();
 const punchBadgePlacementSmoothingStates = new Map<string, SignboardPlacementSmoothingState>();
 const signboardReferenceScratch = new THREE.Vector3();
 const signboardAnchorScratch = new THREE.Vector3();
@@ -27898,11 +27901,22 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
     next.add(event.nodeId);
     punchedNodeIds.value = next;
     markOverlayRuntimeDirty();
+    if (props.rewardSimulation && !wasAlreadyPunched) {
+      const activeSceneId = resolveActivePunchSceneId() || '<anonymous>';
+      if (simulatedRewardPunchSceneId !== activeSceneId) {
+        simulatedRewardPunchSceneId = activeSceneId;
+        simulatedRewardSessionPunchedNodeIds.clear();
+      }
+      simulatedRewardSessionPunchedNodeIds.add(event.nodeId);
+    }
     if (
       props.rewardSimulation
       && !wasAlreadyPunched
-      && punchNodeIds.size > 0
-      && Array.from(punchNodeIds).every((nodeId) => next.has(nodeId))
+      && shouldTriggerSimulatedAllCheckinsReward(
+        punchNodeIds,
+        next,
+        simulatedRewardSessionPunchedNodeIds,
+      )
     ) {
       acceptRewardOutcome(createSimulatedRewardResult(createRewardOperationId(), 'all-checkins-completed'))
     }
