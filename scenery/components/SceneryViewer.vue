@@ -832,6 +832,10 @@ import {
 } from '../common/skinSelectionGate';
 import { resolveSkinAssetFallback } from '../common/skinAssetFallback';
 import { canCommitExternalActorOverride } from '../common/externalActorFallback';
+import {
+  hasServerAuthoritativePunchProgress,
+  resolveHydratedPunchedNodeIds,
+} from '../common/punchProgressAuthority';
 // #ifdef MP-WEIXIN
 import '@minisheep/three-platform-adapter/wechat';
 // #endif
@@ -3825,14 +3829,19 @@ function resolveActivePunchSceneId(preferredSceneId?: string | null): string {
 }
 
 function applyMergedPunchedNodeIds(): void {
-  punchedNodeIds.value = new Set<string>([
-    ...normalizedInitialPunchedNodeIds.value,
-    ...browserStoredPunchedNodeIds.value,
-  ]);
+  punchedNodeIds.value = new Set<string>(resolveHydratedPunchedNodeIds({
+    serverNodeIds: props.initialPunchedNodeIds,
+    browserStoredNodeIds: browserStoredPunchedNodeIds.value,
+  }));
   markOverlayRuntimeDirty();
 }
 
 function syncStoredPunchedNodeIdsForScene(preferredSceneId?: string | null): void {
+  if (hasServerAuthoritativePunchProgress(props.initialPunchedNodeIds)) {
+    browserStoredPunchedNodeIds.value = [];
+    applyMergedPunchedNodeIds();
+    return;
+  }
   const sceneId = resolveActivePunchSceneId(preferredSceneId);
   if (!sceneId) {
     browserStoredPunchedNodeIds.value = [];
@@ -27878,9 +27887,13 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
       triggerHeartPumpAnimation(event.nodeId)
     }
     const sceneId = resolveActivePunchSceneId();
-    browserStoredPunchedNodeIds.value = sceneId
-      ? mergeStoredPunchedNodeId(sceneId, event.nodeId)
-      : Array.from(new Set([...browserStoredPunchedNodeIds.value, event.nodeId.trim()]));
+    if (hasServerAuthoritativePunchProgress(props.initialPunchedNodeIds)) {
+      browserStoredPunchedNodeIds.value = [];
+    } else {
+      browserStoredPunchedNodeIds.value = sceneId
+        ? mergeStoredPunchedNodeId(sceneId, event.nodeId)
+        : Array.from(new Set([...browserStoredPunchedNodeIds.value, event.nodeId.trim()]));
+    }
     const next = new Set(punchedNodeIds.value);
     next.add(event.nodeId);
     punchedNodeIds.value = next;

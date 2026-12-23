@@ -16,7 +16,6 @@ import { CouponTypeModel } from '@/models/CouponType'
 import { SceneModel } from '@/models/Scene'
 import { SceneSpotModel } from '@/models/SceneSpot'
 import {
-  SpotCompletionFactModel,
   SpotCouponCodeSessionModel,
   SpotCouponConfigModel,
   SpotCouponRedemptionModel,
@@ -205,7 +204,7 @@ async function existingReceipt(
   userId: Types.ObjectId,
   operation: string,
   requestHash: string,
-  session: ClientSession,
+  session: ClientSession | null,
 ): Promise<RewardReportResult | null> {
   const existing = await SpotRewardOperationModel.findOne({ userId, operationId: operation })
     .session(session)
@@ -222,7 +221,7 @@ async function saveReceipt(
   operation: string,
   requestHash: string,
   result: RewardReportResult,
-  session: ClientSession,
+  session: ClientSession | null,
 ): Promise<RewardReportResult> {
   await SpotRewardOperationModel.create([{
     userId,
@@ -237,7 +236,7 @@ async function findCouponBindings(
   spotId: Types.ObjectId,
   packageId: Types.ObjectId,
   eventId: string,
-  session: ClientSession,
+  session: ClientSession | null,
 ): Promise<Types.ObjectId[]> {
   const config = await SpotCouponConfigModel.findOne({
     spotId,
@@ -253,7 +252,7 @@ async function findCouponBindings(
 async function grantConfiguredCoupons(
   context: OperationContext,
   couponIds: Types.ObjectId[],
-  session: ClientSession,
+  session: ClientSession | null,
   collector: AwardCollector,
 ): Promise<void> {
   for (const couponId of couponIds) {
@@ -417,7 +416,7 @@ async function checkinProgress(
   userId: Types.ObjectId,
   spotId: Types.ObjectId,
   catalog: PublishedRewardCatalog,
-  session: ClientSession,
+  session: ClientSession | null,
 ) {
   const allPoints = catalog.scenes.flatMap((scene) => scene.points)
   const validIds = allPoints.map((point) => point.eventId)
@@ -444,60 +443,70 @@ export async function reportPointCheckin(
   const nodeId = typeof raw.nodeId === 'string' ? raw.nodeId.trim() : ''
   const operation = operationId(raw.operationId)
   const requestHash = payloadHash({ kind: 'point', spotId, packageId, eventId, nodeId })
-  return inTransaction(async (session) => {
-    const previous = await existingReceipt(userId, operation, requestHash, session)
-    if (previous) return previous
-    const loaded = await loadSpotPackage(spotId, session)
-    if (String(loaded.packageId) !== String(packageId)) {
-      throw new SpotCouponError(409, 'package_stale', '景点发布包已更新，请刷新场景')
-    }
-    const point = loaded.catalog.scenes.flatMap((scene) => scene.points)
-      .find((entry) => entry.eventId === eventId && entry.nodeId === nodeId)
-    if (!point) throw new SpotCouponError(400, 'invalid_event', '当前发布包没有该打卡点')
-    const collector = emptyCollector()
-    const acceptedAt = new Date()
-    const existing = await SpotPointFactModel.findOne({ userId, spotId, pointEventId: eventId })
-      .session(session)
-      .lean()
-    if (!existing) {
-      await SpotPointFactModel.create([{
+  const previous = await existingReceipt(userId, operation, requestHash, null)
+  if (previous) return previous
+  const loaded = await loadSpotPackage(spotId)
+  if (String(loaded.packageId) !== String(packageId)) {
+    throw new SpotCouponError(409, 'package_stale', '景点发布包已更新，请刷新场景')
+  }
+  const point = loaded.catalog.scenes.flatMap((scene) => scene.points)
+    .find((entry) => entry.eventId === eventId && entry.nodeId === nodeId)
+  if (!point) throw new SpotCouponError(400, 'invalid_event', '当前发布包没有该打卡点')
+
+  const collector = emptyCollector()
+  const acceptedAt = new Date()
+  const existing = await SpotPointFactModel.findOne({ userId, spotId, pointEventId: eventId }).lean()
+  if (!existing) {
+    try {
+      await SpotPointFactModel.create({
         userId,
         spotId,
         pointEventId: eventId,
         acceptedAt,
-      }], { session })
+      })
+    } catch (error) {
+      // A concurrent retry may have persisted the same successful fact first.
+      if ((error as { code?: number }).code !== 11000) throw error
     }
-    const progress = await checkinProgress(userId, spotId, loaded.catalog, session)
-    const currentIds = new Set((await SpotPointFactModel.find({
+  }
+
+  const progress = await checkinProgress(userId, spotId, loaded.catalog, null)
+  const currentIds = new Set((await SpotPointFactModel.find({
+    userId,
+    spotId,
+    pointEventId: { $in: progress.allPointEventIds },
+  }).select({ pointEventId: 1 }).lean()).map((fact) => fact.pointEventId))
+  const completedAll = progress.allPointEventIds.length > 0
+    && progress.allPointEventIds.every((id) => currentIds.has(id))
+  if (completedAll) {
+    // Award attempts are derived directly from successful facts. Existing
+    // coupons are skipped by grantConfiguredCoupons, so a later successful
+    // punch can naturally retry a previously failed grant without a separate
+    // completion marker or backfill job.
+    const couponIds = await findCouponBindings(spotId, packageId, ALL_CHECKINS_EVENT_ID, null)
+    await grantConfiguredCoupons({
+      operationId: operation,
       userId,
       spotId,
-      pointEventId: { $in: progress.allPointEventIds },
-    }).session(session).select({ pointEventId: 1 }).lean()).map((fact) => fact.pointEventId))
-    const completedAll = progress.allPointEventIds.length > 0
-      && progress.allPointEventIds.every((id) => currentIds.has(id))
-    let reachedAllCheckinsNow = false
-    if (completedAll) {
-      const completion = await SpotCompletionFactModel.findOne({ userId, spotId }).session(session).lean()
-      if (!completion) {
-        reachedAllCheckinsNow = true
-        await SpotCompletionFactModel.create([{ userId, spotId, acceptedAt }], { session })
-        const couponIds = await findCouponBindings(spotId, packageId, ALL_CHECKINS_EVENT_ID, session)
-        await grantConfiguredCoupons({
-          operationId: operation,
-          userId,
-          spotId,
-          eventId: ALL_CHECKINS_EVENT_ID,
-          eventKind: 'all-checkins',
-          acceptedAt,
-        }, couponIds, session, collector)
-      }
-    }
-    return saveReceipt(userId, operation, requestHash, resultOf(operation, collector, {
+      eventId: ALL_CHECKINS_EVENT_ID,
+      eventKind: 'all-checkins',
+      acceptedAt,
+    }, couponIds, null, collector)
+  }
+
+  const result = resultOf(operation, collector, {
       nodeId,
       completedNodeIds: progress.completedNodeIds,
       totalNodeIds: progress.totalNodeIds,
-    }, reachedAllCheckinsNow ? 'all-checkins-completed' : undefined), session)
-  })
+    }, collector.awarded.length ? 'all-checkins-completed' : undefined)
+  try {
+    return await saveReceipt(userId, operation, requestHash, result, null)
+  } catch (error) {
+    if ((error as { code?: number }).code !== 11000) throw error
+    const replay = await existingReceipt(userId, operation, requestHash, null)
+    if (replay) return replay
+    throw error
+  }
 }
 
 export async function reportScriptEvent(

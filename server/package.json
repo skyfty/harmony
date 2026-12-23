@@ -11,6 +11,7 @@
     "seed": "tsx --env-file=.env.development src/scripts/seed.ts",
     "seed:prod": "node --env-file=.env.production dist/scripts/seed.js",
     "test:rewards": "tsx src/scripts/rewardIntegrationCheck.ts",
+    "test:point-checkin": "tsx --test tests/pointCheckinNoTransaction.test.ts",
     "repair:spot-categories": "tsx --env-file=.env.development src/scripts/repair-spot-categories.ts",
     "repair:spot-categories:prod": "node --env-file=.env.production dist/scripts/repair-spot-categories.js",
     "reset:characters": "tsx --env-file=.env.development src/scripts/reset-character-products.ts",
