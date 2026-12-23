@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { ref, watch } from 'vue';
 import { Button, message, Modal, Tag } from 'ant-design-vue';
 import {
   getSpotCouponConfig,
@@ -28,7 +28,6 @@ const pickerTarget = ref<{
   selectedIds: string[];
 }>({ kind: 'direct', label: '进入三维场景', selectedIds: [] });
 const kindLabel = { 'all-checkins': '全部打卡完成', script: 'Coupon 行为' };
-const activeEvents = computed(() => config.value?.eventBindings.filter((event) => event.activeInCurrentPackage) ?? []);
 
 function remember(items: CouponSelectionItem[]) {
   const next = { ...couponNames.value };
@@ -96,7 +95,7 @@ async function load() {
       ...loaded.eventBindings.flatMap((entry) => entry.couponIds),
     ])];
     if (ids.length) {
-      const resolved = await listCouponOptions({ ids: ids.join(',') });
+      const resolved = await listCouponOptions({ ids: ids.join(','), spotId: props.spotId });
       remember(resolved.items);
     }
   } catch (cause) {
@@ -153,10 +152,6 @@ watch(() => [props.open, props.spotId] as const, ([open]) => {
           <span>发布包：{{ config.package.name }} · v{{ config.package.version }}</span>
         </div>
       </div>
-      <div v-if="config.staleEventCount" class="reward-config__warning">
-        新发布包中已不存在 {{ config.staleEventCount }} 个旧事件，它们保留为停用状态；新事件需要在列表中手动关联。
-      </div>
-
       <h3>默认发放配置</h3>
       <div class="config-list">
         <div class="config-row">
@@ -180,7 +175,7 @@ watch(() => [props.open, props.spotId] as const, ([open]) => {
 
       <h3>事件发放配置</h3>
       <div class="config-list">
-        <div v-for="event in activeEvents" :key="event.eventId" class="config-row">
+        <div v-for="event in config.eventBindings" :key="event.eventId" class="config-row">
           <div class="config-row__identity">
             <span class="kind">{{ kindLabel[event.kind] }}</span>
             <div>
@@ -202,21 +197,14 @@ watch(() => [props.open, props.spotId] as const, ([open]) => {
             </div>
           </div>
         </div>
-        <div v-if="!activeEvents.length" class="no-events">当前发布包没有可配置事件。</div>
-      </div>
-
-      <div v-if="config.eventBindings.some((event) => !event.activeInCurrentPackage)" class="stale-events">
-        <strong>发布包中已移除的事件</strong>
-        <div v-for="event in config.eventBindings.filter((item) => !item.activeInCurrentPackage)" :key="event.eventId">
-          <Tag>{{ kindLabel[event.kind] }}</Tag>
-          <span>{{ event.displayName }}</span>
-          <small>已停用，不再触发</small>
-        </div>
+        <div v-if="!config.eventBindings.length" class="no-events">当前发布包没有可配置事件。</div>
       </div>
     </div>
 
     <CouponPickerModal
       v-model:open="pickerOpen"
+      :spot-id="spotId"
+      :spot-name="config?.spot.title || ''"
       :selected-ids="pickerTarget.selectedIds"
       :target-label="pickerTarget.label"
       @confirm="applySelection"
@@ -225,5 +213,5 @@ watch(() => [props.open, props.spotId] as const, ([open]) => {
 </template>
 
 <style scoped>
-.reward-config-state{padding:60px;text-align:center;color:#78716c}.reward-config-state--error{color:#b91c1c}.reward-config__package{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e5e7eb;border-radius:9px;background:#fafafa}.reward-config__package>div{display:flex;flex-direction:column;gap:3px}.reward-config__package span{color:#78716c;font-size:12px}.reward-config__warning{margin-top:10px;padding:10px 12px;border-radius:8px;background:#fff7e6;color:#9a5b13;font-size:13px}.reward-config h3{margin:20px 0 8px;font-size:15px}.section-hint{margin:0 0 9px;color:#78716c;font-size:12px}.config-list{display:flex;flex-direction:column;gap:9px}.config-row{display:flex;align-items:center;gap:16px;padding:13px 14px;border:1px solid #e7e5e4;border-radius:10px}.config-row__identity{display:flex;min-width:260px;flex:1;align-items:flex-start;gap:9px}.config-row__identity>div{display:flex;flex-direction:column;gap:4px}.config-row__identity small{color:#78716c;font-size:12px}.config-row__value{display:flex;min-width:0;flex:1.25;align-items:center;gap:14px}.selected-tags{display:flex;min-height:24px;flex:1;flex-wrap:wrap;align-items:center;gap:4px}.selected-tags :deep(.ant-tag){margin-inline-end:0}.unset{color:#a8a29e;font-size:12px}.config-row__actions{display:flex;flex:none;align-items:center;gap:2px}.kind{flex:none;padding:2px 6px;border-radius:5px;background:#eef2ff;color:#3730a3;font-size:11px}.no-events{padding:24px;border:1px dashed #d6d3d1;border-radius:9px;text-align:center;color:#78716c}.stale-events{margin-top:16px;padding:12px;border-radius:9px;background:#fafaf9;color:#78716c}.stale-events>div{display:flex;align-items:center;gap:7px;margin-top:7px;font-size:13px}.stale-events small{margin-left:auto}@media(max-width:760px){.config-row,.config-row__value{align-items:stretch;flex-direction:column}.config-row__identity{min-width:0}.config-row__actions{align-self:flex-end}}
+.reward-config-state{padding:60px;text-align:center;color:#78716c}.reward-config-state--error{color:#b91c1c}.reward-config__package{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e5e7eb;border-radius:9px;background:#fafafa}.reward-config__package>div{display:flex;flex-direction:column;gap:3px}.reward-config__package span{color:#78716c;font-size:12px}.reward-config h3{margin:20px 0 8px;font-size:15px}.section-hint{margin:0 0 9px;color:#78716c;font-size:12px}.config-list{display:flex;flex-direction:column;gap:9px}.config-row{display:flex;align-items:center;gap:16px;padding:13px 14px;border:1px solid #e7e5e4;border-radius:10px}.config-row__identity{display:flex;min-width:260px;flex:1;align-items:flex-start;gap:9px}.config-row__identity>div{display:flex;flex-direction:column;gap:4px}.config-row__identity small{color:#78716c;font-size:12px}.config-row__value{display:flex;min-width:0;flex:1.25;align-items:center;gap:14px}.selected-tags{display:flex;min-height:24px;flex:1;flex-wrap:wrap;align-items:center;gap:4px}.selected-tags :deep(.ant-tag){margin-inline-end:0}.unset{color:#a8a29e;font-size:12px}.config-row__actions{display:flex;flex:none;align-items:center;gap:2px}.kind{flex:none;padding:2px 6px;border-radius:5px;background:#eef2ff;color:#3730a3;font-size:11px}.no-events{padding:24px;border:1px dashed #d6d3d1;border-radius:9px;text-align:center;color:#78716c}@media(max-width:760px){.config-row,.config-row__value{align-items:stretch;flex-direction:column}.config-row__identity{min-width:0}.config-row__actions{align-self:flex-end}}
 </style>

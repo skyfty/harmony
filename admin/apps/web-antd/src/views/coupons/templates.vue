@@ -1,101 +1,38 @@
 <script setup lang="ts">
-import type { FormInstance } from 'ant-design-vue';
-import type { Dayjs } from 'dayjs';
-import { computed, onMounted, reactive, ref } from 'vue';
-import dayjs from 'dayjs';
-import { Button, DatePicker, Form, Input, InputNumber, message, Modal, Select, Space, Switch, Tag, Tooltip } from 'ant-design-vue';
+import { computed, onMounted, ref } from 'vue';
+import { Button, message, Modal, Space, Switch, Tag, Tooltip } from 'ant-design-vue';
 import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue';
 import { useVbenVxeGrid } from '#/adapter/vxe-table';
+import { listSceneSpotsApi } from '#/api/core/scene-spots';
 import {
-  createCoupon, deleteCoupon, listCoupons, listCouponTypes, updateCoupon,
+  deleteCoupon, listCoupons, listCouponTypes,
   type CouponItem, type CouponTypeItem,
 } from '#/api/core/spotCoupons';
+import CouponFormModal from './components/CouponFormModal.vue';
 
 const modalOpen = ref(false);
-const submitting = ref(false);
-const formRef = ref<FormInstance>();
-const editingId = ref<string | null>(null);
+const editingCoupon = ref<CouponItem | null>(null);
 const couponTypes = ref<CouponTypeItem[]>([]);
-const formModel = reactive({
-  typeId: '',
-  title: '',
-  description: '',
-  validUntil: undefined as Dayjs | undefined,
-  stockLimit: 100,
-  isVisible: true,
-  productId: '',
-  usageRules: '',
-});
-const modalTitle = computed(() => editingId.value ? '编辑卡券模板' : '新增卡券模板');
-const typeOptions = computed(() => couponTypes.value.filter((item) => item.enabled).map((item) => ({ label: item.name, value: item.id })));
+const spotOptions = ref<Array<{ label: string; value: string }>>([]);
+const typeOptions = computed(() =>
+  couponTypes.value.filter((item) => item.enabled).map((item) => ({ label: item.name, value: item.id })),
+);
 
-function resetForm() {
-  Object.assign(formModel, {
-    typeId: couponTypes.value.find((item) => item.enabled)?.id || '',
-    title: '',
-    description: '',
-    validUntil: dayjs().add(30, 'day'),
-    stockLimit: 100,
-    isVisible: true,
-    productId: '',
-    usageRules: '',
-  });
-}
 function openCreate() {
-  editingId.value = null;
-  resetForm();
+  editingCoupon.value = null;
   modalOpen.value = true;
 }
+
 function openEdit(row: CouponItem) {
-  editingId.value = row.id;
-  Object.assign(formModel, {
-    typeId: row.typeId,
-    title: row.title,
-    description: row.description,
-    validUntil: dayjs(row.validUntil),
-    stockLimit: row.stockLimit,
-    isVisible: row.isVisible,
-    productId: row.productId || '',
-    usageRules: row.usageRules ? JSON.stringify(row.usageRules, null, 2) : '',
-  });
+  editingCoupon.value = row;
   modalOpen.value = true;
 }
-async function submit() {
-  await formRef.value?.validate();
-  let usageRules: Record<string, unknown> | null = null;
-  if (formModel.usageRules.trim()) {
-    try {
-      usageRules = JSON.parse(formModel.usageRules);
-    } catch {
-      message.error('使用规则必须是有效的 JSON');
-      return;
-    }
-  }
-  submitting.value = true;
-  try {
-    const payload = {
-      typeId: formModel.typeId,
-      title: formModel.title.trim(),
-      description: formModel.description.trim(),
-      validUntil: formModel.validUntil!.toISOString(),
-      stockLimit: formModel.stockLimit,
-      isVisible: formModel.isVisible,
-      productId: formModel.productId.trim() || null,
-      usageRules,
-    };
-    if (editingId.value) {
-      await updateCoupon(editingId.value, payload);
-      message.success('卡券模板已更新；已经发给玩家的券面不会改变');
-    } else {
-      await createCoupon(payload);
-      message.success('卡券模板已创建');
-    }
-    modalOpen.value = false;
-    await gridApi.query();
-  } finally {
-    submitting.value = false;
-  }
+
+async function handleSaved() {
+  modalOpen.value = false;
+  await gridApi.query();
 }
+
 function handleDelete(row: CouponItem) {
   Modal.confirm({
     title: `确认删除“${row.title}”？`,
@@ -123,6 +60,30 @@ const [Grid, gridApi] = useVbenVxeGrid<CouponItem>({
       },
       {
         component: 'Select',
+        fieldName: 'scope',
+        label: '适用范围',
+        componentProps: {
+          allowClear: true,
+          options: [
+            { label: '公共卡券', value: 'public' },
+            { label: '景点专有', value: 'spot' },
+          ],
+        },
+      },
+      {
+        component: 'Select',
+        fieldName: 'spotId',
+        label: '所属景点',
+        componentProps: {
+          allowClear: true,
+          options: spotOptions,
+          optionFilterProp: 'label',
+          placeholder: '选择景点专有卡券',
+          showSearch: true,
+        },
+      },
+      {
+        component: 'Select',
         fieldName: 'state',
         label: '状态',
         componentProps: {
@@ -141,6 +102,7 @@ const [Grid, gridApi] = useVbenVxeGrid<CouponItem>({
     columns: [
       { field: 'title', title: '卡券标题', minWidth: 200, slots: { default: 'title' } },
       { field: 'typeId', title: '卡券类型', minWidth: 120, slots: { default: 'type' } },
+      { field: 'spotId', title: '适用范围', minWidth: 160, slots: { default: 'scope' } },
       { field: 'validUntil', title: '有效期至', minWidth: 180, formatter: 'formatDateTime' },
       { field: 'grantedCount', title: '已发', minWidth: 90 },
       { field: 'stockLimit', title: '总库存', minWidth: 90 },
@@ -153,7 +115,12 @@ const [Grid, gridApi] = useVbenVxeGrid<CouponItem>({
     proxyConfig: {
       ajax: {
         query: async ({ page }: any, formValues: Record<string, any>) => {
-          const all = await listCoupons({ includeDeleted: true, keyword: formValues.keyword || undefined });
+          const all = await listCoupons({
+            includeDeleted: true,
+            keyword: formValues.keyword || undefined,
+            scope: formValues.scope || undefined,
+            spotId: formValues.spotId || undefined,
+          });
           const now = Date.now();
           const filtered = all.filter((item) => {
             if (formValues.typeId && item.typeId !== formValues.typeId) return false;
@@ -172,7 +139,20 @@ const [Grid, gridApi] = useVbenVxeGrid<CouponItem>({
 });
 
 onMounted(async () => {
-  couponTypes.value = await listCouponTypes();
+  const [typesResult, spotsResult] = await Promise.allSettled([
+    listCouponTypes(),
+    listSceneSpotsApi({ page: 1, pageSize: 1000 }),
+  ]);
+  if (typesResult.status === 'fulfilled') {
+    couponTypes.value = typesResult.value;
+  } else {
+    message.error(typesResult.reason instanceof Error ? typesResult.reason.message : '卡券类型加载失败');
+  }
+  if (spotsResult.status === 'fulfilled') {
+    spotOptions.value = spotsResult.value.items.map((spot) => ({ label: spot.title, value: spot.id }));
+  } else {
+    message.warning('景点列表加载失败，暂不能按景点筛选或选择专有景点');
+  }
   await gridApi.query();
 });
 </script>
@@ -189,6 +169,10 @@ onMounted(async () => {
       </template>
       <template #type="{ row }">
         <Tag color="blue">{{ couponTypes.find((item) => item.id === row.typeId)?.name || row.type?.name || '-' }}</Tag>
+      </template>
+      <template #scope="{ row }">
+        <Tag v-if="!row.spotId" color="green">公共</Tag>
+        <Tag v-else color="purple">{{ spotOptions.find((item) => item.value === row.spotId)?.label || row.spotName || '景点专有' }}</Tag>
       </template>
       <template #remaining="{ row }">{{ Math.max(0, row.stockLimit - row.grantedCount) }}</template>
       <template #visible="{ row }"><Switch :checked="row.isVisible" disabled size="small" /></template>
@@ -209,30 +193,10 @@ onMounted(async () => {
       </template>
     </Grid>
 
-    <Modal :open="modalOpen" :title="modalTitle" :confirm-loading="submitting" ok-text="保存" cancel-text="取消" :width="680" destroy-on-close @cancel="modalOpen = false" @ok="submit">
-      <Form ref="formRef" :model="formModel" :label-col="{ span: 5 }" :wrapper-col="{ span: 18 }">
-        <Form.Item label="卡券类型" name="typeId" :rules="[{ required: true, message: '请选择卡券类型' }]">
-          <Select v-model:value="formModel.typeId" :options="typeOptions" placeholder="请选择卡券类型" />
-        </Form.Item>
-        <Form.Item label="标题" name="title" :rules="[{ required: true, message: '请输入卡券标题' }]">
-          <Input v-model:value="formModel.title" :maxlength="120" show-count allow-clear />
-        </Form.Item>
-        <Form.Item label="说明" name="description" :rules="[{ required: true, message: '请输入卡券说明' }]">
-          <Input.TextArea v-model:value="formModel.description" :rows="3" :maxlength="2000" show-count allow-clear />
-        </Form.Item>
-        <Form.Item label="有效期至" name="validUntil" :rules="[{ required: true, message: '请选择有效期' }]">
-          <DatePicker v-model:value="formModel.validUntil" show-time style="width: 100%" />
-        </Form.Item>
-        <Form.Item label="总库存" name="stockLimit" :rules="[{ required: true, message: '请输入总库存' }]">
-          <InputNumber v-model:value="formModel.stockLimit" :min="Math.max(1, editingId ? 1 : 1)" :precision="0" style="width: 100%" />
-          <div v-if="editingId" class="text-xs text-gray-500">库存不能小于已经发放的数量。</div>
-        </Form.Item>
-        <Form.Item label="列表可见"><Switch v-model:checked="formModel.isVisible" /></Form.Item>
-        <Form.Item label="关联商品 ID"><Input v-model:value="formModel.productId" allow-clear placeholder="可选，仅保留原管理字段，不再自动发券" /></Form.Item>
-        <Form.Item label="使用规则">
-          <Input.TextArea v-model:value="formModel.usageRules" :rows="4" placeholder='JSON，例如 {"每人限用":1}' />
-        </Form.Item>
-      </Form>
-    </Modal>
+    <CouponFormModal
+      v-model:open="modalOpen"
+      :coupon="editingCoupon"
+      @saved="handleSaved"
+    />
   </div>
 </template>

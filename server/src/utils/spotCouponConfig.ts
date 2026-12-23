@@ -1,0 +1,31 @@
+export type SpotCouponCatalogEvent = {
+  eventId: string
+  kind: 'all-checkins' | 'script'
+  displayName: string
+  sceneId: string
+  sceneName: string
+  nodeId: string
+  nodeName: string
+  active: boolean
+}
+
+type StoredSpotCouponEvent = {
+  eventId: string
+  couponIds: ReadonlyArray<string | { toString(): string }>
+}
+
+export function currentSpotCouponEventBindings(
+  events: ReadonlyArray<SpotCouponCatalogEvent>,
+  storedEvents: ReadonlyArray<StoredSpotCouponEvent>,
+) {
+  const storedById = new Map(storedEvents.map((entry) => [entry.eventId, entry]))
+
+  return events.flatMap((event) => {
+    if (!event.active) return []
+    const { active: _active, ...identity } = event
+    return [{
+      ...identity,
+      couponIds: (storedById.get(event.eventId)?.couponIds ?? []).map(String),
+    }]
+  })
+}

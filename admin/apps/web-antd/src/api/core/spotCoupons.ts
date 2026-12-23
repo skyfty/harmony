@@ -17,6 +17,10 @@ export type CouponItem = {
   description: string;
   validUntil: string;
   isVisible: boolean;
+  spotId: string | null;
+  spotName?: string | null;
+  scopeLocked: boolean;
+  scopeLockedReason?: 'issued' | 'referenced' | null;
   productId?: string | null;
   usageRules?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
@@ -50,6 +54,8 @@ export type CouponSelectionItem = {
   title: string;
   description: string;
   validUntil: string;
+  spotId: string | null;
+  spotName?: string | null;
   stockLimit: number;
   grantedCount: number;
   remaining: number;
@@ -73,7 +79,6 @@ export type SpotCouponEvent = {
   nodeId: string;
   nodeName: string;
   couponIds: string[];
-  activeInCurrentPackage: boolean;
 };
 
 export type SpotCouponConfig = {
@@ -81,7 +86,6 @@ export type SpotCouponConfig = {
   package: { id: string; name: string; version: number };
   directCouponIds: string[];
   eventBindings: SpotCouponEvent[];
-  staleEventCount: number;
 };
 
 export const listCouponTypes = () => requestClient.get<CouponTypeItem[]>('/admin/coupon-types');

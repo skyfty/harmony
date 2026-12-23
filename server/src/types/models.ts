@@ -1382,6 +1382,7 @@ export interface CouponDocument extends Document<Types.ObjectId> {
   description: string
   validUntil: Date
   isVisible: boolean
+  spotId?: Types.ObjectId | null
   productId?: Types.ObjectId | null
   usageRules?: Record<string, unknown> | null
   metadata?: Record<string, unknown> | null

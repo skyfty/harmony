@@ -12,6 +12,11 @@ import {
 } from '@/services/spotCouponService'
 import { SceneModel } from '@/models/Scene'
 import { ensureBuiltinCouponTypes } from '@/controllers/admin/couponTypeController'
+import { currentSpotCouponEventBindings } from '@/utils/spotCouponConfig'
+import {
+  couponAvailableAtSpot,
+  normalizeCouponSpotId,
+} from '@/utils/couponScope'
 
 function oid(value: unknown, label: string): Types.ObjectId {
   if (typeof value !== 'string' || !Types.ObjectId.isValid(value)) {
@@ -48,6 +53,57 @@ function dto(value: any): any {
   return result
 }
 
+type CouponScopeLock = {
+  scopeLocked: boolean
+  scopeLockedReason: 'issued' | 'referenced' | null
+}
+
+function managedCouponView(row: any, lock?: CouponScopeLock) {
+  const populatedType = row.typeId && !(row.typeId instanceof Types.ObjectId) ? row.typeId : null
+  const populatedSpot = row.spotId && !(row.spotId instanceof Types.ObjectId) ? row.spotId : null
+  const rawTypeId = populatedType?._id ?? row.typeId
+  const rawSpotId = populatedSpot?._id ?? row.spotId ?? null
+  return {
+    ...dto({ ...row, typeId: rawTypeId, spotId: rawSpotId }),
+    ...(populatedType ? { type: dto(populatedType) } : {}),
+    spotId: rawSpotId ? String(rawSpotId) : null,
+    spotName: populatedSpot?.title ?? null,
+    ...(lock ?? { scopeLocked: false, scopeLockedReason: null }),
+  }
+}
+
+async function loadCouponScopeLocks(rows: any[]): Promise<Map<string, CouponScopeLock>> {
+  const ids = rows.map((row) => new Types.ObjectId(String(row._id)))
+  const locks = new Map<string, CouponScopeLock>()
+  if (!ids.length) return locks
+  const [issuedIds, referencedConfigs] = await Promise.all([
+    UserCouponModel.distinct('couponId', { couponId: { $in: ids } }),
+    SpotCouponConfigModel.find({
+      $or: [
+        { directCouponIds: { $in: ids } },
+        { 'eventBindings.couponIds': { $in: ids } },
+      ],
+    }).select({ directCouponIds: 1, eventBindings: 1 }).lean(),
+  ])
+  const issued = new Set(issuedIds.map(String))
+  const referenced = new Set<string>()
+  for (const config of referencedConfigs) {
+    for (const couponId of config.directCouponIds ?? []) referenced.add(String(couponId))
+    for (const binding of config.eventBindings ?? []) {
+      for (const couponId of binding.couponIds ?? []) referenced.add(String(couponId))
+    }
+  }
+  for (const row of rows) {
+    const id = String(row._id)
+    const hasIssuedCoupon = Number(row.grantedCount) > 0 || issued.has(id)
+    locks.set(id, {
+      scopeLocked: hasIssuedCoupon || referenced.has(id),
+      scopeLockedReason: hasIssuedCoupon ? 'issued' : referenced.has(id) ? 'referenced' : null,
+    })
+  }
+  return locks
+}
+
 async function handle(ctx: Context, work: () => Promise<unknown>) {
   try {
     ctx.body = await work()
@@ -79,10 +135,21 @@ function couponPayload(body: any, creating: boolean) {
     payload.stockLimit = stock
   }
   if (body.isVisible !== undefined) payload.isVisible = Boolean(body.isVisible)
+  if (creating || body.spotId !== undefined) {
+    payload.spotId = body.spotId === undefined || body.spotId === null || body.spotId === ''
+      ? null
+      : oid(body.spotId, '景点')
+  }
   if (body.productId !== undefined) payload.productId = body.productId ? oid(body.productId, '商品') : null
   if (body.usageRules !== undefined) payload.usageRules = body.usageRules ?? null
   if (body.metadata !== undefined) payload.metadata = body.metadata ?? null
   return payload
+}
+
+async function ensureCouponSpotExists(spotId: unknown) {
+  if (spotId && !await SceneSpotModel.exists({ _id: spotId })) {
+    throw new SpotCouponError(400, 'invalid_input', '关联景点不存在')
+  }
 }
 
 export async function listCouponTypes(ctx: Context) {
@@ -137,23 +204,38 @@ export async function listManagedCoupons(ctx: Context) {
     const query = ctx.query as Record<string, string>
     const filter: Record<string, unknown> = {}
     if (query.includeDeleted !== 'true') filter.deletedAt = null
+    if (query.scope === 'public') filter.spotId = null
+    else if (query.scope === 'spot') filter.spotId = { $exists: true, $ne: null }
+    if (query.spotId) filter.spotId = oid(query.spotId, '景点')
     if (query.keyword?.trim()) {
       const escaped = query.keyword.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       filter.$or = [{ title: new RegExp(escaped, 'i') }, { description: new RegExp(escaped, 'i') }]
     }
-    return (await CouponModel.find(filter).populate('typeId').sort({ createdAt: -1 }).lean()).map(dto)
+    const rows = await CouponModel.find(filter)
+      .populate('typeId')
+      .populate('spotId')
+      .sort({ createdAt: -1 })
+      .lean()
+    const locks = await loadCouponScopeLocks(rows)
+    return rows.map((row) => managedCouponView(row, locks.get(String(row._id))))
   })
 }
 
 export async function listCouponOptions(ctx: Context) {
   await handle(ctx, async () => {
     const query = ctx.query as Record<string, string>
-    const filter: Record<string, unknown> = { deletedAt: null }
+    const spotId = oid(query.spotId, '景点')
+    const spot = await SceneSpotModel.findById(spotId).select({ title: 1 }).lean()
+    if (!spot) throw new SpotCouponError(404, 'spot_not_found', '景点不存在')
+    const conditions: Record<string, unknown>[] = [{ spotId: { $in: [null, spotId] } }]
     const keyword = query.keyword?.trim()
     if (keyword) {
       const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      filter.$or = [{ title: new RegExp(escaped, 'i') }, { description: new RegExp(escaped, 'i') }]
+      conditions.push({
+        $or: [{ title: new RegExp(escaped, 'i') }, { description: new RegExp(escaped, 'i') }],
+      })
     }
+    const filter: Record<string, unknown> = { $and: conditions }
     if (query.typeId) filter.typeId = oid(query.typeId, '卡券类型')
     const selectedIds = typeof query.ids === 'string'
       ? [...new Set(query.ids.split(',').map((id) => id.trim()).filter(Boolean))]
@@ -184,6 +266,8 @@ export async function listCouponOptions(ctx: Context) {
         title: row.title,
         description: row.description,
         validUntil: row.validUntil.toISOString(),
+        spotId: normalizeCouponSpotId(row.spotId),
+        spotName: row.spotId ? spot.title : null,
         stockLimit: row.stockLimit,
         grantedCount: row.grantedCount,
         remaining,
@@ -200,7 +284,10 @@ export async function createManagedCoupon(ctx: Context) {
     const payload = couponPayload(ctx.request.body, true)
     const type = await CouponTypeModel.findOne({ _id: payload.typeId, enabled: true }).lean()
     if (!type) throw new SpotCouponError(400, 'invalid_input', '卡券类型不存在或已停用')
-    return dto(await CouponModel.create(payload))
+    await ensureCouponSpotExists(payload.spotId)
+    const created = await CouponModel.create(payload)
+    const row = await CouponModel.findById(created._id).populate('typeId').populate('spotId').lean()
+    return managedCouponView(row)
   })
 }
 
@@ -213,8 +300,29 @@ export async function updateManagedCoupon(ctx: Context) {
     if (update.stockLimit !== undefined && Number(update.stockLimit) < current.grantedCount) {
       throw new SpotCouponError(409, 'stock_below_granted', `库存不能小于已经发放的 ${current.grantedCount} 张`)
     }
-    const row = await CouponModel.findByIdAndUpdate(id, { $set: update }, { new: true }).lean()
-    return dto(row)
+    if (update.spotId !== undefined) {
+      const currentSpotId = normalizeCouponSpotId(current.spotId)
+      const nextSpotId = normalizeCouponSpotId(update.spotId as Types.ObjectId | null)
+      if (currentSpotId !== nextSpotId) {
+        await ensureCouponSpotExists(update.spotId)
+        if (current.grantedCount > 0 || await UserCouponModel.exists({ couponId: id })) {
+          throw new SpotCouponError(409, 'coupon_scope_locked', '卡券已发放，不能修改公共或景点归属')
+        }
+        const referenced = await SpotCouponConfigModel.exists({
+          $or: [
+            { directCouponIds: id },
+            { 'eventBindings.couponIds': id },
+          ],
+        })
+        if (referenced) {
+          throw new SpotCouponError(409, 'coupon_scope_locked', '请先从景点卡券配置中解除该卡券，再修改适用范围')
+        }
+      }
+    }
+    await CouponModel.findByIdAndUpdate(id, { $set: update }, { new: true })
+    const row = await CouponModel.findById(id).populate('typeId').populate('spotId').lean()
+    const locks = await loadCouponScopeLocks([row])
+    return managedCouponView(row, locks.get(String(id)))
   })
 }
 
@@ -278,36 +386,8 @@ async function buildSpotRewardView(spotId: Types.ObjectId) {
   const catalog = readPublishedRewardCatalog(scenePackage.metadata)
   if (!catalog) throw new SpotCouponError(409, 'package_metadata_missing', '发布包尚未包含卡券事件目录，请先从 Editor 重新发布')
   const stored = await SpotCouponConfigModel.findOne({ spotId }).lean()
-  const previous = stored
   const events = catalogEventViews(catalog)
-  const activeIds = new Set(events.map((entry) => entry.eventId))
-  const bindings = [
-    ...events.map((event) => {
-      const preserved = previous?.eventBindings.find((entry) => entry.eventId === event.eventId)
-      return {
-        eventId: event.eventId,
-        kind: event.kind,
-        displayName: event.displayName,
-        sceneId: event.sceneId,
-        sceneName: event.sceneName,
-        nodeId: event.nodeId,
-        nodeName: event.nodeName,
-        couponIds: (preserved?.couponIds ?? []).map(String),
-        activeInCurrentPackage: event.active,
-      }
-    }),
-    ...(stored?.eventBindings ?? []).filter((entry) => !activeIds.has(entry.eventId)).map((entry) => ({
-      eventId: entry.eventId,
-      kind: entry.kind,
-      displayName: entry.displayName,
-      sceneId: entry.sceneId,
-      sceneName: entry.sceneName,
-      nodeId: entry.nodeId,
-      nodeName: entry.nodeName,
-      couponIds: entry.couponIds.map(String),
-      activeInCurrentPackage: false,
-    })),
-  ]
+  const bindings = currentSpotCouponEventBindings(events, stored?.eventBindings ?? [])
   return {
     spot: dto(spot),
     package: {
@@ -317,7 +397,6 @@ async function buildSpotRewardView(spotId: Types.ObjectId) {
     },
     directCouponIds: (stored?.directCouponIds ?? []).map(String),
     eventBindings: bindings,
-    staleEventCount: bindings.filter((entry) => !entry.activeInCurrentPackage).length,
   }
 }
 
@@ -336,9 +415,10 @@ export async function saveSpotCouponConfig(ctx: Context) {
     }
     const direct = Array.from(directSet)
     const supplied = new Map<string, string[]>()
+    const currentEventIds = new Set(view.eventBindings.map((entry) => entry.eventId))
     if (Array.isArray(body.eventBindings)) {
       for (const entry of body.eventBindings) {
-        if (!entry || typeof entry.eventId !== 'string') continue
+        if (!entry || typeof entry.eventId !== 'string' || !currentEventIds.has(entry.eventId)) continue
         const idSet = new Set<string>()
         if (Array.isArray(entry.couponIds)) {
           for (const id of entry.couponIds) idSet.add(String(oid(id, '卡券')))
@@ -347,21 +427,31 @@ export async function saveSpotCouponConfig(ctx: Context) {
         supplied.set(entry.eventId, ids)
       }
     }
-    const couponIds = new Set<string>([
-      ...direct,
-      ...Array.from(supplied.values()).flat(),
-    ])
-    if (couponIds.size) {
-      const valid = await CouponModel.countDocuments({
-        _id: { $in: [...couponIds].map((id) => new Types.ObjectId(id)) },
-        deletedAt: null,
-      })
-      if (valid !== couponIds.size) throw new SpotCouponError(400, 'invalid_coupon', '配置中包含不存在或已删除的卡券')
-    }
     const eventBindings = view.eventBindings.map((entry) => ({
       ...entry,
-      couponIds: supplied.has(entry.eventId) ? supplied.get(entry.eventId) : entry.couponIds,
+      couponIds: supplied.get(entry.eventId) ?? entry.couponIds,
     }))
+    const couponIds = new Set<string>([
+      ...direct,
+      ...eventBindings.flatMap((entry) => entry.couponIds),
+    ])
+    if (couponIds.size) {
+      const rows = await CouponModel.find({
+        _id: { $in: [...couponIds].map((id) => new Types.ObjectId(id)) },
+        deletedAt: null,
+      }).select({ title: 1, spotId: 1 }).lean()
+      if (rows.length !== couponIds.size) {
+        throw new SpotCouponError(400, 'invalid_coupon', '配置中包含不存在或已删除的卡券')
+      }
+      const incompatible = rows.find((row) => !couponAvailableAtSpot(row.spotId, spotId))
+      if (incompatible) {
+        throw new SpotCouponError(
+          400,
+          'coupon_spot_mismatch',
+          `卡券「${incompatible.title}」属于其他景点，不能用于当前景点`,
+        )
+      }
+    }
     const config = await SpotCouponConfigModel.findOneAndUpdate(
       { spotId },
       {

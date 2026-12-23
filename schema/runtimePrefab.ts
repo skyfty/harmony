@@ -77,7 +77,7 @@ function hasPhysicsRelevantPrefabNode(node: SceneNode | null | undefined): boole
   return false
 }
 
-function remapNodeReferenceValue(key: string, value: unknown, idMap: Map<string, string>): unknown {
+function remapNodeReferenceValue(key: string, value: unknown, idMap: ReadonlyMap<string, string>): unknown {
   if (typeof value === 'string') {
     if (key === 'nodeId' || key.endsWith('NodeId')) {
       return idMap.get(value) ?? value
@@ -93,7 +93,7 @@ function remapNodeReferenceValue(key: string, value: unknown, idMap: Map<string,
   return remapNodeReferences(value, idMap)
 }
 
-function remapNodeReferences(value: unknown, idMap: Map<string, string>): unknown {
+function remapNodeReferences(value: unknown, idMap: ReadonlyMap<string, string>): unknown {
   if (Array.isArray(value)) {
     return value.map((entry) => remapNodeReferences(entry, idMap))
   }
@@ -164,7 +164,7 @@ function remapRuntimeNodeComponents(node: SceneNode, idMap: Map<string, string>)
   }
 }
 
-function applyRuntimeReferenceRemap(node: SceneNode, idMap: Map<string, string>): void {
+function applyRuntimeReferenceRemap(node: SceneNode, idMap: ReadonlyMap<string, string>): void {
   if (node.components && typeof node.components === 'object') {
     Object.values(node.components).forEach((componentState) => {
       if (!componentState || typeof componentState !== 'object') {
@@ -183,6 +183,65 @@ function applyRuntimeReferenceRemap(node: SceneNode, idMap: Map<string, string>)
   if (Array.isArray(node.children)) {
     node.children.forEach((child) => applyRuntimeReferenceRemap(child, idMap))
   }
+}
+
+function collectNodesWithComponentType(root: SceneNode, componentType: string): SceneNode[] {
+  const result: SceneNode[] = []
+  const visit = (node: SceneNode): void => {
+    const components = node.components && typeof node.components === 'object'
+      ? node.components as Record<string, unknown>
+      : null
+    if (components && componentType in components) {
+      result.push(node)
+    }
+    if (Array.isArray(node.children)) {
+      node.children.forEach(visit)
+    }
+  }
+  visit(root)
+  return result
+}
+
+/**
+ * Builds the reference map needed when a placed actor is replaced by a
+ * controllable prefab. The replacement is cloned with fresh runtime ids, so
+ * authored behavior references to the old actor and its animation node must
+ * follow it to the equivalent nodes in the replacement subtree.
+ */
+export function createRuntimeReplacementNodeReferenceMap(
+  previousRoot: SceneNode,
+  replacementRoot: SceneNode,
+): Map<string, string> {
+  const idMap = new Map<string, string>()
+  if (previousRoot.id !== replacementRoot.id) {
+    idMap.set(previousRoot.id, replacementRoot.id)
+  }
+
+  const previousAnimationNodes = collectNodesWithComponentType(previousRoot, 'animationComponent')
+    .filter((node) => node.id !== previousRoot.id)
+  const replacementAnimationNodes = collectNodesWithComponentType(replacementRoot, 'animationComponent')
+    .filter((node) => node.id !== replacementRoot.id)
+  previousAnimationNodes.forEach((node, index) => {
+    const replacement = replacementAnimationNodes[index]
+    if (replacement && node.id !== replacement.id) {
+      idMap.set(node.id, replacement.id)
+    }
+  })
+  return idMap
+}
+
+/**
+ * Rewrites node-id fields in scene components without touching component,
+ * node, or asset ids. Used after replacing a runtime actor subtree.
+ */
+export function remapSceneNodeReferences(
+  nodes: SceneNode[] | null | undefined,
+  idMap: ReadonlyMap<string, string>,
+): void {
+  if (!Array.isArray(nodes) || idMap.size === 0) {
+    return
+  }
+  nodes.forEach((node) => applyRuntimeReferenceRemap(node, idMap))
 }
 
 export function parseRuntimePrefabData(raw: string): NodePrefabData {

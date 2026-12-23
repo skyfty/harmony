@@ -748,28 +748,59 @@
         <text v-for="item in warnings" :key="item" class="warning-item">{{ item }}</text>
       </view>
     </view>
-    <view v-if="rewardNotice" class="reward-celebration" role="dialog" aria-label="获得卡券">
+    <view
+      v-if="rewardNotice"
+      class="reward-celebration"
+      :class="{ 'reward-celebration--all-checkins': rewardIsAllCheckins }"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="rewardIsAllCheckins ? '全部打卡完成奖励' : '获得卡券'"
+    >
       <view class="reward-confetti" aria-hidden="true">
-        <text v-for="piece in rewardConfettiPieces" :key="piece" :style="{ '--piece': piece }" />
+        <text v-for="piece in rewardConfettiPieces" :key="piece.id" :style="piece.style" />
       </view>
-      <view class="reward-celebration__card">
-        <text class="reward-celebration__eyebrow">打卡完成</text>
-        <text class="reward-celebration__title">恭喜获得卡券</text>
-        <view
-          v-for="award in rewardNotice.awarded"
-          :key="award.userCouponId"
-          class="reward-celebration__award"
-        >
-          <text class="reward-celebration__award-title">{{ award.title }}</text>
-          <text class="reward-celebration__award-expiry">有效期至 {{ formatRewardDate(award.expiresAt) }}</text>
+      <view class="reward-celebration__card" @click.stop>
+        <view class="reward-celebration__halo" aria-hidden="true" />
+        <view class="reward-celebration__emblem" aria-hidden="true">
+          <view class="reward-celebration__emblem-ring" />
+          <text class="reward-celebration__emblem-check">✓</text>
+          <text class="reward-celebration__sparkle reward-celebration__sparkle--one">✦</text>
+          <text class="reward-celebration__sparkle reward-celebration__sparkle--two">✦</text>
+        </view>
+        <text class="reward-celebration__eyebrow">{{ rewardIsAllCheckins ? '全部打卡完成' : '卡券奖励' }}</text>
+        <text class="reward-celebration__title">
+          {{ rewardIsAllCheckins ? '全部打卡点已集齐！' : '恭喜获得卡券' }}
+        </text>
+        <text class="reward-celebration__subtitle">
+          {{ rewardIsAllCheckins ? '达成全部打卡成就，专属卡券奖励已发放' : '好礼已收入你的卡包' }}
+        </text>
+        <view v-if="rewardIsAllCheckins" class="reward-celebration__milestone">
+          <text class="reward-celebration__milestone-mark">✓</text>
+          <text>全部完成专属奖励</text>
+        </view>
+        <view class="reward-celebration__awards">
+          <view
+            v-for="(award, index) in rewardNotice.awarded"
+            :key="award.userCouponId"
+            class="reward-celebration__award"
+            :style="{ '--award-delay': `${260 + index * 75}ms` }"
+          >
+            <view class="reward-celebration__award-icon" aria-hidden="true">
+              <text>券</text>
+            </view>
+            <view class="reward-celebration__award-copy">
+              <text class="reward-celebration__award-title">{{ award.title }}</text>
+              <text class="reward-celebration__award-expiry">有效期至 {{ formatRewardDate(award.expiresAt) }}</text>
+            </view>
+          </view>
         </view>
         <view v-if="rewardNotice.failed.length" class="reward-celebration__misses">
-          <text v-for="item in rewardNotice.failed" :key="item.programId">{{ item.title }}：未发放（{{ rewardFailureLabel(item.reason) }}）</text>
+          <text v-for="item in rewardNotice.failed" :key="item.couponId">{{ item.title }}：未发放（{{ rewardFailureLabel(item.reason) }}）</text>
         </view>
-        <view class="reward-celebration__actions">
-          <button class="reward-celebration__secondary" @click.stop="rewardNotice = null">继续游览</button>
-          <button class="reward-celebration__primary" @click.stop="openRewardWallet">查看卡券</button>
-        </view>
+        <button class="reward-celebration__dismiss" @click.stop="dismissRewardNotice">
+          <text>继续游览</text>
+          <text class="reward-celebration__dismiss-arrow" aria-hidden="true">→</text>
+        </button>
       </view>
     </view>
   </view>
@@ -979,7 +1010,11 @@ import {
   resolveDefaultSteerBindingFromNodes,
   type ResolvedSteerBinding,
 } from '@harmony/schema/steerBindingIndex';
-import { type NodePrefabData } from '@harmony/schema/runtimePrefab';
+import {
+  createRuntimeReplacementNodeReferenceMap,
+  remapSceneNodeReferences,
+  type NodePrefabData,
+} from '@harmony/schema/runtimePrefab';
 import ResourceCache from '@harmony/schema/ResourceCache';
 import { AssetCache, AssetLoader, DEFAULT_ASSET_CACHE_MAX_ENTRIES, configureAssetBlobDownloader, configureAssetDownloadHostMirrors, fetchAssetBlob, type AssetCacheEntry } from '@harmony/schema/assetCache';
 import { createWorkerAssetBlobDownloader } from '@harmony/schema/assetDownloadWorkerPool';
@@ -1607,6 +1642,9 @@ import {
   cameraBlockerComponentDefinition,
 } from '@harmony/schema/components/definitions/cameraBlockerComponent';
 import {
+  cameraAvoidanceComponentDefinition,
+} from '@harmony/schema/components/definitions/cameraAvoidanceComponent';
+import {
   cameraZoneComponentDefinition,
 } from '@harmony/schema/components/definitions/cameraZoneComponent';
 import {
@@ -1840,6 +1878,8 @@ type SceneryProps = {
   rewardReporter?: SceneRewardReporter;
   rewardSpotId?: string;
   rewardPackageId?: string;
+  /** Local authoring/preview reward feedback; never calls a server. */
+  rewardSimulation?: boolean;
 };
 
 type WatchSnapshotSavedPayload = {
@@ -1899,7 +1939,15 @@ const emit = defineEmits<{
 }>();
 
 const rewardNotice = ref<RewardReportResult | null>(null);
-const rewardConfettiPieces = Array.from({ length: 18 }, (_, index) => index);
+const rewardIsAllCheckins = computed(() => rewardNotice.value?.rewardKind === 'all-checkins-completed');
+const rewardConfettiPieces = Array.from({ length: 18 }, (_, index) => ({
+  id: index,
+  style: {
+    '--piece-x': `${(index * 5.7) + 1}%`,
+    '--fall-duration': `${2.1 + index * 0.07}s`,
+    '--fall-delay': `${120 + index * 55}ms`,
+  },
+}));
 
 function createRewardOperationId(): string {
   return `vw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
@@ -1925,13 +1973,40 @@ function acceptRewardOutcome(outcome: RewardReportOutcome): void {
   }
   emit('reward-result', outcome);
   if (outcome.awarded.length) {
-    rewardNotice.value = outcome;
+    const completedAllCheckins = outcome.rewardKind === 'all-checkins-completed'
+      || Boolean(
+        outcome.checkin
+        && outcome.checkin.totalNodeIds.length > 0
+        && outcome.checkin.totalNodeIds.every((nodeId) => outcome.checkin!.completedNodeIds.includes(nodeId)),
+      )
+    rewardNotice.value = completedAllCheckins
+      ? { ...outcome, rewardKind: 'all-checkins-completed' }
+      : { ...outcome, rewardKind: outcome.rewardKind ?? 'coupon' }
   }
 }
 
-function openRewardWallet(): void {
+function createSimulatedRewardResult(
+  operationId: string,
+  rewardKind: RewardReportResult['rewardKind'] = 'coupon',
+): RewardReportResult {
+  const now = Date.now()
+  return {
+    operationId,
+    accepted: true,
+    rewardKind,
+    awarded: [{
+      userCouponId: `viewer-simulated-coupon-${now}`,
+      couponId: 'viewer-simulated-coupon',
+      title: '模拟卡券',
+      description: 'Viewer 本地测试奖励，不会发送到服务器。',
+      expiresAt: new Date(now + 7 * 86_400_000).toISOString(),
+    }],
+    failed: [],
+  }
+}
+
+function dismissRewardNotice(): void {
   rewardNotice.value = null;
-  emit('open-wallet');
 }
 
 const scenePerformanceProbe = createScenePerformanceProbe({
@@ -3383,6 +3458,7 @@ previewComponentManager.registerDefinition(nominateComponentDefinition);
 previewComponentManager.registerDefinition(preloadableComponentDefinition);
 previewComponentManager.registerDefinition(deviceAdaptationComponentDefinition);
 previewComponentManager.registerDefinition(cameraBlockerComponentDefinition);
+previewComponentManager.registerDefinition(cameraAvoidanceComponentDefinition);
 previewComponentManager.registerDefinition(cameraZoneComponentDefinition);
 previewComponentManager.registerDefinition(generalMeshComponentDefinition);
 previewComponentManager.registerDefinition(houseRigComponentDefinition);
@@ -8850,8 +8926,13 @@ async function prepareRenderPayloadForGuideRouteActors(payload: ScenePreviewPayl
         if (!replacementTargetNodeId) {
           throw new Error(`资产 "${selectedAsset.identifier?.trim() || selectedAsset.id}" 不包含 targetType="${binding.steerProps.targetType}" 的可控节点`);
         }
+        const nodeReferenceRemap = createRuntimeReplacementNodeReferenceMap(
+          targetNode,
+          replacementTargetNode ?? cloned.root,
+        );
         if (replaceSceneNodeById(nextDocument.nodes, targetNode.id, cloned.root)) {
           mergeRuntimePrefabAssetRegistry(nextDocument, source.prefab);
+          remapSceneNodeReferences(nextDocument.nodes, nodeReferenceRemap);
           transferSceneActorAutoTourComponent(targetNode, replacementTargetNode ?? cloned.root);
           markGuideRouteActorSource(
             replacementTargetNode ?? cloned.root,
@@ -27629,6 +27710,7 @@ async function handleExitSceneEvent(): Promise<void> {
 }
 
 async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }>): Promise<void> {
+  let rewardReportingFailed = false
   if (props.rewardReporter && props.rewardSpotId) {
     if (!props.rewardPackageId) {
       acceptRewardOutcome({
@@ -27636,18 +27718,19 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
         reason: 'package-stale',
         message: '活动场景尚未就绪，请稍后重试',
       });
-      return;
-    }
-    const outcome = await props.rewardReporter.checkIn({
-      spotId: props.rewardSpotId,
-      packageId: props.rewardPackageId,
-      eventId: `point:${event.nodeId}`,
-      nodeId: event.nodeId,
-      operationId: createRewardOperationId(),
-    });
-    acceptRewardOutcome(outcome);
-    if (!isRewardReportSuccess(outcome)) {
-      return;
+      rewardReportingFailed = true
+    } else {
+      const outcome = await props.rewardReporter.checkIn({
+        spotId: props.rewardSpotId,
+        packageId: props.rewardPackageId,
+        eventId: `point:${event.nodeId}`,
+        nodeId: event.nodeId,
+        operationId: createRewardOperationId(),
+      });
+      acceptRewardOutcome(outcome);
+      if (!isRewardReportSuccess(outcome)) {
+        rewardReportingFailed = true
+      }
     }
   }
   const wasAlreadyPunched = punchedNodeIds.value.has(event.nodeId);
@@ -27674,7 +27757,7 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
       durationMs: Math.max(0, event.successPromptDurationSeconds) * 1000,
     });
   }
-  if (punchNodeIds.has(event.nodeId)) {
+  if (punchNodeIds.has(event.nodeId) && !rewardReportingFailed) {
     if (
       !wasAlreadyPunched
       && scenicSpotHearts.value.some((item) => item.nodeId === event.nodeId)
@@ -27689,6 +27772,14 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
     next.add(event.nodeId);
     punchedNodeIds.value = next;
     markOverlayRuntimeDirty();
+    if (
+      props.rewardSimulation
+      && !wasAlreadyPunched
+      && punchNodeIds.size > 0
+      && Array.from(punchNodeIds).every((nodeId) => next.has(nodeId))
+    ) {
+      acceptRewardOutcome(createSimulatedRewardResult(createRewardOperationId(), 'all-checkins-completed'))
+    }
   }
   const sceneId = (currentSceneId.value ?? currentDocument?.id ?? '').trim();
   const sceneName = (currentDocument?.name ?? '').trim();
@@ -27709,7 +27800,7 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
 
 async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'coupon' }>): Promise<void> {
   const eventName = event.eventName.trim();
-  if (!eventName) {
+  if (!eventName && !props.rewardSimulation) {
     console.warn('[SceneryViewer] Coupon behavior has no event name');
     return;
   }
@@ -27718,7 +27809,9 @@ async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
   const node = previewNodeMap.get(event.nodeId);
   const nodeName = typeof node?.name === 'string' ? node.name : '';
 
-  if (props.rewardReporter && props.rewardSpotId && !props.rewardPackageId) {
+  if (props.rewardSimulation) {
+    acceptRewardOutcome(createSimulatedRewardResult(createRewardOperationId()))
+  } else if (props.rewardReporter && props.rewardSpotId && !props.rewardPackageId) {
     acceptRewardOutcome({
       accepted: false,
       reason: 'package-stale',
@@ -35349,9 +35442,10 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: rgb(9 18 32 / 0.62);
-  backdrop-filter: blur(8px);
+  padding: 24px 20px;
+  background: rgb(8 15 26 / 0.56);
+  backdrop-filter: blur(10px) saturate(0.85);
+  animation: reward-backdrop-arrive 260ms ease-out both;
 }
 
 .reward-confetti {
@@ -35363,51 +35457,251 @@ onUnmounted(() => {
 
 .reward-confetti text {
   position: absolute;
-  top: -24px;
-  left: calc((var(--piece) * 5.5%) + 1%);
-  width: 8px;
-  height: 16px;
+  top: -28px;
+  left: var(--piece-x);
+  width: 7px;
+  height: 13px;
   border-radius: 2px;
-  background: hsl(calc(var(--piece) * 37), 88%, 62%);
-  animation: reward-confetti-fall calc(1.7s + var(--piece) * 0.06s) linear infinite;
-  animation-delay: calc(var(--piece) * -0.13s);
+  background: #f5b942;
+  opacity: 0;
+  animation: reward-confetti-fall var(--fall-duration) cubic-bezier(0.25, 0.55, 0.55, 1) var(--fall-delay) infinite;
+}
+
+.reward-confetti text:nth-child(3n) {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ef7c68;
+}
+
+.reward-confetti text:nth-child(4n) {
+  width: 5px;
+  height: 12px;
+  background: #74c7b8;
+}
+
+.reward-confetti text:nth-child(5n) {
+  width: 5px;
+  height: 5px;
+  background: #f9df9b;
 }
 
 .reward-celebration__card {
   position: relative;
-  width: min(92vw, 420px);
-  padding: 28px;
+  z-index: 1;
+  box-sizing: border-box;
+  width: min(88vw, 388px);
+  max-height: calc(100vh - 48px);
+  padding: 30px 24px 24px;
+  overflow-x: hidden;
+  overflow-y: auto;
   text-align: center;
-  border: 1px solid rgb(255 255 255 / 0.32);
-  border-radius: 22px;
-  background: linear-gradient(145deg, #fff9ed, #fff);
-  box-shadow: 0 24px 80px rgb(5 15 30 / 0.38);
-  color: #263042;
-  animation: reward-card-arrive 420ms cubic-bezier(0.2, 0.9, 0.25, 1.2);
+  border: 1px solid rgb(255 255 255 / 0.86);
+  border-radius: 28px;
+  background:
+    radial-gradient(circle at 50% 0%, rgb(255 223 159 / 0.34), transparent 34%),
+    linear-gradient(165deg, #fffdf8 0%, #fffaf0 100%);
+  box-shadow:
+    0 28px 80px rgb(3 10 22 / 0.34),
+    0 4px 14px rgb(47 31 10 / 0.12),
+    inset 0 1px 0 rgb(255 255 255 / 0.9);
+  color: #24272d;
+  scrollbar-width: none;
+  animation: reward-card-arrive 560ms cubic-bezier(0.16, 0.86, 0.26, 1.08) both;
+}
+
+.reward-celebration__card::-webkit-scrollbar {
+  display: none;
+}
+
+.reward-celebration__halo {
+  position: absolute;
+  top: -92px;
+  left: 50%;
+  width: 230px;
+  height: 190px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(255 199 88 / 0.3), rgb(255 224 169 / 0.08) 54%, transparent 72%);
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: reward-halo-breathe 2.8s ease-in-out 500ms infinite;
+}
+
+.reward-celebration__emblem {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 68px;
+  height: 68px;
+  margin: 0 auto 12px;
+  border: 4px solid #fff8e7;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #f7c35d 0%, #ed9232 58%, #df7924 100%);
+  box-shadow:
+    0 12px 28px rgb(213 120 24 / 0.3),
+    0 3px 0 #c96d1c,
+    inset 0 2px 2px rgb(255 255 255 / 0.42);
+  color: #fff;
+  animation: reward-emblem-arrive 620ms cubic-bezier(0.2, 1.35, 0.35, 1) 120ms both;
+}
+
+.reward-celebration__emblem-ring {
+  position: absolute;
+  inset: -9px;
+  border: 1px solid rgb(230 150 48 / 0.32);
+  border-radius: 50%;
+  animation: reward-emblem-pulse 2.4s ease-out 760ms infinite;
+}
+
+.reward-celebration__emblem-check {
+  font-size: 31px;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 2px 2px rgb(152 77 9 / 0.28);
+}
+
+.reward-celebration__sparkle {
+  position: absolute;
+  color: #e99a2f;
+  font-size: 14px;
+  line-height: 1;
+  animation: reward-sparkle-twinkle 1.9s ease-in-out infinite;
+}
+
+.reward-celebration__sparkle--one {
+  top: 6px;
+  right: -19px;
+}
+
+.reward-celebration__sparkle--two {
+  bottom: 3px;
+  left: -16px;
+  font-size: 10px;
+  animation-delay: 520ms;
 }
 
 .reward-celebration__eyebrow {
-  display: block;
-  color: #a46717;
-  font-size: 13px;
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  padding: 5px 11px;
+  border: 1px solid rgb(224 161 70 / 0.2);
+  border-radius: 999px;
+  background: rgb(255 239 207 / 0.74);
+  color: #a45e15;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.16em;
+  line-height: 1.3;
 }
 
 .reward-celebration__title {
+  position: relative;
+  z-index: 1;
   display: block;
-  margin: 6px 0 18px;
-  font-size: 25px;
+  margin: 11px 0 5px;
+  color: #20242b;
+  font-size: 24px;
   font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+}
+
+.reward-celebration__subtitle {
+  position: relative;
+  z-index: 1;
+  display: block;
+  color: #8a8175;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.reward-celebration--all-checkins .reward-celebration__card {
+  border-color: rgb(255 225 150 / 0.92);
+  background:
+    radial-gradient(circle at 50% 0%, rgb(255 203 92 / 0.48), transparent 38%),
+    linear-gradient(165deg, #fffdf4 0%, #fff4d8 100%);
+}
+
+.reward-celebration--all-checkins .reward-celebration__eyebrow {
+  color: #9a540a;
+}
+
+.reward-celebration__milestone {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 13px;
+  padding: 6px 12px;
+  border: 1px solid rgb(213 143 35 / 0.32);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fff1c5, #ffe0a0);
+  color: #8d4b07;
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  box-shadow: 0 5px 14px rgb(169 101 12 / 0.12);
+}
+
+.reward-celebration__milestone-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #d98516;
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.reward-celebration__awards {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 20px;
 }
 
 .reward-celebration__award {
-  margin-top: 10px;
-  padding: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px 13px;
+  overflow: hidden;
   text-align: left;
-  border: 1px solid #f0d8ad;
-  border-radius: 13px;
-  background: #fff5df;
+  border: 1px solid #f1dfbd;
+  border-radius: 16px;
+  background: rgb(255 250 240 / 0.9);
+  box-shadow: 0 5px 14px rgb(100 65 20 / 0.055);
+  animation: reward-award-arrive 440ms cubic-bezier(0.22, 0.9, 0.3, 1) var(--award-delay) both;
+}
+
+.reward-celebration__award-icon {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #ffe5ae, #ffd17a);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.72);
+  color: #a25710;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.reward-celebration__award-copy {
+  min-width: 0;
 }
 
 .reward-celebration__award-title,
@@ -35417,51 +35711,228 @@ onUnmounted(() => {
 }
 
 .reward-celebration__award-title {
-  color: #743e09;
+  overflow: hidden;
+  color: #4e351d;
+  font-size: 15px;
   font-weight: 750;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .reward-celebration__award-expiry,
 .reward-celebration__misses {
-  margin-top: 5px;
-  color: #786b5c;
-  font-size: 12px;
+  color: #948573;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
-.reward-celebration__actions {
+.reward-celebration__award-expiry {
+  margin-top: 2px;
+}
+
+.reward-celebration__misses {
+  position: relative;
+  z-index: 1;
   display: flex;
-  gap: 10px;
-  margin-top: 20px;
-}
-
-.reward-celebration__actions button {
-  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 12px;
+  background: #f4f1eb;
+  color: #777168;
+  text-align: left;
 }
 
-.reward-celebration__primary {
+.reward-celebration__dismiss {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 48px;
+  margin-top: 22px;
+  padding: 0 20px;
+  overflow: hidden;
   border: 0;
-  background: #d87916;
-  color: white;
+  border-radius: 15px;
+  background: #252a32;
+  box-shadow:
+    0 9px 18px rgb(26 31 38 / 0.2),
+    inset 0 1px 0 rgb(255 255 255 / 0.12);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  animation: reward-action-arrive 420ms cubic-bezier(0.22, 0.9, 0.3, 1) 380ms both;
+  transition: transform 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }
 
-.reward-celebration__secondary {
-  border: 1px solid #d8dce3;
-  background: white;
-  color: #263042;
+.reward-celebration__dismiss::after {
+  display: none;
+}
+
+.reward-celebration__dismiss::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -42%;
+  width: 32%;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.18), transparent);
+  content: '';
+  transform: skewX(-22deg);
+  animation: reward-action-glint 3.8s ease-in-out 1.1s infinite;
+}
+
+.reward-celebration__dismiss:active {
+  background: #171b21;
+  box-shadow: 0 4px 10px rgb(26 31 38 / 0.2);
+  transform: scale(0.976);
+}
+
+.reward-celebration__dismiss-arrow {
+  display: inline-block;
+  font-size: 16px;
+  font-weight: 500;
+  transition: transform 180ms ease;
+}
+
+.reward-celebration__dismiss:active .reward-celebration__dismiss-arrow {
+  transform: translateX(3px);
 }
 
 @keyframes reward-confetti-fall {
-  to {
-    transform: translate3d(24px, 110vh, 0) rotate(720deg);
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -8vh, 0) rotate(0deg);
+  }
+
+  12% {
+    opacity: 0.9;
+  }
+
+  82% {
+    opacity: 0.85;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate3d(24px, 108vh, 0) rotate(660deg);
+  }
+}
+
+@keyframes reward-backdrop-arrive {
+  from {
+    opacity: 0;
   }
 }
 
 @keyframes reward-card-arrive {
   from {
     opacity: 0;
-    transform: translateY(24px) scale(0.92);
+    transform: translateY(26px) scale(0.9);
+  }
+
+  62% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.012);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes reward-emblem-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.5) rotate(-14deg);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes reward-emblem-pulse {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.86);
+  }
+
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.28);
+  }
+}
+
+@keyframes reward-sparkle-twinkle {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.72) rotate(0deg);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.14) rotate(24deg);
+  }
+}
+
+@keyframes reward-halo-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: translateX(-50%) scale(0.96);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.07);
+  }
+}
+
+@keyframes reward-award-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes reward-action-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes reward-action-glint {
+  0%,
+  62% {
+    left: -42%;
+  }
+
+  86%,
+  100% {
+    left: 118%;
   }
 }
 
@@ -35470,8 +35941,21 @@ onUnmounted(() => {
     display: none;
   }
 
-  .reward-celebration__card {
-    animation: none;
+  .reward-celebration,
+  .reward-celebration__card,
+  .reward-celebration__emblem,
+  .reward-celebration__emblem-ring,
+  .reward-celebration__sparkle,
+  .reward-celebration__halo,
+  .reward-celebration__award,
+  .reward-celebration__dismiss,
+  .reward-celebration__dismiss::before {
+    animation: none !important;
+  }
+
+  .reward-celebration__dismiss,
+  .reward-celebration__dismiss-arrow {
+    transition: none;
   }
 }
 </style>

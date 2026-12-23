@@ -3,6 +3,7 @@ import { Types } from 'mongoose'
 import { FileUploadModel } from '@/models/FileUpload'
 import { SceneModel } from '@/models/Scene'
 import { SceneSpotModel } from '@/models/SceneSpot'
+import { CouponModel } from '@/models/Coupon'
 import { HotSpotModel } from '@/models/HotSpot'
 import { FeaturedSpotModel } from '@/models/FeaturedSpot'
 import { deleteStoredFile } from '@/services/uploadStorageService'
@@ -749,8 +750,16 @@ export async function deleteSceneSpot(ctx: Context): Promise<void> {
   if (!Types.ObjectId.isValid(id)) {
     ctx.throw(400, 'Invalid scene spot id')
   }
+  const spotId = new Types.ObjectId(id)
+  const couponCount = await CouponModel.countDocuments({
+    spotId,
+    $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
+  })
+  if (couponCount > 0) {
+    ctx.throw(409, `该景点仍关联 ${couponCount} 张专有卡券，请先解除引用、改绑或删除这些卡券`)
+  }
 
-  const deleted = await SceneSpotModel.findByIdAndDelete(id).lean().exec()
+  const deleted = await SceneSpotModel.findByIdAndDelete(spotId).lean().exec()
   if (deleted) {
     const urlsToDelete = [toNullableString(deleted.coverImage)]
     if (Array.isArray(deleted.slides)) {

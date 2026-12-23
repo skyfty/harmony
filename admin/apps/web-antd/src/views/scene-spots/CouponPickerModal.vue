@@ -5,9 +5,12 @@ import {
   listCouponOptions, listCouponTypes,
   type CouponSelectionItem, type CouponTypeItem,
 } from '#/api/core/spotCoupons';
+import CouponFormModal from '../coupons/components/CouponFormModal.vue';
 
 const props = defineProps<{
   open: boolean;
+  spotId: string;
+  spotName: string;
   selectedIds: string[];
   targetLabel: string;
 }>();
@@ -26,6 +29,7 @@ const total = ref(0);
 const items = ref<CouponSelectionItem[]>([]);
 const workingIds = ref<string[]>([]);
 const knownItems = ref<Record<string, CouponSelectionItem>>({});
+const createOpen = ref(false);
 let loadToken = 0;
 
 const selectedItems = computed(() =>
@@ -50,6 +54,7 @@ async function loadPage() {
       pageSize: pageSize.value,
       keyword: keyword.value.trim() || undefined,
       typeId: typeId.value || undefined,
+      spotId: props.spotId,
     });
     if (token !== loadToken) return;
     items.value = result.items;
@@ -71,7 +76,7 @@ async function initialize() {
     const [types, resolved] = await Promise.all([
       listCouponTypes(),
       workingIds.value.length
-        ? listCouponOptions({ ids: workingIds.value.join(',') })
+        ? listCouponOptions({ ids: workingIds.value.join(','), spotId: props.spotId })
         : Promise.resolve({ items: [] as CouponSelectionItem[], total: 0, page: 1, pageSize: 0 }),
     ]);
     typeOptions.value = (types as CouponTypeItem[]).map((item) => ({ label: item.name, value: item.id }));
@@ -132,8 +137,32 @@ function statusLabel(item: CouponSelectionItem) {
   return '可选择';
 }
 
+async function handleCreated(coupon: { id: string }) {
+  createOpen.value = false;
+  try {
+    const resolved = await listCouponOptions({ ids: coupon.id, spotId: props.spotId });
+    const created = resolved.items[0];
+    if (!created) {
+      message.warning('卡券已创建，但暂未能加入当前选择');
+      await loadPage();
+      return;
+    }
+    remember([created]);
+    if (created.selectable && !workingIds.value.includes(created.id)) {
+      workingIds.value = [...workingIds.value, created.id];
+    }
+    if (!created.selectable) {
+      message.warning('卡券已创建，但当前已过期，暂不能选择；请修改有效期后再选');
+    }
+    await loadPage();
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '新卡券加载失败');
+  }
+}
+
 watch(() => props.open, (open) => {
   if (open) void initialize();
+  else createOpen.value = false;
 });
 </script>
 
@@ -186,6 +215,9 @@ watch(() => props.open, (open) => {
 
       <div class="coupon-picker__result-head">
         <span>共 {{ total }} 张卡券</span>
+        <Button v-access:code="'coupon:write'" type="primary" ghost @click="createOpen = true">
+          新建卡券
+        </Button>
       </div>
       <Spin :spinning="loading">
         <div class="coupon-picker__list">
@@ -207,6 +239,8 @@ watch(() => props.open, (open) => {
               <div class="coupon-option__title">
                 <strong>{{ item.title }}</strong>
                 <Tag color="blue">{{ item.typeName || '未分类' }}</Tag>
+                <Tag v-if="!item.spotId" color="green">公共</Tag>
+                <Tag v-else color="purple">本景点专有</Tag>
                 <Tag :color="item.status === 'available' ? 'green' : item.status === 'sold-out' ? 'orange' : 'default'">
                   {{ statusLabel(item) }}
                 </Tag>
@@ -244,6 +278,12 @@ watch(() => props.open, (open) => {
       </div>
     </template>
   </Modal>
+
+  <CouponFormModal
+    v-model:open="createOpen"
+    :fixed-spot="{ id: spotId, title: spotName }"
+    @saved="handleCreated"
+  />
 </template>
 
 <style scoped>

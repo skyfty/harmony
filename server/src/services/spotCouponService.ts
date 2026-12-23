@@ -26,6 +26,7 @@ import {
   SpotRewardOperationModel,
 } from '@/models/SpotCoupon'
 import { UserCouponModel } from '@/models/UserCoupon'
+import { couponAvailableAtSpot } from '@/utils/couponScope'
 
 const CODE_LIFETIME_MS = 30_000
 const SCAN_PROOF_LIFETIME_MS = 60_000
@@ -257,7 +258,7 @@ async function grantConfiguredCoupons(
     if (collector.seenCouponIds.has(couponKey)) continue
     collector.seenCouponIds.add(couponKey)
     const coupon = await CouponModel.findById(couponId).session(session).lean()
-    if (!coupon || coupon.deletedAt) {
+    if (!coupon || coupon.deletedAt || !couponAvailableAtSpot(coupon.spotId, context.spotId)) {
       collector.failed.push({
         couponId: couponKey,
         title: coupon?.title ?? '卡券',
@@ -362,10 +363,16 @@ function emptyCollector(): AwardCollector {
   return { awarded: [], failed: [], seenCouponIds: new Set() }
 }
 
-function resultOf(operation: string, collector: AwardCollector, checkin?: RewardReportResult['checkin']): RewardReportResult {
+function resultOf(
+  operation: string,
+  collector: AwardCollector,
+  checkin?: RewardReportResult['checkin'],
+  rewardKind?: RewardReportResult['rewardKind'],
+): RewardReportResult {
   return {
     operationId: operation,
     accepted: true,
+    ...(rewardKind ? { rewardKind } : {}),
     awarded: collector.awarded,
     failed: collector.failed,
     ...(checkin ? { checkin } : {}),
@@ -465,9 +472,11 @@ export async function reportPointCheckin(
     }).session(session).select({ pointEventId: 1 }).lean()).map((fact) => fact.pointEventId))
     const completedAll = progress.allPointEventIds.length > 0
       && progress.allPointEventIds.every((id) => currentIds.has(id))
+    let reachedAllCheckinsNow = false
     if (completedAll) {
       const completion = await SpotCompletionFactModel.findOne({ userId, spotId }).session(session).lean()
       if (!completion) {
+        reachedAllCheckinsNow = true
         await SpotCompletionFactModel.create([{ userId, spotId, acceptedAt }], { session })
         const couponIds = await findCouponBindings(spotId, packageId, ALL_CHECKINS_EVENT_ID, session)
         await grantConfiguredCoupons({
@@ -484,7 +493,7 @@ export async function reportPointCheckin(
       nodeId,
       completedNodeIds: progress.completedNodeIds,
       totalNodeIds: progress.totalNodeIds,
-    }), session)
+    }, reachedAllCheckinsNow ? 'all-checkins-completed' : undefined), session)
   })
 }
 

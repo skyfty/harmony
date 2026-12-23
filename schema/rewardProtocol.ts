@@ -21,6 +21,8 @@ export type RewardAwardFailure = {
 export type RewardReportResult = {
   operationId: string
   accepted: true
+  /** Whether this report reached the irreversible all-check-ins milestone. */
+  rewardKind?: 'all-checkins-completed' | 'coupon'
   awarded: RewardAwardView[]
   failed: RewardAwardFailure[]
   checkin?: {

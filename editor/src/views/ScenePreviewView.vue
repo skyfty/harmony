@@ -82,6 +82,7 @@ import type { WatchRestorePositionSource } from '@schema/core'
 import {
 	GUIDE_ROUTE_COMPONENT_TYPE,
 	cameraBlockerComponentDefinition,
+	cameraAvoidanceComponentDefinition,
 	cameraZoneComponentDefinition,
 	VIEW_POINT_COMPONENT_TYPE,
 	applyViewPointCameraProjection,
@@ -2287,6 +2288,7 @@ previewComponentManager.registerDefinition(waterComponentDefinition)
 previewComponentManager.registerDefinition(behaviorComponentDefinition)
 previewComponentManager.registerDefinition(characterControllerComponentDefinition)
 previewComponentManager.registerDefinition(cameraBlockerComponentDefinition)
+previewComponentManager.registerDefinition(cameraAvoidanceComponentDefinition)
 previewComponentManager.registerDefinition(cameraZoneComponentDefinition)
 previewComponentManager.registerDefinition(lodComponentDefinition)
 previewComponentManager.registerDefinition(guideRouteComponentDefinition)

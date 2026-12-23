@@ -35,6 +35,10 @@ export interface CouponItem {
   description: string;
   validUntil: string;
   isVisible: boolean;
+  spotId?: string | null;
+  spotName?: string | null;
+  scopeLocked?: boolean;
+  scopeLockedReason?: 'issued' | 'referenced' | null;
   productId?: string | null;
   product?: {
     id: string;
@@ -105,6 +109,7 @@ export interface CouponPayload {
   description: string;
   validUntil: string;
   isVisible?: boolean;
+  spotId?: string | null;
   price?: number;
   usageRules?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
