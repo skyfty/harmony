@@ -618,7 +618,7 @@
             data-control-skip="watch-leave"
             @tap.stop.prevent="leaveActiveWatchView"
           >
-            <text>离开</text>
+            <text>退出</text>
           </button>
           <button
             class="viewer-watch-photo-button viewer-watch-action-button"
@@ -5107,13 +5107,12 @@ function finishCharacterControlMove(
   if (event.releaseAnimationTargetNodeId) {
     stopBehaviorAnimation(buildBehaviorAnimationPlaybackToken(event.releaseAnimationTargetNodeId));
   }
-  const targetObject = event.targetNodeId ? nodeObjectMap.get(event.targetNodeId) ?? null : null;
-  if (!targetObject) {
+  const targetPose = resolveMoveToTargetPoseForNode(event.targetNodeId);
+  if (!targetPose) {
     failCharacterControlMove(event, '移动目标节点不可用');
     return;
   }
 
-  const targetPose = resolveMoveToTargetPoseFromObject(targetObject);
   void resolveMoveToCharacterTargetPoseForEvent(controlledNodeId, targetPose)
     .then((subjectTargetPose) => {
       completeCharacterControlMove(event, controlledNodeId, subjectTargetPose);
@@ -18285,6 +18284,85 @@ function resolveNodeAnchorPoint(nodeId: string | null | undefined): THREE.Vector
   return tempVector.clone();
 }
 
+/**
+ * Resolve logical scene nodes that intentionally have no render Object3D,
+ * such as Empty and anchor nodes. Their authored hierarchy still defines a
+ * valid world pose for MoveTo and Watch behaviors.
+ */
+function resolveSceneNodeWorldPose(nodeId: string | null | undefined): ReturnType<typeof resolveMoveToTargetPoseFromObject> | null {
+  if (!nodeId) {
+    return null
+  }
+  let chain: SceneNode[] = []
+  const visited = new Set<string>()
+  let currentId: string | null = nodeId
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId)
+    const node = previewNodeMap.get(currentId)
+    if (!node) {
+      break
+    }
+    chain.push(node)
+    currentId = previewParentMap.get(currentId) ?? null
+  }
+  if (!chain.length || chain[0]?.id !== nodeId) {
+    const findPath = (nodes: SceneNode[] | undefined): SceneNode[] | null => {
+      if (!Array.isArray(nodes)) {
+        return null
+      }
+      for (const node of nodes) {
+        if (node.id === nodeId) {
+          return [node]
+        }
+        const childPath = findPath(node.children)
+        if (childPath) {
+          return [node, ...childPath]
+        }
+      }
+      return null
+    }
+    chain = findPath(currentDocument?.nodes) ?? []
+  }
+  if (!chain.length) {
+    return null
+  }
+
+  const worldMatrix = new THREE.Matrix4().identity()
+  const localMatrix = new THREE.Matrix4()
+  const localPosition = new THREE.Vector3()
+  const localQuaternion = new THREE.Quaternion()
+  const localEuler = new THREE.Euler()
+  const localScale = new THREE.Vector3()
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const node = chain[index]!
+    const position = node.position ?? { x: 0, y: 0, z: 0 }
+    const rotation = node.rotation ?? { x: 0, y: 0, z: 0 }
+    const scale = node.scale ?? { x: 1, y: 1, z: 1 }
+    localPosition.set(position.x, position.y, position.z)
+    localEuler.set(rotation.x, rotation.y, rotation.z, 'XYZ')
+    localQuaternion.setFromEuler(localEuler)
+    localScale.set(scale.x, scale.y, scale.z)
+    localMatrix.compose(localPosition, localQuaternion, localScale)
+    worldMatrix.multiply(localMatrix)
+  }
+
+  const worldPosition = new THREE.Vector3()
+  const worldQuaternion = new THREE.Quaternion()
+  worldMatrix.decompose(worldPosition, worldQuaternion, new THREE.Vector3())
+  return buildMoveToTargetPose(worldPosition, worldQuaternion.normalize())
+}
+
+function resolveMoveToTargetPoseForNode(nodeId: string | null | undefined): ReturnType<typeof resolveMoveToTargetPoseFromObject> | null {
+  if (!nodeId) {
+    return null
+  }
+  const object = nodeObjectMap.get(nodeId)
+  if (object) {
+    return resolveMoveToTargetPoseFromObject(object)
+  }
+  return resolveSceneNodeWorldPose(nodeId)
+}
+
 function normalizeNodeId(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null;
@@ -23021,12 +23099,11 @@ function beginMoveToEvent(
 
 function handleMoveToEvent(event: Extract<BehaviorRuntimeEvent, { type: 'move-to' }>): void {
   const targetNodeId = event.targetNodeId || event.nodeId;
-  const targetObject = targetNodeId ? nodeObjectMap.get(targetNodeId) ?? null : null;
-  if (!targetObject) {
+  const targetPose = resolveMoveToTargetPoseForNode(targetNodeId);
+  if (!targetPose) {
     resolveBehaviorToken(event.token, { type: 'fail', message: '未找到目标节点' });
     return;
   }
-  const targetPose = resolveMoveToTargetPoseFromObject(targetObject);
   const subjectType = resolveMoveToSubjectType({
     vehicleActive: vehicleDriveStateBridge.active,
     hasControlledCharacter: Boolean(resolveDefaultControlledCharacterNodeId()),
@@ -23549,7 +23626,23 @@ function performWatchFocus(targetNodeId: string | null, caging?: boolean): { suc
     return { success: true };
   }
 
-  const focus = resolveNodeAnchorPoint(targetNodeId) ?? resolveNodeFocusPoint(targetNodeId);
+  const subjectObject = resolveMoveToSubjectObject(targetNodeId);
+  const subjectFocus = subjectObject
+    ? subjectObject.getWorldPosition(new THREE.Vector3()).clone()
+    : null;
+  const controlledCharacterNodeId = resolveDefaultControlledCharacterNodeId();
+  const controlledCharacterObject = controlledCharacterNodeId
+    ? resolveMoveToSubjectObject(controlledCharacterNodeId)
+    : null;
+  const controlledCharacterFocus = controlledCharacterObject
+    ? controlledCharacterObject.getWorldPosition(new THREE.Vector3()).clone()
+    : null;
+  const focus = resolveNodeAnchorPoint(targetNodeId)
+    ?? resolveNodeFocusPoint(targetNodeId)
+    ?? subjectFocus
+    ?? controlledCharacterFocus
+    ?? resolveSceneNodeWorldPose(targetNodeId)?.position.clone()
+    ?? null;
   if (!focus) {
     clearActiveWatchState();
     return { success: false, message: '未找到目标节点' };

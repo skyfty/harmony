@@ -108,7 +108,10 @@ export const WATCH_RESTORE_CAMERA_SUBJECT_KEY = '__camera__'
 export function shouldLockWatchSubjectControls(
   state: WatchSubjectControlLockState,
 ): boolean {
-  return state.viewMode === 'watching' && state.hasRestoreSnapshot
+  // A restore snapshot is optional. Camera shots and redundant watch requests
+  // may enter watching mode without creating one, while leaving Watch already
+  // has a safe fallback to level mode.
+  return state.viewMode === 'watching'
 }
 
 export function resolveWatchRestorePoseKey(

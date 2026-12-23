@@ -67,6 +67,20 @@ MONGODB_URI=mongodb://<MONGO_APP_USERNAME>:<MONGO_APP_PASSWORD>@mongo:27017/<MON
 
 说明：Mongo 首次初始化时会执行 `server/mongo-init/01-create-app-user.js`，为业务库创建 `readWrite` 最小权限账号。
 
+### MongoDB 单节点副本集
+
+卡券发放与核销使用 MongoDB 多文档事务，因此数据库必须以副本集成员或 `mongos` 运行；单机模式的 `mongod` 会返回 `Transaction numbers are only allowed on a replica set member or mongos`。`docker-compose.prod.yml` 将内置 MongoDB 配置为单成员副本集 `rs0`，并通过 `mongo-rs-init` 自动初始化，不需要部署三个节点。该配置解决事务能力，不等同于高可用方案。
+
+从旧的单机模式升级时会保留 `/www/web/v_touchmagic_cn/data/mongo-data` 中的数据。升级前仍应先备份数据库，然后在仓库根目录执行：
+
+```bash
+docker compose -f docker-compose.prod.yml up -d mongo mongo-rs-init
+docker compose -f docker-compose.prod.yml logs mongo-rs-init
+docker compose -f docker-compose.prod.yml up -d server admin editor tour
+```
+
+`mongo-rs-init` 日志无报错且正常退出，mongo 健康检查通过后即可升级其他服务。应用连接到副本集后才能在服务端日志中看到副本集成员身份；若连接的是外部 MongoDB，应在其原有副本集上配置，或把 `MONGODB_URI` 指向 `mongos`，不能只修改本仓库的 Compose 配置。
+
 网络隔离：`mongo` 仅加入 `harmony-backend`（`internal: true`）内部网络，默认不对宿主机开放端口；仅 `server` / `server-seed` 可通过容器网络访问 Mongo。
 对外暴露策略：`server/admin/editor` 端口仅绑定 `127.0.0.1`，不可被外网直接访问；请统一通过 Nginx/反向代理暴露域名入口。
 - `editor`/`uploader`：挂载 `config/*.json`，修改后无需重建镜像

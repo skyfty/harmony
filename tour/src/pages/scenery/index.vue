@@ -340,8 +340,17 @@ function handleRewardFailed(payload: RewardReportFailure): void {
   if (payload.reason === 'package-stale') {
     void loadRewardRuntimeContext();
   }
+  // Server and database failures are operational diagnostics. Never surface
+  // raw backend messages such as MongoDB deployment errors in the viewer UI.
+  const title = payload.reason === 'unauthorized'
+    ? '登录后才可以记录打卡'
+    : payload.reason === 'network'
+      ? '网络不可用，请稍后重试'
+      : payload.reason === 'package-stale'
+        ? '活动配置已更新，请稍后重试'
+        : '活动服务暂不可用'
   void uni.showToast({
-    title: payload.reason === 'unauthorized' ? '登录后才可以记录打卡' : payload.message || '上报失败，请重试',
+    title,
     icon: 'none',
   });
 }

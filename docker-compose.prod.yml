@@ -5,7 +5,7 @@ services:
   mongo:
     image: mongo:7
     container_name: harmony-mongo
-    command: ["--bind_ip_all", "--auth"]
+    command: ["--bind_ip_all", "--auth", "--replSet", "rs0"]
     expose:
       - "27017"
     environment:
@@ -31,6 +31,44 @@ services:
       - harmony-backend
     restart: unless-stopped
 
+  mongo-rs-init:
+    image: mongo:7
+    container_name: harmony-mongo-rs-init
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USERNAME:?MONGO_ROOT_USERNAME is required}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD is required}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mongosh --quiet --host mongo --port 27017 \
+          -u "$$MONGO_INITDB_ROOT_USERNAME" \
+          -p "$$MONGO_INITDB_ROOT_PASSWORD" \
+          --authenticationDatabase admin \
+          --eval '
+            try {
+              rs.status();
+            } catch (error) {
+              if (error.code !== 94 && error.codeName !== "NotYetInitialized") throw error;
+              rs.initiate({
+                _id: "rs0",
+                members: [{ _id: 0, host: "mongo:27017" }],
+              });
+            }
+            for (let attempt = 0; attempt < 60; attempt += 1) {
+              try {
+                if (rs.hello().isWritablePrimary) quit(0);
+              } catch (_) {}
+              sleep(1000);
+            }
+            quit(1);
+          '
+    networks:
+      - harmony-backend
+    restart: "no"
+
   server:
     build:
       <<: *root-build
@@ -42,8 +80,8 @@ services:
     environment:
       MONGODB_URI: mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGO_APP_DATABASE:-harmony}?authSource=${MONGO_APP_DATABASE:-harmony}
     depends_on:
-      mongo:
-        condition: service_healthy
+      mongo-rs-init:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:4000:4000"
       - "7645:7645"
@@ -65,8 +103,8 @@ services:
     environment:
       MONGODB_URI: mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGO_APP_DATABASE:-harmony}?authSource=${MONGO_APP_DATABASE:-harmony}
     depends_on:
-      mongo:
-        condition: service_healthy
+      mongo-rs-init:
+        condition: service_completed_successfully
     command: ["node", "dist/scripts/seed.js"]
     profiles:
       - ops

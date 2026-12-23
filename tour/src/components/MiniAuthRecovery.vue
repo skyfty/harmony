@@ -45,24 +45,10 @@ import {
 } from '@/services/miniAuth/recoveryDialogController'
 import { normalizeMiniProfileText } from '@/utils/miniProfile'
 
-const MINI_AUTH_COMPONENT_LOG_PREFIX = '[mini-auth-component]'
-
-function logMiniAuthComponent(message: string, details?: unknown): void {
-  if (details === undefined) {
-    console.info(`${MINI_AUTH_COMPONENT_LOG_PREFIX} ${message}`)
-    return
-  }
-  console.info(`${MINI_AUTH_COMPONENT_LOG_PREFIX} ${message}`, details)
-}
-
 const isWechatMiniProgram = typeof wx !== 'undefined'
 const hostId = miniAuthRecoveryDialogController.registerHost()
 const dialogState = ref(miniAuthRecoveryDialogController.getSnapshot())
 const stopSync = miniAuthRecoveryDialogController.subscribe((nextState) => {
-  logMiniAuthComponent('controller pushed state', {
-    visible: nextState.visible,
-    title: nextState.options.title || '(empty)',
-  })
   dialogState.value = nextState
 })
 const visible = computed(() => dialogState.value.visible)
@@ -84,13 +70,6 @@ const displayInitial = computed(() => {
 watch(
   visible,
   (nextVisible) => {
-    logMiniAuthComponent('visible changed', {
-      visible: nextVisible,
-      isActiveHost: isActiveHost.value,
-      hostId,
-      title: options.value.title || '(empty)',
-      initialDisplayName: options.value.initialDisplayName || '(empty)',
-    })
     if (!nextVisible) {
       displayName.value = ''
       avatarPreview.value = ''
@@ -106,7 +85,6 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  logMiniAuthComponent('component before unmount')
   miniAuthRecoveryDialogController.unregisterHost(hostId)
   stopSync()
 })
@@ -145,10 +123,6 @@ function handleNicknameBlur(event: { detail?: { value?: string } }) {
 }
 
 function handleSubmit() {
-  logMiniAuthComponent('submit tapped', {
-    displayName: displayName.value || '(empty)',
-    hasAvatarFilePath: Boolean(avatarFilePath.value),
-  })
   miniAuthRecoveryDialogController.resolve({
     action: 'submit',
     displayName: normalizeMiniProfileText(displayName.value),
@@ -157,7 +131,6 @@ function handleSubmit() {
 }
 
 function handleSkip() {
-  logMiniAuthComponent('skip tapped')
   miniAuthRecoveryDialogController.resolve({ action: 'skip' })
 }
 </script>

@@ -24,14 +24,6 @@ const MINI_AUTH_SESSION_STORAGE_KEYS = [
   'tour:selectedVehicle',
 ]
 
-function logMiniAuth(message: string, details?: unknown): void {
-  if (details === undefined) {
-    console.info(`${MINI_AUTH_LOG_PREFIX} ${message}`)
-    return
-  }
-  console.info(`${MINI_AUTH_LOG_PREFIX} ${message}`, details)
-}
-
 function warnMiniAuth(message: string, details?: unknown): void {
   if (details === undefined) {
     console.warn(`${MINI_AUTH_LOG_PREFIX} ${message}`)
@@ -68,7 +60,6 @@ function clearMiniAuthLocalState(reason: string): void {
   if (reason === 'manual-reset' || reason === 'perform-auth-failed') {
     setAnonymousDisplayEnabled(false)
   }
-  logMiniAuth('mini auth local state cleared', { reason })
 }
 
 function shouldUseTestLogin(): boolean {
@@ -107,11 +98,8 @@ async function fetchMiniAuthProfile(): Promise<MiniAuthUser> {
 }
 
 async function getPlatformLoginCode(): Promise<string> {
-  logMiniAuth('starting adapter login flow')
   try {
-    const code = await getMiniPlatformAdapter().getLoginCode()
-    logMiniAuth('adapter login code acquired')
-    return code
+    return await getMiniPlatformAdapter().getLoginCode()
   } catch (error) {
     errorMiniAuth('adapter login failed', error)
     throw new Error('Platform login failed')
@@ -120,9 +108,6 @@ async function getPlatformLoginCode(): Promise<string> {
 
 async function promptForIncompleteProfile(currentUsername?: string): Promise<void> {
   try {
-    logMiniAuth('profile incomplete, requesting recovery dialog', {
-      currentUsername: currentUsername || '(empty)',
-    })
     const result = await requestMiniAuthRecovery({
       title: '完善微信资料',
       description: '检测到当前账号缺少微信头像或昵称。你可以现在同步，也可以先匿名使用。',
@@ -160,25 +145,16 @@ async function ensureProfileCompleteness(
       return
     }
 
-    logMiniAuth('profile incomplete, skip recovery dialog in silent auth flow', {
-      currentUsername: profile?.username || '(empty)',
-    })
     return
   }
 
-  logMiniAuth('profile already complete, skip recovery dialog')
   setAnonymousDisplayEnabled(false)
 }
 
 async function performMiniAuth(force = false, options: MiniAuthFlowOptions = {}): Promise<string> {
-  logMiniAuth('performMiniAuth invoked', {
-    force,
-    allowProfilePrompt: Boolean(options.allowProfilePrompt),
-  })
   if (!force) {
     const token = getAccessToken()
     if (token) {
-      logMiniAuth('existing token found, skip auto login request')
       try {
         const currentProfile = await fetchMiniAuthProfile()
         await ensureProfileCompleteness(currentProfile)
@@ -199,16 +175,13 @@ async function performMiniAuth(force = false, options: MiniAuthFlowOptions = {})
       }
     }
   } else {
-    logMiniAuth('force=true, clear token before re-auth')
     clearMiniAuthLocalState('force-re-auth')
   }
 
   if (!pendingAuthPromise) {
-    logMiniAuth('creating new pending auth promise')
     pendingAuthPromise = (async () => {
       if (shouldUseTestLogin()) {
         const { username, password } = getTestLoginCredentials()
-        logMiniAuth('using test credentials login flow', { username })
         const token = await loginWithCredentials(username, password)
         const currentUser = await fetchMiniAuthProfile()
         await ensureProfileCompleteness(currentUser, {
@@ -217,7 +190,6 @@ async function performMiniAuth(force = false, options: MiniAuthFlowOptions = {})
         return token
       }
 
-      logMiniAuth('using platform login flow')
       const code = await getPlatformLoginCode()
       const response = await loginWithMiniCode(code)
       const token = readTokenFromResponse(response)
@@ -241,11 +213,8 @@ async function performMiniAuth(force = false, options: MiniAuthFlowOptions = {})
         throw error
       })
       .finally(() => {
-        logMiniAuth('pending auth promise settled, reset pending state')
         pendingAuthPromise = null
       })
-  } else {
-    logMiniAuth('reuse existing pending auth promise')
   }
 
   return await pendingAuthPromise
@@ -268,23 +237,14 @@ export async function loginWithCredentials(username: string, password: string): 
 }
 
 export async function loginWithMiniCode(code: string, displayName?: string): Promise<MiniAuthLoginResponse> {
-  const runtimeConfig = await ensureMiniRuntimeConfig()
+  await ensureMiniRuntimeConfig()
   const appKey = getMiniAppKey()
   const adapter = getMiniPlatformAdapter()
-  logMiniAuth('requesting /mini/auth/login', {
-    appKey: appKey || '(empty)',
-    platform: runtimeConfig.platform,
-  })
   const data = await adapter.login({
     code,
     appKey,
     ...(typeof displayName === 'string' && displayName ? { displayName } : {}),
   }) as MiniAuthLoginResponse
-
-  logMiniAuth('/mini/auth/login response received',data)
-  logMiniAuth('/mini/auth/login response received', {
-    hasToken: typeof data.accessToken === 'string' || typeof data.token === 'string',
-  })
 
   const token = readTokenFromResponse(data)
   if (!token) {
@@ -293,7 +253,6 @@ export async function loginWithMiniCode(code: string, displayName?: string): Pro
   }
 
   setAccessToken(token)
-  logMiniAuth('platform login success, token stored', { tokenLength: token.length })
   return data
 }
 
@@ -304,10 +263,8 @@ export async function ensureMiniAuth(force = false, options: MiniAuthFlowOptions
 }
 
 export async function recoverMiniAuthSession(): Promise<boolean> {
-  logMiniAuth('recoverMiniAuthSession invoked')
   try {
     const token = await performMiniAuth(true, { allowProfilePrompt: false })
-    logMiniAuth('recoverMiniAuthSession success', { hasToken: Boolean(token) })
     return Boolean(token)
   } catch (error) {
     errorMiniAuth('recoverMiniAuthSession failed', error)
@@ -318,12 +275,6 @@ export async function recoverMiniAuthSession(): Promise<boolean> {
 
 export async function prewarmMiniAuth(): Promise<string> {
   const autoLoginEnabled = shouldAutoLogin()
-  logMiniAuth('prewarmMiniAuth invoked', {
-    autoLoginEnabled,
-    useTestLogin: shouldUseTestLogin(),
-    appKey: getMiniAppKey() || '(empty)',
-    hasExistingToken: Boolean(getAccessToken()),
-  })
   if (!autoLoginEnabled) {
     warnMiniAuth('auto login disabled by VITE_MINI_AUTO_LOGIN')
     return ''
@@ -331,7 +282,6 @@ export async function prewarmMiniAuth(): Promise<string> {
 
   try {
     const token = await ensureMiniAuth()
-    logMiniAuth('prewarmMiniAuth success', { hasToken: Boolean(token) })
     return token
   } catch (error) {
     errorMiniAuth('prewarmMiniAuth failed', error)
@@ -344,14 +294,11 @@ export function resetMiniAuthSession(): void {
 }
 
 export function initializeMiniAuth(): void {
-  logMiniAuth('initializeMiniAuth invoked')
   if (miniAuthInitialized) {
-    logMiniAuth('initializeMiniAuth skipped, already initialized')
     return
   }
 
   miniAuthInitialized = true
-  logMiniAuth('mini auth initialized')
 
   if (!shouldAutoLogin()) {
     warnMiniAuth('auto login disabled, initialize will not prewarm')
@@ -359,11 +306,9 @@ export function initializeMiniAuth(): void {
   }
 
   if (!getAccessToken()) {
-    logMiniAuth('skip cold-start auth without token; wait for user gesture to begin login')
     return
   }
 
-  logMiniAuth('existing token detected, trigger prewarmMiniAuth from initialize')
   void prewarmMiniAuth()
 }
 

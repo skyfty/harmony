@@ -5,15 +5,6 @@ import type {
 } from './types'
 
 type RecoveryDialogListener = (state: MiniAuthRecoveryDialogState) => void
-const MINI_AUTH_DIALOG_LOG_PREFIX = '[mini-auth-dialog]'
-
-function logMiniAuthDialog(message: string, details?: unknown): void {
-  if (details === undefined) {
-    console.info(`${MINI_AUTH_DIALOG_LOG_PREFIX} ${message}`)
-    return
-  }
-  console.info(`${MINI_AUTH_DIALOG_LOG_PREFIX} ${message}`, details)
-}
 
 function createDefaultState(): MiniAuthRecoveryDialogState {
   return {
@@ -40,11 +31,6 @@ class MiniAuthRecoveryDialogController {
       }
       this.emit()
     }
-    logMiniAuthDialog('host registered', {
-      hostId,
-      activeHostId: this.state.activeHostId,
-      hostCount: this.hostIds.size,
-    })
     return hostId
   }
 
@@ -61,21 +47,13 @@ class MiniAuthRecoveryDialogController {
       }
       this.emit()
     }
-
-    logMiniAuthDialog('host unregistered', {
-      hostId,
-      activeHostId: this.state.activeHostId,
-      hostCount: this.hostIds.size,
-    })
   }
 
   subscribe(listener: RecoveryDialogListener): () => void {
     this.listeners.add(listener)
-    logMiniAuthDialog('listener subscribed', { listenerCount: this.listeners.size })
     listener(this.state)
     return () => {
       this.listeners.delete(listener)
-      logMiniAuthDialog('listener unsubscribed', { listenerCount: this.listeners.size })
     }
   }
 
@@ -84,11 +62,6 @@ class MiniAuthRecoveryDialogController {
   }
 
   async open(options: MiniAuthRecoveryOptions = {}): Promise<MiniAuthRecoveryResult> {
-    logMiniAuthDialog('open requested', {
-      title: options.title || '(empty)',
-      hasPendingResolver: Boolean(this.resolver),
-      listenerCount: this.listeners.size,
-    })
     if (this.resolver) {
       this.resolve({ action: 'skip' })
     }
@@ -102,12 +75,10 @@ class MiniAuthRecoveryDialogController {
 
     return await new Promise<MiniAuthRecoveryResult>((resolve) => {
       this.resolver = resolve
-      logMiniAuthDialog('resolver registered')
     })
   }
 
   resolve(result: MiniAuthRecoveryResult): void {
-    logMiniAuthDialog('resolve called', { action: result.action, listenerCount: this.listeners.size })
     const activeResolver = this.resolver
     this.resolver = null
     this.state = {
@@ -126,12 +97,6 @@ class MiniAuthRecoveryDialogController {
   }
 
   private emit(): void {
-    logMiniAuthDialog('emit state', {
-      visible: this.state.visible,
-      title: this.state.options.title || '(empty)',
-      listenerCount: this.listeners.size,
-      activeHostId: this.state.activeHostId,
-    })
     this.listeners.forEach((listener) => {
       listener(this.state)
     })
