@@ -23,20 +23,13 @@ describe('flat floor static collision', () => {
       },
     } as any
     expect(shouldUseExactFlatFloorCollider(floor, {
-      bodyType: 'STATIC',
       colliderType: 'convex',
     })).toBe(true)
     expect(shouldUseExactFlatFloorCollider(floor, {
-      bodyType: 'DYNAMIC',
-      colliderType: 'convex',
-    })).toBe(false)
-    expect(shouldUseExactFlatFloorCollider(floor, {
-      bodyType: 'STATIC',
       colliderType: 'box',
     })).toBe(false)
     floor.dynamicMesh.thickness = 0.1
     expect(shouldUseExactFlatFloorCollider(floor, {
-      bodyType: 'STATIC',
       colliderType: 'convex',
     })).toBe(false)
   })

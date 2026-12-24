@@ -48,9 +48,6 @@
       "three": ["./src/pages/scenery/three"],
       "three/examples": ["./src/pages/scenery/three/examples"],
       "@three-examples/*": ["./src/pages/scenery/three/examples/jsm/*"],
-      "@harmony/physics-ammo": ["./src/pages/physics-ammo/runtime.ts"],
-      "@harmony/physics-cannon": ["./src/pages/physics-cannon/runtime.ts"],
-      "cannon-es": ["../physics-cannon/node_modules/cannon-es"]
     }
   }
 }

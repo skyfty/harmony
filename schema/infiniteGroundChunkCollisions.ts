@@ -1,9 +1,9 @@
 import * as THREE from 'three'
 
 import {
-  RIGIDBODY_COMPONENT_TYPE,
-  clampRigidbodyComponentProps,
-  type RigidbodyComponentProps,
+  COLLIDER_MESH_COMPONENT_TYPE,
+  clampColliderComponentProps,
+  type ColliderComponentProps,
   type ColliderPhysicsShape,
 } from './components'
 import type {
@@ -38,7 +38,7 @@ export type InfiniteGroundChunkColliderRuntimeDeps = {
   ensurePhysicsWorld: () => PhysicsWorldLike
   createBody: (
     node: SceneNode,
-    component: SceneNodeComponentState<RigidbodyComponentProps>,
+    component: SceneNodeComponentState<ColliderComponentProps>,
     shapeDefinition: ColliderPhysicsShape | null,
     object: THREE.Object3D,
     name?: string,
@@ -171,15 +171,13 @@ function resolveChunkWindow(
 
 function createStaticCollisionNode(nodeId: string): {
   node: SceneNode
-  component: SceneNodeComponentState<RigidbodyComponentProps>
+  component: SceneNodeComponentState<ColliderComponentProps>
 } {
-  const component: SceneNodeComponentState<RigidbodyComponentProps> = {
-    id: `${nodeId}:rigidbody`,
-    type: RIGIDBODY_COMPONENT_TYPE,
+  const component: SceneNodeComponentState<ColliderComponentProps> = {
+    id: `${nodeId}:collider`,
+    type: COLLIDER_MESH_COMPONENT_TYPE,
     enabled: true,
-    props: clampRigidbodyComponentProps({
-      bodyType: 'STATIC',
-      mass: 0,
+    props: clampColliderComponentProps({
       targetNodeId: nodeId,
     }),
   }
@@ -192,7 +190,7 @@ function createStaticCollisionNode(nodeId: string): {
       rotation: { x: 0, y: 0, z: 0 },
       scale: { x: 1, y: 1, z: 1 },
       components: {
-        [RIGIDBODY_COMPONENT_TYPE]: component,
+        [COLLIDER_MESH_COMPONENT_TYPE]: component,
       },
     } as unknown as SceneNode,
     component,

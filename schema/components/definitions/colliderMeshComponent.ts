@@ -3,7 +3,6 @@ import { componentManager, type ComponentDefinition } from '../componentManager'
 import type { SceneNode, SceneNodeComponentState } from '../../index'
 import {
   COLLIDER_MESH_COMPONENT_TYPE,
-  RIGIDBODY_COMPONENT_TYPE,
   clampColliderComponentProps,
   type ColliderComponentProps,
 } from './colliderComponent'
@@ -19,7 +18,7 @@ class ColliderMeshComponent extends Component<ColliderMeshComponentProps> {
 const colliderMeshComponentDefinition: ComponentDefinition<ColliderMeshComponentProps> = {
   type: COLLIDER_MESH_COMPONENT_TYPE,
   label: 'Collider Mesh',
-  description: 'Provides a collision mesh for character movement without creating a rigidbody.',
+  description: 'Provides a non-physics collision mesh for character and vehicle movement.',
   icon: 'mdi-vector-polygon',
   order: 149,
   inspector: [],
@@ -28,7 +27,7 @@ const colliderMeshComponentDefinition: ComponentDefinition<ColliderMeshComponent
     if (nodeType === 'light' || nodeType === 'environment') {
       return false
     }
-    return !node.components?.[RIGIDBODY_COMPONENT_TYPE]
+    return true
   },
   createDefaultProps(node: SceneNode) {
     return clampColliderComponentProps({

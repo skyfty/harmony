@@ -2,16 +2,12 @@
 /**
  * 环境面板（收敛后）：环境只由 Slow Roads 预设驱动。
  * - Slow Roads 环境：季节 / 时间 / 天气 + 云层 / 星空 / 降雪开关 + 曝光缩放
- * - 其余：阴影总开关、视口性能模式、北向、物理参数（与应用环境无关）
+ * - 其余：阴影总开关、视口性能模式、北向
  * 已移除 Background（纯色/渐变/HDRI/SkyCube）与独立阳光参数，避免参数冲突。
  */
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
-import type {
-  EnvironmentNorthDirection,
-  EnvironmentPhysicsEngine,
-  EnvironmentSettings,
-} from '@/types/environment'
+import type { EnvironmentNorthDirection, EnvironmentSettings } from '@/types/environment'
 import { useSceneStore } from '@/stores/sceneStore'
 import {
   resolveAutoSlowroadsEnvironment,
@@ -39,14 +35,6 @@ const northDirectionOptions: Array<{ title: string; value: EnvironmentNorthDirec
   { title: '+Z', value: '+Z' },
   { title: '-Z', value: '-Z' },
 ]
-
-const physicsEngineOptions: Array<{ title: string; value: EnvironmentPhysicsEngine }> = [
-  { title: 'Ammo', value: 'ammo' },
-  { title: 'Cannon', value: 'cannon' },
-]
-
-const isPhysicsEnabled = computed(() => environmentSettings.value.physicsEnabled !== false)
-const physicsEngine = computed<EnvironmentPhysicsEngine>(() => environmentSettings.value.physicsEngine ?? 'cannon')
 
 // ---- Slow Roads 环境（季节 × 时间 × 天气）----
 const SLOWROADS_CONTROL_MODES: Array<{
@@ -137,76 +125,6 @@ function updateNorthDirection(direction: EnvironmentNorthDirection | null) {
   sceneStore.patchEnvironmentSettings({ northDirection: direction })
 }
 
-function handlePhysicsEnabledToggle(enabled: boolean | null) {
-  if (typeof enabled !== 'boolean' || enabled === (environmentSettings.value.physicsEnabled !== false)) {
-    return
-  }
-  sceneStore.patchEnvironmentSettings({ physicsEnabled: enabled })
-}
-
-function handlePhysicsEngineChange(nextEngine: EnvironmentPhysicsEngine | { value?: unknown } | null) {
-  const normalizedEngine = typeof nextEngine === 'string'
-    ? nextEngine
-    : nextEngine && typeof nextEngine === 'object' && 'value' in nextEngine
-      ? (nextEngine as { value?: unknown }).value
-      : null
-
-  if (normalizedEngine !== 'ammo' && normalizedEngine !== 'cannon') {
-    return
-  }
-  if (normalizedEngine === (environmentSettings.value.physicsEngine ?? 'cannon')) {
-    return
-  }
-  sceneStore.patchEnvironmentSettings({ physicsEngine: normalizedEngine })
-}
-
-function handleGravityStrengthInput(value: unknown) {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(numeric)) {
-    return
-  }
-  const clamped = Math.max(0, Math.min(100, numeric))
-  if (Math.abs(clamped - environmentSettings.value.gravityStrength) < 1e-3) {
-    return
-  }
-  sceneStore.patchEnvironmentSettings({ gravityStrength: clamped })
-}
-
-function formatGravityStrength(): string {
-  return environmentSettings.value.gravityStrength.toFixed(2)
-}
-
-function handleRestitutionInput(value: unknown) {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(numeric)) {
-    return
-  }
-  const clamped = Math.max(0, Math.min(1, numeric))
-  if (Math.abs(clamped - environmentSettings.value.collisionRestitution) < 1e-3) {
-    return
-  }
-  sceneStore.patchEnvironmentSettings({ collisionRestitution: clamped })
-}
-
-function formatRestitution(): string {
-  return environmentSettings.value.collisionRestitution.toFixed(2)
-}
-
-function handleFrictionInput(value: unknown) {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(numeric)) {
-    return
-  }
-  const clamped = Math.max(0, Math.min(1, numeric))
-  if (Math.abs(clamped - environmentSettings.value.collisionFriction) < 1e-3) {
-    return
-  }
-  sceneStore.patchEnvironmentSettings({ collisionFriction: clamped })
-}
-
-function formatFriction(): string {
-  return environmentSettings.value.collisionFriction.toFixed(2)
-}
 </script>
 
 <template>
@@ -384,83 +302,6 @@ function formatFriction(): string {
           />
         </section>
 
-        <section class="environment-section">
-          <div class="section-title">Physics</div>
-          <div class="toggle-row">
-            <span class="toggle-label">Enable Physics</span>
-            <v-switch
-              :model-value="isPhysicsEnabled"
-              density="compact"
-              hide-details
-              color="primary"
-              size="small"
-              @update:model-value="handlePhysicsEnabledToggle"
-            />
-          </div>
-          <div class="slider-row">
-            <v-select
-              class="slider-input"
-              label="Physics Engine"
-              density="compact"
-              variant="underlined"
-              hide-details
-              :items="physicsEngineOptions"
-              item-title="title"
-              item-value="value"
-              :return-object="false"
-              :model-value="physicsEngine"
-              @update:model-value="handlePhysicsEngineChange"
-            />
-          </div>
-          <div class="slider-row">
-            <v-text-field
-              class="slider-input"
-              label="Gravity Strength (m/s^2)"
-              density="compact"
-              variant="underlined"
-              hide-details
-              type="number"
-              inputmode="decimal"
-              :min="0"
-              :max="100"
-              :step="0.1"
-              :model-value="formatGravityStrength()"
-              @update:model-value="handleGravityStrengthInput"
-            />
-          </div>
-          <div class="slider-row">
-            <v-text-field
-              class="slider-input"
-              label="Collision Restitution"
-              density="compact"
-              variant="underlined"
-              hide-details
-              type="number"
-              inputmode="decimal"
-              :min="0"
-              :max="1"
-              :step="0.05"
-              :model-value="formatRestitution()"
-              @update:model-value="handleRestitutionInput"
-            />
-          </div>
-          <div class="slider-row">
-            <v-text-field
-              class="slider-input"
-              label="Collision Friction"
-              density="compact"
-              variant="underlined"
-              hide-details
-              type="number"
-              inputmode="decimal"
-              :min="0"
-              :max="1"
-              :step="0.05"
-              :model-value="formatFriction()"
-              @update:model-value="handleFrictionInput"
-            />
-          </div>
-        </section>
       </div>
     </v-expansion-panel-text>
   </v-expansion-panel>

@@ -10,7 +10,6 @@ export type ResolveCharacterMotionAuthorityOptions = {
   nodeId: string
   controlledNodeId: string | null | undefined
   hasCharacterController: boolean
-  hasRigidbody: boolean
 }
 
 /**
@@ -27,7 +26,7 @@ export function resolveCharacterMotionAuthority(
   if (options.controlledNodeId === options.nodeId) {
     return 'kinematic-player'
   }
-  return options.hasRigidbody ? 'physics' : 'kinematic-player'
+  return 'kinematic-player'
 }
 
 /**

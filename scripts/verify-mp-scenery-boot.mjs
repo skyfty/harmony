@@ -34,10 +34,7 @@ const MAX_PREVIEW_PACKAGE_BYTES = 4 * 1024 * 1024;
  * packages through `require.async`). Everything else fails: WeChat cannot resolve a
  * synchronous require into another subpackage.
  */
-const ALLOWED_CROSS_PACKAGE_REQUIRES = new Set([
-  'pages/physics-ammo -> pages/scenery',
-  'pages/physics-cannon -> pages/scenery',
-]);
+const ALLOWED_CROSS_PACKAGE_REQUIRES = new Set();
 /**
  * The canonical schema runtime is a sibling subpackage loaded through require.async.
  * The legacy path is kept as a candidate so a regression reports the real problem

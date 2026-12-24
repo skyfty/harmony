@@ -103,7 +103,6 @@ import { SKIN_COMPONENT_TYPE } from './components/definitions/skinComponent'
 import { CHARACTER_CONTROLLER_COMPONENT_TYPE } from './components/definitions/characterControllerComponent'
 import {
   COLLIDER_MESH_COMPONENT_TYPE,
-  RIGIDBODY_COMPONENT_TYPE,
 } from './components/definitions/colliderComponent'
 import { VEHICLE_COMPONENT_TYPE } from './components/definitions/vehicleComponent'
 import {
@@ -178,7 +177,6 @@ export function requiresImmediateRuntimeModel(node: Pick<SceneNode, 'components'
     SKIN_COMPONENT_TYPE,
     CHARACTER_CONTROLLER_COMPONENT_TYPE,
     COLLIDER_MESH_COMPONENT_TYPE,
-    RIGIDBODY_COMPONENT_TYPE,
     VEHICLE_COMPONENT_TYPE,
   ].some((componentType) => {
     const component = components[componentType as keyof typeof components]

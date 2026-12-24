@@ -1,4 +1,4 @@
-export type SceneBindingKind = 'rigidbody' | 'vehicle' | 'character'
+export type SceneBindingKind = 'vehicle' | 'character'
 
 export type SceneBindingEntryLike = {
   bindingKind?: SceneBindingKind | null
@@ -20,7 +20,7 @@ export function resolveBindingEntry<TBinding>(
 
 export function resolveBindingKind(binding: SceneBindingEntryLike | null | undefined): SceneBindingKind | null {
   const kind = binding?.bindingKind ?? null
-  if (kind === 'rigidbody' || kind === 'vehicle' || kind === 'character') {
+  if (kind === 'vehicle' || kind === 'character') {
     return kind
   }
   return null

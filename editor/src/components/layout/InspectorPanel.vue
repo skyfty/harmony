@@ -31,7 +31,6 @@ import SignboardPanel from '@/components/inspector/SignboardPanel.vue'
 import BoundaryWallPanel from '@/components/inspector/BoundaryWallPanel.vue'
 import OnlinePanel from '@/components/inspector/OnlinePanel.vue'
 import NetworkSyncPanel from '@/components/inspector/NetworkSyncPanel.vue'
-import RigidbodyPanel from '@/components/inspector/RigidbodyPanel.vue'
 import ColliderMeshPanel from '@/components/inspector/ColliderMeshPanel.vue'
 import VehiclePanel from '@/components/inspector/VehiclePanel.vue'
 import SteerPanel from '@/components/inspector/SteerPanel.vue'
@@ -54,7 +53,7 @@ import TerrainFlatteningPanel from '@/components/inspector/TerrainFlatteningPane
 import { useSceneStore, getRuntimeObject, GROUND_NODE_ID, ENVIRONMENT_NODE_ID, MULTIUSER_NODE_ID } from '@/stores/sceneStore'
 import { getNodeIcon } from '@/types/node-icons'
 import { findSceneNodeById } from '@/utils/animationClipCatalog'
-import { isGeometryType, type BehaviorEventType, type SceneBehavior, type SceneNode, type SceneNodeComponentState } from '@schema/core'
+import { type BehaviorEventType, type SceneBehavior, type SceneNode, type SceneNodeComponentState } from '@schema/core'
 import { isLightweightImportNode } from '@schema/core'
 import type { BehaviorActionDefinition } from '@schema/behaviors/definitions'
 import { collectAnimationClipCatalog } from '@schema/runtimeAnimationCatalog'
@@ -85,7 +84,6 @@ import {
   NETWORK_SYNC_COMPONENT_TYPE,
   PLANNING_IMAGES_COMPONENT_TYPE,
   COLLIDER_MESH_COMPONENT_TYPE,
-  RIGIDBODY_COMPONENT_TYPE,
   VEHICLE_COMPONENT_TYPE,
   STEER_COMPONENT_TYPE,
   VIEW_POINT_COMPONENT_TYPE,
@@ -93,7 +91,6 @@ import {
   WATER_COMPONENT_TYPE,
   NOMINATE_COMPONENT_TYPE,
   componentManager,
-  type ColliderType,
   type CharacterControllerComponentProps,
   FLOOR_COMPONENT_TYPE,
   LANDFORM_COMPONENT_TYPE,
@@ -637,31 +634,17 @@ function handleAddComponent(type: string) {
   if (!selectedNode.value) {
     return
   }
-  if (type !== RIGIDBODY_COMPONENT_TYPE && type !== CHARACTER_CONTROLLER_COMPONENT_TYPE) {
+  if (type !== CHARACTER_CONTROLLER_COMPONENT_TYPE) {
     // For components without custom post-processing, just add and return.
     sceneStore.addNodeComponent(selectedNode.value.id, type)
     return
   }
 
-  if (type === CHARACTER_CONTROLLER_COMPONENT_TYPE) {
-    const result = sceneStore.addNodeComponent<typeof CHARACTER_CONTROLLER_COMPONENT_TYPE>(selectedNode.value.id, CHARACTER_CONTROLLER_COMPONENT_TYPE)
-    if (!result?.created) {
-      return
-    }
-    applyCharacterControllerAnimationBindings(result.component.id)
+  const result = sceneStore.addNodeComponent<typeof CHARACTER_CONTROLLER_COMPONENT_TYPE>(selectedNode.value.id, CHARACTER_CONTROLLER_COMPONENT_TYPE)
+  if (!result?.created) {
     return
   }
-
-  const result = sceneStore.addNodeComponent<typeof RIGIDBODY_COMPONENT_TYPE>(selectedNode.value.id, RIGIDBODY_COMPONENT_TYPE)
-  if (!result || !result.created) {
-    return
-  }
-  const created = result.component
-  const preferredColliderType = resolvePreferredRigidbodyColliderType(selectedNode.value.nodeType)
-  if (!preferredColliderType || created.props.colliderType === preferredColliderType) {
-    return
-  }
-  sceneStore.updateNodeComponentProps(selectedNode.value.id, created.id, { colliderType: preferredColliderType })
+  applyCharacterControllerAnimationBindings(result.component.id)
 }
 
 function applyCharacterControllerAnimationBindings(componentId: string) {
@@ -699,19 +682,6 @@ function applyCharacterControllerAnimationBindings(componentId: string) {
   sceneStore.updateNodeComponentProps(node.id, componentId, {
     animationBindings,
   })
-}
-
-function resolvePreferredRigidbodyColliderType(nodeType: string | null | undefined): ColliderType | null {
-  if (!nodeType) {
-    return null
-  }
-  if (nodeType === 'Sphere') {
-    return 'sphere'
-  }
-  if (isGeometryType(nodeType)) {
-    return 'convex'
-  }
-  return null
 }
 
 function ensureTransformPanelExpanded() {
@@ -820,10 +790,6 @@ watch(
               <PlanningImagesPanel v-else-if="component.type === PLANNING_IMAGES_COMPONENT_TYPE" />
               <ParticleSystemPanel v-else-if="component.type === PARTICLE_SYSTEM_COMPONENT_TYPE" />
               <WarpGatePanel v-else-if="component.type === WARP_GATE_COMPONENT_TYPE" />
-              <RigidbodyPanel
-                v-else-if="component.type === RIGIDBODY_COMPONENT_TYPE"
-                @open-scene-collider-editor="handleOpenSceneColliderEditor"
-              />
               <ColliderMeshPanel
                 v-else-if="component.type === COLLIDER_MESH_COMPONENT_TYPE"
                 @open-scene-collider-editor="handleOpenSceneColliderEditor"

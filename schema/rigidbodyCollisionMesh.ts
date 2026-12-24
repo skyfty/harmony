@@ -3,13 +3,10 @@ import type { SceneNode, SceneNodeComponentState } from './core'
 import {
   COLLIDER_MESH_COMPONENT_TYPE,
   COLLIDER_METADATA_KEY,
-  RIGIDBODY_COMPONENT_TYPE,
-  clampRigidbodyComponentProps,
   type ColliderComponentProps,
   type ColliderComponentMetadata,
   type ColliderPhysicsShape,
   type ColliderVector3Tuple,
-  type RigidbodyComponentProps,
 } from './components'
 import { buildRegionColliderShape } from './regionColliderShape'
 import {
@@ -28,7 +25,7 @@ export type ColliderCollisionMeshProxy = {
   mesh: THREE.Mesh
   geometry: THREE.BufferGeometry
   shapeKind: ColliderPhysicsShape['kind']
-  componentType: typeof COLLIDER_MESH_COMPONENT_TYPE | typeof RIGIDBODY_COMPONENT_TYPE
+  componentType: typeof COLLIDER_MESH_COMPONENT_TYPE
 }
 
 export type ColliderCollisionMeshProxyResult =
@@ -366,31 +363,17 @@ export function createColliderCollisionMeshProxyForNode(params: {
   runtimeObject: THREE.Object3D
 }): ColliderCollisionMeshProxyResult {
   const { node, runtimeObject } = params
-  const rigidbodyComponent = node.components?.[RIGIDBODY_COMPONENT_TYPE] as
-    | SceneNodeComponentState<RigidbodyComponentProps>
-    | undefined
   const colliderMeshComponent = node.components?.[COLLIDER_MESH_COMPONENT_TYPE] as
     | SceneNodeComponentState<ColliderComponentProps>
     | undefined
-  const enabledRigidbodyComponent = rigidbodyComponent?.enabled !== false
-    ? rigidbodyComponent
-    : null
   const enabledColliderMeshComponent = colliderMeshComponent?.enabled !== false
     ? colliderMeshComponent
     : null
-  const component = enabledRigidbodyComponent ?? enabledColliderMeshComponent
+  const component = enabledColliderMeshComponent
   if (!component) {
     return { status: 'not-collider', shapeKind: null }
   }
-  const componentType = enabledRigidbodyComponent ? RIGIDBODY_COMPONENT_TYPE : COLLIDER_MESH_COMPONENT_TYPE
-  if (enabledRigidbodyComponent) {
-    const props = clampRigidbodyComponentProps(
-      enabledRigidbodyComponent.props as Partial<RigidbodyComponentProps> | null | undefined,
-    )
-    if (props.bodyType !== 'STATIC') {
-      return { status: 'not-static-collider', shapeKind: null }
-    }
-  }
+  const componentType = COLLIDER_MESH_COMPONENT_TYPE
   const metadata = component.metadata?.[COLLIDER_METADATA_KEY] as
     | ColliderComponentMetadata
     | undefined

@@ -27,7 +27,6 @@
   },
   "packageManager": "pnpm@10.28.2",
   "dependencies": {
-    "@harmony/physics-cannon": "file:../physics-cannon",
     "@harmony/schema": "file:../schema",
     "@koa/cors": "^5.0.0",
     "@types/three": "^0.186.0",

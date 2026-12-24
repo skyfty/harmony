@@ -1,24 +1,16 @@
 ﻿import * as THREE from 'three'
 import type { SceneNode, SceneNodeComponentState, RoadDynamicMesh } from './core'
 
-import type { ColliderPhysicsShape, RigidbodyComponentProps } from './components'
+import type { ColliderPhysicsShape } from './components'
 import { BOUNDARY_WALL_COMPONENT_TYPE, clampBoundaryWallComponentProps, type BoundaryWallComponentProps } from './components'
 import { ROAD_COMPONENT_TYPE, clampRoadProps, type RoadComponentProps } from './components/definitions/roadComponent'
 import { buildRoadStripGeometry, createSegmentHeightSampler } from './roadMesh'
 import { buildJunctionLoopXZ, triangulateJunctionPatchXZ } from './roadJunctionPatch'
 import { buildRoadCornerBezierCurvePath } from './roadCurvePath'
 import { buildRoadGraph, getJunctionIncidentDirectionsXZ, type RoadGraph } from './roadGraph'
-import type { PhysicsBodyLike, PhysicsOrientationAdjustment } from './physicsBodySync'
 
 export type RoadCollisionMode = 'pure-box' | 'mixed'
 export const ROAD_COLLISION_MODE: RoadCollisionMode = 'mixed'
-
-type PhysicsWorldLike = {
-	addBody: (body: PhysicsBodyLike) => unknown
-	removeBody?: (body: PhysicsBodyLike) => unknown
-}
-
-export type RoadCollisionBodiesEntry = { signature: string; bodies: PhysicsBodyLike[] }
 
 export type RoadCollisionDescriptor = {
 	curveIndex: number
@@ -50,15 +42,6 @@ export type RoadCollisionBuildSnapshot = {
 
 export type RoadCollisionBuildParams = {
 	roadNode: SceneNode
-	rigidbodyComponent: SceneNodeComponentState<RigidbodyComponentProps>
-	roadObject?: THREE.Object3D
-	world?: PhysicsWorldLike
-	createBody?: (
-		node: SceneNode,
-		component: SceneNodeComponentState<RigidbodyComponentProps>,
-		shapeDefinition: ColliderPhysicsShape | null,
-		object: THREE.Object3D,
-	) => { body: PhysicsBodyLike; orientationAdjustment: PhysicsOrientationAdjustment | null } | null
 	maxSegments?: number
 }
 export function isRoadDynamicMesh(value: SceneNode['dynamicMesh'] | null | undefined): value is RoadDynamicMesh {
@@ -69,7 +52,6 @@ export function isRoadDynamicMesh(value: SceneNode['dynamicMesh'] | null | undef
 export function collectRoadCollisionDescriptors(params: RoadCollisionBuildParams): RoadCollisionBuildSnapshot | null {
 	const {
 		roadNode,
-		rigidbodyComponent,
 		maxSegments,
 	} = params
 
@@ -77,10 +59,6 @@ export function collectRoadCollisionDescriptors(params: RoadCollisionBuildParams
 		return null
 	}
 	const definition = roadNode.dynamicMesh
-	if ((rigidbodyComponent.props as RigidbodyComponentProps | undefined)?.bodyType !== 'STATIC') {
-		return null
-	}
-
 
 	const roadState = roadNode.components?.[ROAD_COMPONENT_TYPE] as
 		| SceneNodeComponentState<RoadComponentProps>
@@ -407,82 +385,6 @@ export function collectRoadCollisionDescriptors(params: RoadCollisionBuildParams
 		boundaryWallProps,
 	}
 }
-
-export function buildRoadCollisionBodies(params: RoadCollisionBuildParams): RoadCollisionBodiesEntry | null {
-	const snapshot = collectRoadCollisionDescriptors(params)
-	if (!snapshot) {
-		return null
-	}
-	const {
-		roadNode,
-		rigidbodyComponent,
-		roadObject,
-		createBody,
-	} = params
-
-	if (!roadObject || !createBody) {
-		return null
-	}
-
-	roadObject.updateMatrixWorld(true)
-
-	const bodies: PhysicsBodyLike[] = []
-
-	for (const descriptor of snapshot.descriptors) {
-		if (!descriptor.shapeDefinition) {
-			continue
-		}
-
-		const descriptorObject = new THREE.Object3D()
-		if (descriptor.shapeDefinition.kind !== 'static-mesh') {
-			descriptorObject.rotation.set(descriptor.pitch, descriptor.yaw, 0, 'YXZ')
-			descriptorObject.position.set(descriptor.position[0], descriptor.position[1], descriptor.position[2])
-		}
-		roadObject.add(descriptorObject)
-		descriptorObject.updateMatrixWorld(true)
-
-		const bodyResult = createBody(snapshot.surfaceNode, rigidbodyComponent, descriptor.shapeDefinition, descriptorObject)
-
-		roadObject.remove(descriptorObject)
-
-		if (bodyResult?.body) {
-			;(bodyResult.body as PhysicsBodyLike & { name?: string }).name = `road-collision:${roadNode.id}:curve:${descriptor.curveIndex}:tile:${descriptor.tileIndex}:span:${descriptor.startIndex}-${descriptor.endIndex}:kind:${descriptor.shapeDefinition.kind}`
-			bodies.push(bodyResult.body)
-		}
-	}
-
-	if (snapshot.boundaryWallEnabled) {
-		const boundaryBodyResult = createBody(roadNode, rigidbodyComponent, null, roadObject)
-		if (boundaryBodyResult?.body) {
-			bodies.push(boundaryBodyResult.body)
-		}
-	}
-
-	if (!bodies.length) {
-		return null
-	}
-
-	const signature = buildRoadCollisionSignature({
-		definition: roadNode.dynamicMesh as RoadDynamicMesh,
-		roadNode,
-		roadWidth: snapshot.roadWidth,
-		collisionWidth: snapshot.collisionWidth,
-		samplingDensityFactor: snapshot.samplingDensityFactor,
-		collisionSubdivisionFactor: snapshot.collisionSubdivisionFactor,
-		smoothingStrengthFactor: snapshot.smoothingStrengthFactor,
-		minClearance: snapshot.minClearance,
-		junctionSmoothing: snapshot.junctionSmoothing,
-		elementSize: snapshot.elementSize,
-		desiredTileLength: snapshot.desiredTileLength,
-		bodyCount: bodies.length,
-		layoutHash: snapshot.layoutHash,
-		boundaryWallEnabled: snapshot.boundaryWallEnabled,
-		boundaryWallProps: snapshot.boundaryWallProps,
-	})
-
-	return { signature, bodies }
-}
-
 
 const ROAD_SURFACE_Y_OFFSET = 0.05
 const ROAD_EPSILON = 1e-6
@@ -1430,7 +1332,7 @@ function buildRoadRectangularTileShapeFromSeries({
 	} satisfies Extract<ColliderPhysicsShape, { kind: 'box' }>
 }
 
-function buildRoadCollisionSignature(params: {
+export function buildRoadCollisionSignature(params: {
 	definition: RoadDynamicMesh
 	roadNode: SceneNode
 	roadWidth: number

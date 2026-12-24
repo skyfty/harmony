@@ -166,7 +166,6 @@ export function syncSceneryDependencyMirrors(options: SyncSceneryDependencyMirro
     "three-override",
     "jsm",
   );
-  const cannonRoot = path.resolve(options.viewerRoot, "node_modules", "cannon-es");
   const physicsCoreMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/physics-core");
   const utilsMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/utils");
   const physicsBridgeMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/physics-bridge");
@@ -175,7 +174,6 @@ export function syncSceneryDependencyMirrors(options: SyncSceneryDependencyMirro
   // This is a mirror link into the generated override tree under node_modules.
   // It keeps the viewer's local source tree in sync with the adapter package.
   const threeAdapterOverrideMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/three-platform-adapter/override/jsm");
-  const cannonMirrorDir = path.resolve(options.viewerRoot, "src/pages/physics-cannon/cannon-es");
 
   if (!fs.existsSync(physicsCoreRoot)) {
     throw new Error(`physics-core root not found: ${physicsCoreRoot}`);
@@ -201,20 +199,14 @@ export function syncSceneryDependencyMirrors(options: SyncSceneryDependencyMirro
     throw new Error(`physics-bridge root not found: ${physicsBridgeRoot}`);
   }
 
-  if (!fs.existsSync(cannonRoot)) {
-    throw new Error(`cannon-es root not found: ${cannonRoot}`);
-  }
-
   replaceDirectoryLink(physicsCoreRoot, physicsCoreMirrorDir);
   replaceDirectoryLink(utilsRoot, utilsMirrorDir);
   replaceDirectoryLink(physicsBridgeRoot, physicsBridgeMirrorDir);
   replaceDirectoryLink(threeRoot, threeMirrorDir);
   replaceDirectoryLink(meshBvhRoot, meshBvhMirrorDir);
   replaceDirectoryLink(threeAdapterOverrideRoot, threeAdapterOverrideMirrorDir);
-  replaceDirectoryLink(cannonRoot, cannonMirrorDir);
-
   console.log(
-    `[harmony-tools] synced scenery dependency mirrors -> ${physicsCoreMirrorDir}, ${utilsMirrorDir}, ${physicsBridgeMirrorDir}, ${threeMirrorDir}, ${meshBvhMirrorDir}, ${threeAdapterOverrideMirrorDir}, ${cannonMirrorDir}`,
+    `[harmony-tools] synced scenery dependency mirrors -> ${physicsCoreMirrorDir}, ${utilsMirrorDir}, ${physicsBridgeMirrorDir}, ${threeMirrorDir}, ${meshBvhMirrorDir}, ${threeAdapterOverrideMirrorDir}`,
   );
 }
 

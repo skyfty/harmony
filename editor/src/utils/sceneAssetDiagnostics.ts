@@ -17,7 +17,6 @@ import {
   COLLIDER_MESH_COMPONENT_TYPE,
   DEVICE_ADAPTATION_COMPONENT_TYPE,
   ROAD_COMPONENT_TYPE,
-  RIGIDBODY_COMPONENT_TYPE,
   WALL_COMPONENT_TYPE,
   type LodComponentProps,
   type RoadComponentProps,
@@ -458,7 +457,6 @@ function collectComponentReferences(
       break
     case LOD_COMPONENT_TYPE:
     case COLLIDER_MESH_COMPONENT_TYPE:
-    case RIGIDBODY_COMPONENT_TYPE:
       break
     case DEVICE_ADAPTATION_COMPONENT_TYPE:
       // Device-adaptation profile IDs are configuration IDs, not asset IDs.

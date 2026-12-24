@@ -46,9 +46,7 @@ import {
   mergeColliderMetadata,
   resolveColliderSamplingNode,
 } from '@/utils/rigidbodyShapeBuild'
-import { isRoadDynamicMesh } from '@schema/roadCollision'
 import {
-  RIGIDBODY_COMPONENT_TYPE,
   COLLIDER_MESH_COMPONENT_TYPE,
   COLLIDER_METADATA_KEY,
   COUPON_COMPONENT_TYPE,
@@ -58,10 +56,9 @@ import {
   type ColliderConvexDecompositionConfig,
   type ColliderPhysicsShape,
   type ColliderType,
-  type RigidbodyComponentProps,
   PRELOADABLE_COMPONENT_TYPE,
   type PreloadableComponentProps,
-  clampRigidbodyComponentProps,
+  clampColliderComponentProps,
   parseCouponComponentSpec,
   VEHICLE_COMPONENT_TYPE,
   resolveModelCollisionComponentPropsFromNode,
@@ -96,7 +93,7 @@ function countSceneLoadProgressHints(nodes: SceneNode[] | null | undefined): Sce
   const nodeCount = countSceneNodes(nodes)
   const previewIndexNodeCount = nodeCount
   const physicsRelevantNodeCount = countSceneNodeCategory(nodes, (node) => Boolean(
-    node.components?.[RIGIDBODY_COMPONENT_TYPE]?.enabled !== false
+    node.components?.[COLLIDER_MESH_COMPONENT_TYPE]?.enabled !== false
     || node.dynamicMesh?.type === 'Ground'
     || node.dynamicMesh?.type === 'Road'
     || node.dynamicMesh?.type === 'Wall'
@@ -432,7 +429,7 @@ type OutlineCandidate = {
 type ColliderExportCandidate = {
   node: SceneNode
   component: SceneNodeComponentState<ColliderComponentProps>
-  componentType: typeof RIGIDBODY_COMPONENT_TYPE | typeof COLLIDER_MESH_COMPONENT_TYPE
+  componentType: typeof COLLIDER_MESH_COMPONENT_TYPE
 }
 
 async function sanitizeSceneDocumentForJsonExport(
@@ -619,26 +616,15 @@ function sanitizeNodeForJsonExport(
     const filteredComponents = sanitizeNodeComponentsForJsonExport(clonedComponents, options)
     if (componentMapHasEntries(filteredComponents)) {
       sanitized.components = filteredComponents
-      const rigidbodyComponent = filteredComponents[RIGIDBODY_COMPONENT_TYPE] as
-        | SceneNodeComponentState<RigidbodyComponentProps>
+      const colliderMeshComponent = filteredComponents[COLLIDER_MESH_COMPONENT_TYPE] as
+        | SceneNodeComponentState<ColliderComponentProps>
         | undefined
-      if (rigidbodyComponent?.enabled) {
+      if (colliderMeshComponent?.enabled) {
         colliderCandidates.push({
           node,
-          component: rigidbodyComponent,
-          componentType: RIGIDBODY_COMPONENT_TYPE,
+          component: colliderMeshComponent,
+          componentType: COLLIDER_MESH_COMPONENT_TYPE,
         })
-      } else {
-        const colliderMeshComponent = filteredComponents[COLLIDER_MESH_COMPONENT_TYPE] as
-          | SceneNodeComponentState<ColliderComponentProps>
-          | undefined
-        if (colliderMeshComponent?.enabled) {
-          colliderCandidates.push({
-            node,
-            component: colliderMeshComponent,
-            componentType: COLLIDER_MESH_COMPONENT_TYPE,
-          })
-        }
       }
     } else {
       delete sanitized.components
@@ -750,26 +736,15 @@ async function applyColliderMetadata(nodes: SceneNode[], candidates: ColliderExp
     if (!samplingNode || isGroundDynamicMesh(samplingNode.dynamicMesh)) {
       continue
     }
-    const rigidbodyProps = clampRigidbodyComponentProps(entry.component.props)
-    const useExactFlatFloorCollider = shouldUseExactFlatFloorCollider(entry.node, rigidbodyProps)
+    const colliderProps = clampColliderComponentProps(entry.component.props)
+    const useExactFlatFloorCollider = shouldUseExactFlatFloorCollider(entry.node, colliderProps)
     const hostWorldTransform = worldTransformMap.get(entry.node.id) ?? null
     const sourceWorldTransform = worldTransformMap.get(samplingNode.id) ?? hostWorldTransform
 
-    if (entry.componentType === RIGIDBODY_COMPONENT_TYPE && isRoadDynamicMesh(samplingNode.dynamicMesh)) {
-      const colliderMetadata = entry.component.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined
-      if (colliderMetadata?.shape) {
-        const { shape: _shape, ...rest } = colliderMetadata
-        entry.component.metadata = {
-          ...(entry.component.metadata ? { ...entry.component.metadata } : {}),
-          [COLLIDER_METADATA_KEY]: rest,
-        }
-      }
-      continue
-    }
     const existingColliderMetadata = entry.component.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined
     if (shouldReuseGeneratedRigidbodyShape(
       entry.node,
-      rigidbodyProps,
+      colliderProps,
       existingColliderMetadata?.shape,
     )) {
       continue
@@ -799,7 +774,7 @@ async function applyColliderMetadata(nodes: SceneNode[], candidates: ColliderExp
         nodeScale,
         sourceWorldTransform,
         hostWorldTransform,
-        decompositionLevel: clampRigidbodyComponentProps(entry.component.props).convexDecompositionLevel,
+        decompositionLevel: clampColliderComponentProps(entry.component.props).convexDecompositionLevel,
         decompositionCustomConfig: entry.component.props.convexDecompositionConfig,
       })
       if (!built) {
@@ -829,7 +804,7 @@ async function applyColliderMetadata(nodes: SceneNode[], candidates: ColliderExp
         shape = await buildBox()
       }
     } else {
-      const builders = builderPriority[rigidbodyProps.colliderType]
+      const builders = builderPriority[colliderProps.colliderType]
       for (const builder of builders) {
         shape = await builder()
         if (shape) {

@@ -512,41 +512,9 @@ export class ScenePreviewPhysicsCollisionDebugRuntime {
   }
 
   private async ensureCannonDebugger(): Promise<void> {
-    if (this.currentEngine !== 'cannon' || !this.cannonWorld) {
-      this.destroyCannonDebugger()
-      return
-    }
-    if (this.cannonDebugger) {
-      this.cannonDebugger.setVisible?.(this.visible)
-      return
-    }
-    try {
-      const module = await import('@vladkrutenyuk/cannon-es-debugger-pro')
-      const CannonEsDebuggerPro = (module as unknown as { CannonEsDebuggerPro?: new (
-        root: THREE.Object3D,
-        world: unknown,
-        color?: THREE.ColorRepresentation,
-        offset?: number,
-      ) => CannonDebuggerLike }).CannonEsDebuggerPro
-        ?? (module as unknown as { default?: new (
-          root: THREE.Object3D,
-          world: unknown,
-          color?: THREE.ColorRepresentation,
-          offset?: number,
-        ) => CannonDebuggerLike }).default
-
-      if (!CannonEsDebuggerPro) {
-        throw new Error('Cannon debugger module did not expose CannonEsDebuggerPro')
-      }
-
-      this.destroyCannonDebugger()
-      this.cannonDebugger = new CannonEsDebuggerPro(this.root, this.cannonWorld, 0x66d9ff, 0.005)
-      this.cannonDebugger.addEventListener?.('init', this.handleCannonDebuggerInit)
-      this.cannonDebugger.setVisible?.(this.visible)
-    } catch (error) {
-      console.warn('[ScenePreviewPhysicsCollisionDebugRuntime] Failed to create cannon debugger', error)
-      this.destroyCannonDebugger()
-    }
+    // Engine-native debug renderers were removed with the solvers. The
+    // non-physics collision debug path remains available independently.
+    this.destroyCannonDebugger()
   }
 
   private ensureCannonLineMaterial(category: PhysicsCollisionDebugCategory): THREE.LineBasicMaterial {

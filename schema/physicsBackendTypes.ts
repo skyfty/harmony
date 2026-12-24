@@ -1,5 +1,4 @@
 import type {
-  RigidbodyComponentProps,
   ColliderPhysicsShape,
   ColliderVector3Tuple,
 } from './components'
@@ -33,7 +32,7 @@ export type PhysicsBodyShapeDefinitionBinding = {
 export type BackendRigidbodyCreateParams = {
   world: PhysicsWorldLike
   mass: number
-  bodyType: RigidbodyComponentProps['bodyType']
+  bodyType: 'static' | 'dynamic' | 'kinematic'
   shapes: PhysicsBodyShapeDefinitionBinding[]
   shapeScale?: { x?: number; y?: number; z?: number } | null
   rigidbodyMaterialCache: Map<string, PhysicsRigidbodyMaterialEntry>

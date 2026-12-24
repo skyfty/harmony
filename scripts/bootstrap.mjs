@@ -8,9 +8,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageRoots = {
   editor: resolve(repoRoot, 'editor'),
   exhibition: resolve(repoRoot, 'exhibition'),
-  physicsAmmo: resolve(repoRoot, 'physics-ammo'),
   physicsBridge: resolve(repoRoot, 'physics-bridge'),
-  physicsCannon: resolve(repoRoot, 'physics-cannon'),
   physicsCore: resolve(repoRoot, 'physics-core'),
   scenery: resolve(repoRoot, 'scenery'),
   schema: resolve(repoRoot, 'schema'),
@@ -28,11 +26,7 @@ const sharedBuildOrder = [
   'tools',
 ];
 
-const viewerBuildOrder = [
-  ...sharedBuildOrder,
-  'physicsAmmo',
-  'physicsCannon',
-];
+const viewerBuildOrder = [...sharedBuildOrder];
 
 const tourBuildOrder = viewerBuildOrder;
 
@@ -45,8 +39,6 @@ const viewerInstallOrder = [
 const editorPrebuildInstallOrder = [
   'scenery',
   ...sharedBuildOrder,
-  'physicsAmmo',
-  'physicsCannon',
 ];
 
 const tourInstallOrder = [
@@ -107,10 +99,6 @@ export async function bootstrapTourShared() {
   await installPackages(['physicsBridge']);
   cleanPackageOutputs(['physicsBridge']);
   await buildPackages(['physicsBridge']);
-
-  await installPackages(['physicsAmmo', 'physicsCannon']);
-  cleanPackageOutputs(['physicsAmmo', 'physicsCannon']);
-  await buildPackages(['physicsAmmo', 'physicsCannon']);
 
   await installPackages(['schema']);
   cleanPackageOutputs(['schema']);

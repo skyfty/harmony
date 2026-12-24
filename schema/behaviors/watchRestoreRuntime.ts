@@ -111,7 +111,11 @@ export function shouldLockWatchSubjectControls(
   // A restore snapshot is optional. Camera shots and redundant watch requests
   // may enter watching mode without creating one, while leaving Watch already
   // has a safe fallback to level mode.
-  return state.viewMode === 'watching'
+  // Vehicle driving and auto-tour also use the shared "watching" camera
+  // owner, but they do not start a Watch behavior and create no restore
+  // snapshot. Only a real Watch session owns the exclusive photo UI and locks
+  // subject controls.
+  return state.viewMode === 'watching' && state.hasRestoreSnapshot
 }
 
 export function resolveWatchRestorePoseKey(

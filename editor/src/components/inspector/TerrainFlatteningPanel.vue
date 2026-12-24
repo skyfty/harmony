@@ -84,8 +84,8 @@ const warningMessage = computed(() => {
 })
 const collisionAuthority = computed(() => snapshotResult.value?.snapshot?.collisionAuthority ?? null)
 const collisionAuthorityLabel = computed(() => {
-  if (collisionAuthority.value === 'rigidbody') {
-    return 'Rigidbody'
+  if (collisionAuthority.value === 'collider-mesh') {
+    return 'Collider Mesh'
   }
   if (collisionAuthority.value === 'generated-terrain') {
     return 'Terrain'
@@ -406,12 +406,6 @@ function removeComponent(): void {
 
         <p v-if="warningMessage" class="terrain-flattening-panel__warning">{{ warningMessage }}</p>
         <p v-if="feedbackMessage" class="terrain-flattening-panel__feedback">{{ feedbackMessage }}</p>
-        <p class="terrain-flattening-panel__hint">
-          Floor and Region flatten their full polygon. Wall flattens a corridor around every wall chain.
-          Owner nodes are never moved or rotated by this component. A static Rigidbody owns collision
-          inside the footprint; generated DEM collision stays below it and outside the footprint.
-          Do not add a Ground Collision Source for the same Rigidbody surface.
-        </p>
       </div>
     </v-expansion-panel-text>
   </v-expansion-panel>

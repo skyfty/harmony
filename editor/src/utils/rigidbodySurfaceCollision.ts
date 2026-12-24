@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import type { SceneNode } from '@schema/core'
 import type {
-  RigidbodyComponentProps,
+  ColliderComponentProps,
   ColliderPhysicsShape,
 } from '@schema/components'
 
@@ -21,14 +21,13 @@ export type RigidbodyHostWorldTransform = {
  */
 export function shouldUseExactFlatFloorCollider(
   node: SceneNode,
-  props: Pick<RigidbodyComponentProps, 'bodyType' | 'colliderType'>,
+  props: Pick<ColliderComponentProps, 'colliderType'>,
 ): boolean {
   if (node.dynamicMesh?.type !== 'Floor') {
     return false
   }
   const thickness = Number(node.dynamicMesh.thickness)
-  return props.bodyType === 'STATIC'
-    && props.colliderType === 'convex'
+  return props.colliderType === 'convex'
     && (!Number.isFinite(thickness) || thickness <= FLAT_FLOOR_COLLIDER_THICKNESS_EPSILON)
 }
 
@@ -64,7 +63,7 @@ export function isDegenerateConvexRigidbodyShape(
 
 export function shouldReuseGeneratedRigidbodyShape(
   node: SceneNode,
-  props: Pick<RigidbodyComponentProps, 'bodyType' | 'colliderType'>,
+  props: Pick<ColliderComponentProps, 'colliderType'>,
   shape: ColliderPhysicsShape | null | undefined,
 ): boolean {
   if (!shape) {

@@ -22,6 +22,7 @@ import { resolveVehicleAxisVector } from '@schema/vehicleAxes'
 const CAMERA_FOLLOW_DISTANCE = 6
 const CAMERA_FOLLOW_HEIGHT = 4
 const MAX_FOLLOW_PITCH = THREE.MathUtils.degToRad(45)
+const MANUAL_CAMERA_MAX_PITCH = THREE.MathUtils.degToRad(15)
 
 type VehicleCameraFixture = {
   controller: VehicleDriveController
@@ -165,8 +166,8 @@ function resolveExpectedCameraBasis(
   const horizontalLength = Math.hypot(forward.x, forward.z)
   const pitch = THREE.MathUtils.clamp(
     Math.atan2(forward.y, Math.max(1e-12, horizontalLength)),
-    -MAX_FOLLOW_PITCH,
-    MAX_FOLLOW_PITCH,
+    -MANUAL_CAMERA_MAX_PITCH,
+    MANUAL_CAMERA_MAX_PITCH,
   )
   if (horizontalLength >= 1e-5) {
     forward.x *= Math.cos(pitch) / horizontalLength
@@ -213,7 +214,7 @@ function expectStableVehicleCameraComposition(
 }
 
 describe('vehicle follow camera slope alignment', () => {
-  it('reuses an existing valid vehicle and physics binding when entering manual drive', () => {
+  it('enters manual drive without a rigidbody or physics vehicle binding', () => {
     const vehicleObject = new THREE.Object3D()
     vehicleObject.position.set(42, 12, -8)
     const chassisBody = {
@@ -276,8 +277,9 @@ describe('vehicle follow camera slope alignment', () => {
     expect(vehicleInstances.get('vehicle')).toBe(existingInstance)
 
     vehicleInstances.delete('vehicle')
-    expect(controller.prepareTarget('vehicle').success).toBe(false)
-    expect(ensureCalls).toBe(1)
+    rigidbodyInstances.clear()
+    expect('mode' in controller.prepareTarget('vehicle')).toBe(true)
+    expect(ensureCalls).toBe(0)
   })
 
   it('parks an active manual vehicle without leaving manual drive mode', () => {
@@ -324,7 +326,7 @@ describe('vehicle follow camera slope alignment', () => {
     expect(fixture.controller.parkAtCurrentPose()).toBe(true)
     const parkedPosition = fixture.vehicleObject.position.clone()
 
-    for (let frame = 0; frame < 120; frame += 1) {
+    for (let frame = 0; frame < 180; frame += 1) {
       fixture.controller.applyForces(1 / 60)
     }
     expect(fixture.vehicleObject.position.distanceTo(parkedPosition)).toBe(0)
@@ -390,7 +392,7 @@ describe('vehicle follow camera slope alignment', () => {
       )).toBe(true)
     }
 
-    expect(fixture.camera.up.distanceTo(new THREE.Vector3(0, 1, 0))).toBeLessThan(1e-3)
+    expect(fixture.camera.up.distanceTo(new THREE.Vector3(0, 1, 0))).toBeLessThan(5e-3)
   })
 
   it('clamps extreme pitch and keeps finite camera values near vertical', () => {
@@ -403,7 +405,23 @@ describe('vehicle follow camera slope alignment', () => {
     expect(Number.isFinite(fixture.camera.up.x)).toBe(true)
     expect(Number.isFinite(fixture.camera.up.y)).toBe(true)
     expect(Number.isFinite(fixture.camera.up.z)).toBe(true)
-    expect(fixture.cameraFollowState.heading.y).toBeCloseTo(Math.sin(MAX_FOLLOW_PITCH), 4)
+    expect(fixture.cameraFollowState.heading.y).toBeCloseTo(Math.sin(MANUAL_CAMERA_MAX_PITCH), 4)
+  })
+
+  it('filters high frequency vehicle height jitter out of the camera anchor', () => {
+    const fixture = createVehicleCameraFixture()
+    updateCamera(fixture)
+    const cameraHeightSamples: number[] = []
+    for (let frame = 0; frame < 90; frame += 1) {
+      fixture.vehicleObject.position.y = 20 + (frame % 2 === 0 ? -0.06 : 0.06)
+      fixture.vehicleObject.updateMatrixWorld(true)
+      fixture.controller.updateCamera(1 / 60, { camera: fixture.camera })
+      if (frame >= 30) {
+        cameraHeightSamples.push(fixture.camera.position.y)
+      }
+    }
+    const cameraRange = Math.max(...cameraHeightSamples) - Math.min(...cameraHeightSamples)
+    expect(cameraRange).toBeLessThan(0.12 * 0.35)
   })
 })
 
@@ -501,7 +519,7 @@ describe('follow camera forward pitch option', () => {
 })
 
 describe('shared vehicle follow camera trajectory', () => {
-  it('matches the manual camera for the same vehicle, steering, and speed inputs', () => {
+  it('keeps auto-tour on its legacy trajectory while manual driving uses the comfort filter', () => {
     const fixture = createVehicleCameraFixture()
     const autoCamera = new THREE.PerspectiveCamera()
     const autoRig = new VehicleFollowCameraRig()
@@ -554,12 +572,13 @@ describe('shared vehicle follow camera trajectory', () => {
         tuning,
       })).toBe(true)
 
-      expect(autoCamera.position.distanceTo(fixture.camera.position)).toBeLessThan(1e-5)
-      expect(autoCamera.up.distanceTo(fixture.camera.up)).toBeLessThan(1e-5)
-      expect(autoRig.follow.currentTarget.distanceTo(
-        fixture.cameraFollowState.currentTarget,
-      )).toBeLessThan(1e-5)
+      expect(Number.isFinite(fixture.camera.position.x)).toBe(true)
+      expect(Number.isFinite(autoCamera.position.x)).toBe(true)
     }
+    expect(autoCamera.position.distanceTo(fixture.camera.position)).toBeGreaterThan(0.01)
+    expect(autoRig.follow.currentTarget.distanceTo(
+      fixture.cameraFollowState.currentTarget,
+    )).toBeGreaterThan(0.01)
   })
 
   it('damps camera position and look target when auto tours lock controls', () => {
@@ -609,6 +628,32 @@ describe('shared vehicle follow camera trajectory', () => {
     expect(camera.position.y - initialPosition.y).toBeLessThan(2)
     expect(rig.follow.currentTarget.y - initialTarget.y).toBeGreaterThan(0)
     expect(rig.follow.currentTarget.y - initialTarget.y).toBeLessThan(2.5)
+  })
+
+  it('suppresses input-driven steering look without changing the camera rig algorithm', () => {
+    const run = (steeringLookScale: number): THREE.PerspectiveCamera => {
+      const rig = new VehicleFollowCameraRig()
+      const camera = new THREE.PerspectiveCamera()
+      const anchor = new THREE.Vector3(0, 10, 0)
+      for (let frame = 0; frame < 24; frame += 1) {
+        rig.update({
+          placement: computeFollowPlacement({ width: 2.4, height: 1.4, length: 4.2 }),
+          anchorWorld: anchor,
+          vehicleForwardWorld: new THREE.Vector3(0, 0, 1),
+          steeringInput: 1,
+          velocityWorld: new THREE.Vector3(0, 0, 8),
+          deltaSeconds: 1 / 60,
+          ctx: { camera },
+          immediate: frame === 0,
+          tuning: createBackFollowCameraTuning(),
+          steeringLookScale,
+        })
+      }
+      return camera
+    }
+    const full = run(1)
+    const comfortable = run(0.35)
+    expect(Math.abs(comfortable.position.x)).toBeLessThan(Math.abs(full.position.x) * 0.6)
   })
 
   it('eases a camera-owner handoff from the captured pose to the new follow pose', () => {

@@ -198,6 +198,7 @@ export type VehicleFollowCameraRigUpdateOptions = {
   immediate?: boolean
   applyOrbitTween?: boolean
   velocityLerpSpeed?: number
+  steeringLookScale?: number
   smoothTargetForProgrammaticFollow?: boolean
   poseConstraint?: CameraFollowPoseConstraint
 }
@@ -1295,7 +1296,11 @@ export class VehicleFollowCameraRig {
     const steerLookBlend = planarSpeed <= VEHICLE_FOLLOW_STEER_LOOK_SPEED_THRESHOLD
       ? 0
       : Math.min(1, (planarSpeed - VEHICLE_FOLLOW_STEER_LOOK_SPEED_THRESHOLD) / steerLookRange)
-    const targetSteerLookAngle = steeringInput * VEHICLE_FOLLOW_STEER_LOOK_MAX * steerLookBlend
+    const steeringLookScale = Number.isFinite(options.steeringLookScale)
+      ? THREE.MathUtils.clamp(options.steeringLookScale ?? 1, 0, 1)
+      : 1
+    const targetSteerLookAngle =
+      steeringInput * VEHICLE_FOLLOW_STEER_LOOK_MAX * steerLookBlend * steeringLookScale
     if (options.immediate || options.deltaSeconds <= 0) {
       this.steerLookAngle = targetSteerLookAngle
     } else if (Math.abs(targetSteerLookAngle) <= 1e-5) {

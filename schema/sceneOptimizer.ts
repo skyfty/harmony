@@ -137,7 +137,6 @@ const OPTIMIZED_DIAGNOSTICS_PATH = `${OPTIMIZED_ROOT}/diagnostics.json`
 const DIRECT_DYNAMIC_COMPONENTS: Record<string, string> = {
   behavior: 'behavior-script',
   animationComponent: 'animation',
-  rigidbody: 'physics',
   characterController: 'controlled-character',
   vehicle: 'vehicle',
   steer: 'controlled-actor',

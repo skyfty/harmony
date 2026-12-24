@@ -29,14 +29,6 @@ export default defineConfig({
         replacement: resolveDir('../physics-core/src'),
       },
       {
-        find: '@harmony/physics-ammo',
-        replacement: resolveDir('../physics-ammo/src'),
-      },
-      {
-        find: '@harmony/physics-cannon',
-        replacement: resolveDir('../physics-cannon/src'),
-      },
-      {
         find: '@harmony/physics-bridge',
         replacement: resolveDir('../physics-bridge/src'),
       },

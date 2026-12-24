@@ -77,7 +77,7 @@ export function sampleDemTerrainCollisionHeightAt(
   const flattenTarget = selectDemTerrainFlatteningTargetAt(flattenTargets, worldX, worldZ)
   const insideFlattenCore = flattenTarget?.contains(worldX, worldZ) === true
   if (
-    flattenTarget?.snapshot.collisionAuthority === 'rigidbody'
+    flattenTarget?.snapshot.collisionAuthority === 'collider-mesh'
     && insideFlattenCore
   ) {
     return flattenTarget.collisionHeightAt(

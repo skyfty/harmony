@@ -21,7 +21,7 @@ function createDocument(nodes: SceneNode[]): SceneJsonExportDocument {
 }
 
 describe('retired scene components', () => {
-  it('removes purePursuit from nested nodes while preserving active and unknown components', () => {
+  it('removes purePursuit and rigidbody while preserving active and unknown components', () => {
     const document = createDocument([
       {
         id: 'root',
@@ -45,14 +45,13 @@ describe('retired scene components', () => {
     const result = stripRetiredSceneComponents(document)
 
     expect(result).toEqual({
-      removedCount: 1,
-      removedTypes: ['purePursuit'],
+      removedCount: 2,
+      removedTypes: ['purePursuit', 'rigidbody'],
     })
     expect(document.nodes[0]?.components?.futureSystem).toBeDefined()
     expect(document.nodes[0]?.children?.[0]?.components).toEqual({
       vehicle: createComponent('vehicle', 'vehicle-component'),
       autoTour: createComponent('autoTour', 'tour-component'),
-      rigidbody: createComponent('rigidbody', 'body-component'),
     })
   })
 

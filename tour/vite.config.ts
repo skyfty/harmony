@@ -26,7 +26,6 @@ const buildTarget = isMp ? 'es2018' : 'es2020';
 // into readable (but oversized) development output.
 const minifyMpDev =
   isMp && process.env.NODE_ENV !== 'production' && process.env.HARMONY_MP_DEV_MINIFY !== '0';
-const enableSceneryCannonDebugger = process.env.NODE_ENV !== 'production';
 const sceneOptimizerExcludes = [
   '@harmony/schema',
   '@harmony/schema/',
@@ -40,8 +39,6 @@ const sceneOptimizerExcludes = [
   'robust-predicates',
   'splaytree',
   'fflate',
-  'cannon-es',
-  '@vladkrutenyuk/cannon-es-debugger-pro',
   '@minisheep/three-platform-adapter',
 ];
 const scenerySchemaSubpackage = 'pages/scenery-schema';
@@ -59,7 +56,6 @@ const repoRootPath = fileURLToPath(new URL('..', import.meta.url)).replaceAll('\
 const scenerySourcePath = fileURLToPath(new URL('../scenery', import.meta.url)).replaceAll('\\', '/');
 const schemaSourcePath = fileURLToPath(new URL('../schema', import.meta.url)).replaceAll('\\', '/');
 const physicsCoreSourcePath = fileURLToPath(new URL('../physics-core/src', import.meta.url)).replaceAll('\\', '/');
-const physicsCannonSourcePath = fileURLToPath(new URL('../physics-cannon/src', import.meta.url)).replaceAll('\\', '/');
 const sceneryPhysicsBridgeSourcePath = fileURLToPath(new URL('../physics-bridge/src', import.meta.url)).replaceAll('\\', '/');
 const utilsSrcPath = fileURLToPath(new URL('../utils/src', import.meta.url)).replaceAll('\\', '/');
 const appThreeRootPath = fileURLToPath(new URL('./node_modules/three', import.meta.url)).replaceAll('\\', '/');
@@ -88,17 +84,6 @@ const pollingInterval =
   Number.isFinite(parsedPollingInterval) && parsedPollingInterval > 0
     ? parsedPollingInterval
     : 300;
-
-function resolveAssetFileName(assetInfo: { name?: string }): string | undefined {
-  if (!isMp) {
-    return undefined;
-  }
-  const normalizedName = assetInfo.name?.replaceAll('\\', '/') ?? '';
-  if (normalizedName.includes('ammo.wasm')) {
-    return 'pages/physics-ammo/vendor/[name].[hash][extname]';
-  }
-  return undefined;
-}
 
 function resolveSceneryChunkGroup(normalizedId: string): string | undefined {
   if (normalizedId.includes('/node_modules/three/build/')) {
@@ -155,16 +140,7 @@ function resolveManualChunk(id: string): string | undefined {
       || normalizedId.includes('splaytree')
       || normalizedId.includes('fflate')
       || normalizedId.includes('@minisheep/three-platform-adapter')
-      || normalizedId.includes('physics-ammo/vendor')
-      || normalizedId.includes('cannon-es')
-      || (enableSceneryCannonDebugger && normalizedId.includes('@vladkrutenyuk/cannon-es-debugger-pro'))
     ) {
-      if (normalizedId.includes('physics-ammo/vendor')) {
-        return 'pages/physics-ammo/common/vendor';
-      }
-      if (normalizedId.includes('cannon-es')) {
-        return 'pages/physics-cannon/common/vendor';
-      }
       if (normalizedId.includes('schema')) {
         return scenerySchemaChunk;
       }
@@ -173,7 +149,6 @@ function resolveManualChunk(id: string): string | undefined {
         || normalizedId.includes('three-mesh-bvh')
         || normalizedId.includes('@minisheep/three-platform-adapter')
         || normalizedId.includes('three')
-        || (enableSceneryCannonDebugger && normalizedId.includes('@vladkrutenyuk/cannon-es-debugger-pro'))
       ) {
         return resolveSceneryChunkGroup(normalizedId) ?? sharedThreeChunk;
       }
@@ -250,31 +225,11 @@ function resolveManualChunk(id: string): string | undefined {
     return sceneryChunkGroup ?? 'pages/scenery/common/vendor';
   }
 
-  if (
-    normalizedId.includes('/physics-ammo/src/')
-    || normalizedId.includes('/src/pages/physics-ammo/engine/')
-    || normalizedId.includes('/src/pages/physics-ammo/vendor/')
-  ) {
-    return 'pages/physics-ammo/common/vendor';
-  }
-
-  if (
-    normalizedId.includes('/physics-cannon/src/')
-    || normalizedId.includes('/src/pages/physics-cannon/')
-    || normalizedId.includes('/src/pages/physics-cannon/runtime.ts')
-    || normalizedId.includes('/src/pages/physics-cannon/engine/')
-    || normalizedId.includes('/src/pages/physics-cannon/cannon-es/')
-    || (enableSceneryCannonDebugger && normalizedId.includes('/node_modules/@vladkrutenyuk/cannon-es-debugger-pro/'))
-  ) {
-    return 'pages/physics-cannon/common/vendor';
-  }
-
   return undefined;
 }
 
 export default defineConfig({
   define: {
-    __HARMONY_SCENERY_CANNON_DEBUGGER_ENABLED__: JSON.stringify(process.env.NODE_ENV !== 'production'),
     'import.meta.env.VITE_SCENERY_ENABLE_GLTF_DRACO': JSON.stringify('true'),
     'import.meta.env.VITE_SCENERY_ENABLE_GLTF_KTX2': JSON.stringify('true'),
   },
@@ -293,7 +248,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: (id: string) => resolveManualChunk(id),
-        assetFileNames: (assetInfo: { name?: string }) => resolveAssetFileName(assetInfo) ?? 'assets/[name].[hash][extname]',
+        assetFileNames: 'assets/[name].[hash][extname]',
       },
     },
   },
@@ -317,8 +272,6 @@ export default defineConfig({
             { find: /^@harmony\/schema\/(.*)$/, replacement: `${schemaSourcePath}/$1` },
             { find: /^@harmony\/physics-core$/, replacement: `${physicsCoreSourcePath}/index.ts` },
             { find: /^@harmony\/physics-core\/(.*)$/, replacement: `${physicsCoreSourcePath}/$1` },
-            { find: /^@harmony\/physics-cannon$/, replacement: `${physicsCannonSourcePath}/index.ts` },
-            { find: /^@harmony\/physics-cannon\/(.*)$/, replacement: `${physicsCannonSourcePath}/$1` },
             { find: /^@harmony\/physics-bridge$/, replacement: `${sceneryPhysicsBridgeSourcePath}/index.ts` },
             { find: /^@harmony\/physics-bridge\/(.*)$/, replacement: `${sceneryPhysicsBridgeSourcePath}/$1` },
             { find: '@harmony/physics-bridge/wechat', replacement: `${sceneryPhysicsBridgeSourcePath}/wechat.ts` },
@@ -371,10 +324,6 @@ export default defineConfig({
       { find: '@mini-platform/core', replacement: fileURLToPath(new URL('../packages/mini-platform-core/src/index.ts', import.meta.url)) },
       { find: '@mini-platform/adapters', replacement: fileURLToPath(new URL('../packages/mini-platform-adapters/src/index.ts', import.meta.url)) },
       { find: /^@harmony\/utils\/(.*)$/, replacement: `${utilsSrcPath}/$1` },
-      { find: '@harmony/physics-ammo', replacement: fileURLToPath(new URL('./src/pages/physics-ammo/runtime.ts', import.meta.url)) },
-      { find: /^@harmony\/physics-cannon\/(.*)$/, replacement: fileURLToPath(new URL('./src/pages/physics-cannon/$1', import.meta.url)) },
-      { find: '@harmony/physics-cannon', replacement: fileURLToPath(new URL('./src/pages/physics-cannon/runtime.ts', import.meta.url)) },
-      { find: 'cannon-es', replacement: fileURLToPath(new URL('../physics-cannon/node_modules/cannon-es', import.meta.url)) },
       { find: 'event-target-shim', replacement: eventTargetShimPath },
       { find: 'web-streams-polyfill', replacement: webStreamsPolyfillPath },
       { find: 'vue', replacement: vueRuntimeAlias },
@@ -441,16 +390,6 @@ export default defineConfig({
         'pages/scenery-schema/chunks/schema': [
           '**/pages/scenery/schema/**',
         ],
-        'pages/physics-ammo/common/vendor': [
-          '**/pages/physics-ammo/vendor/**',
-          '**/src/pages/physics-ammo/vendor/**',
-        ],
-        'pages/physics-cannon/common/vendor': [
-          '**/pages/physics-cannon/**',
-          '**/src/pages/physics-cannon/**',
-          '**/cannon-es/**',
-          '**/@vladkrutenyuk/cannon-es-debugger-pro/**',
-        ],
         'common/vendor': [
           '**/node_modules/vue/**',
           '**/node_modules/@vue/**',
@@ -481,19 +420,6 @@ export default defineConfig({
     emitMpWorkerAssetPlugin({
       sourceChunkName: 'assetDownload.worker',
       fileName: 'pages/scenery/workers/assetDownload.worker.js',
-    }),
-    emitMpWorkerBundlePlugin({
-      enabled: isMp,
-      entryPath: fileURLToPath(new URL('./src/pages/scenery/workers/physicsCannon.worker.ts', import.meta.url)),
-      outputFileName: 'physics-cannon.worker.js',
-      aliases: [
-        { find: /^@harmony\/physics-core$/, replacement: physicsCoreMirrorPath },
-        { find: /^@harmony\/physics-core\/(.*)$/, replacement: `${physicsCoreMirrorPath}/$1` },
-        {
-          find: 'cannon-es',
-          replacement: fileURLToPath(new URL('../physics-cannon/node_modules/cannon-es', import.meta.url)),
-        },
-      ],
     }),
     {
       name: 'find-dep',

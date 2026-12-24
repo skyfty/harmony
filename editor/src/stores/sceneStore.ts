@@ -379,7 +379,6 @@ import type {
   NominateComponentProps,
   OnlineComponentProps,
   ColliderComponentProps,
-  RigidbodyComponentProps,
   AutoTourComponentProps,
   VehicleComponentProps,
   VehicleWheelProps,
@@ -409,7 +408,6 @@ import {
   ONLINE_COMPONENT_TYPE,
   BEHAVIOR_COMPONENT_TYPE,
   COLLIDER_MESH_COMPONENT_TYPE,
-  RIGIDBODY_COMPONENT_TYPE,
   VEHICLE_COMPONENT_TYPE,
   AUTO_TOUR_COMPONENT_TYPE,
   WALL_DEFAULT_HEIGHT,
@@ -443,8 +441,6 @@ import {
   cloneWarpGateComponentProps,
   clampColliderComponentProps,
   cloneColliderComponentProps,
-  clampRigidbodyComponentProps,
-  cloneRigidbodyComponentProps,
   clampVehicleComponentProps,
   cloneVehicleComponentProps,
   componentManager,
@@ -562,7 +558,6 @@ type NodeComponentPropsByType = {
   [ONLINE_COMPONENT_TYPE]: OnlineComponentProps
   [BEHAVIOR_COMPONENT_TYPE]: BehaviorComponentProps
   [COLLIDER_MESH_COMPONENT_TYPE]: ColliderComponentProps
-  [RIGIDBODY_COMPONENT_TYPE]: RigidbodyComponentProps
   [VEHICLE_COMPONENT_TYPE]: VehicleComponentProps
   [AUTO_TOUR_COMPONENT_TYPE]: AutoTourComponentProps
   [LOD_COMPONENT_TYPE]: LodComponentProps
@@ -21592,18 +21587,6 @@ export const useSceneStore = defineStore('scene', {
 
       const statesToAdd: SceneNodeComponentState<any>[] = [requestedState]
 
-      if (type === VEHICLE_COMPONENT_TYPE && !target.components?.[RIGIDBODY_COMPONENT_TYPE]) {
-        const rigidbodyDefinition = componentManager.getDefinition(RIGIDBODY_COMPONENT_TYPE)
-        if (rigidbodyDefinition?.canAttach(target)) {
-          statesToAdd.unshift({
-            id: generateUuid(),
-            type: RIGIDBODY_COMPONENT_TYPE,
-            enabled: true,
-            props: rigidbodyDefinition.createDefaultProps(target),
-          })
-        }
-      }
-
       visitNode(this.nodes, nodeId, (node) => {
         const nextComponents: SceneNodeComponentMap = { ...(node.components ?? {}) }
         statesToAdd.forEach((componentState) => {
@@ -21760,7 +21743,6 @@ export const useSceneStore = defineStore('scene', {
         | TerrainFlatteningComponentProps
         | LandformComponentProps
         | ColliderComponentProps
-        | RigidbodyComponentProps
         | VehicleComponentProps
         | ParticleSystemComponentProps
         | WaterComponentProps
@@ -22383,29 +22365,6 @@ export const useSceneStore = defineStore('scene', {
           return false
         }
         nextProps = cloneColliderComponentProps(merged)
-      } else if (type === RIGIDBODY_COMPONENT_TYPE) {
-        const currentProps = clampRigidbodyComponentProps(component.props as RigidbodyComponentProps)
-        const typedPatch = patch as Partial<RigidbodyComponentProps>
-        const merged = clampRigidbodyComponentProps({
-          ...currentProps,
-          ...typedPatch,
-        })
-        const hasChanges =
-          Math.abs(currentProps.mass - merged.mass) > 1e-4 ||
-          currentProps.bodyType !== merged.bodyType ||
-          currentProps.colliderType !== merged.colliderType ||
-          Math.abs(currentProps.linearDamping - merged.linearDamping) > 1e-4 ||
-          Math.abs(currentProps.angularDamping - merged.angularDamping) > 1e-4 ||
-          Math.abs(currentProps.restitution - merged.restitution) > 1e-4 ||
-          Math.abs(currentProps.friction - merged.friction) > 1e-4 ||
-          currentProps.targetNodeId !== merged.targetNodeId ||
-          currentProps.convexDecompositionLevel !== merged.convexDecompositionLevel ||
-          JSON.stringify(currentProps.convexDecompositionConfig) !== JSON.stringify(merged.convexDecompositionConfig)
-
-        if (!hasChanges) {
-          return false
-        }
-        nextProps = cloneRigidbodyComponentProps(merged)
       } else if (type === VEHICLE_COMPONENT_TYPE) {
         const currentProps = clampVehicleComponentProps(component.props as VehicleComponentProps)
         const typedPatch = patch as Partial<VehicleComponentProps>

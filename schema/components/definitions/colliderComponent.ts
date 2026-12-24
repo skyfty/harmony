@@ -1,7 +1,5 @@
-export const RIGIDBODY_COMPONENT_TYPE = 'rigidbody'
 export const COLLIDER_MESH_COMPONENT_TYPE = 'colliderMesh'
 
-export type RigidbodyBodyType = 'DYNAMIC' | 'STATIC' | 'KINEMATIC'
 export type ColliderType = 'box' | 'convex' | 'sphere' | 'cylinder' | 'capsule'
 export type ColliderConvexDecompositionLevel = 'default' | 'fine' | 'coarse' | 'ultra' | 'custom'
 

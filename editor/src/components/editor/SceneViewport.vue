@@ -30469,8 +30469,7 @@ watch(rigidbodyColliderEditAvailable, (available) => {
 watch(
   () => {
     const components = sceneStore.selectedNode?.components
-    return components?.rigidbody?.props?.targetNodeId
-      ?? components?.colliderMesh?.props?.targetNodeId
+    return components?.colliderMesh?.props?.targetNodeId
       ?? null
   },
   () => {

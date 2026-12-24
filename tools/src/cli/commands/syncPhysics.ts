@@ -12,7 +12,7 @@ export async function cmdSyncPhysics(argv: string[]): Promise<void> {
     viewerRoot,
   });
 
-  console.log(`[harmony-tools] synced physics mirrors -> ${path.resolve(viewerRoot, "src/pages/physics-ammo/engine")} and ${path.resolve(viewerRoot, "src/pages/physics-cannon/engine")}`);
+  console.log("[harmony-tools] physics mirrors are retired; kinematic runtime requires no sync");
 }
 
 function resolveMaybe(value: string | undefined, fallback: string): string {

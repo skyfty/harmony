@@ -1,7 +1,6 @@
 import type { SceneNode } from './core'
 import {
   COLLIDER_MESH_COMPONENT_TYPE,
-  RIGIDBODY_COMPONENT_TYPE,
 } from './components/definitions/colliderComponent'
 import { BOUNDARY_WALL_COMPONENT_TYPE } from './components/definitions/boundaryWallComponent'
 import { FLOOR_COMPONENT_TYPE } from './components/definitions/floorComponent'
@@ -12,7 +11,6 @@ import { WALL_COMPONENT_TYPE } from './components/definitions/wallComponent'
 
 export type CharacterCollisionSourceKind =
   | 'colliderMesh'
-  | 'staticRigidbody'
   | 'modelCollision'
   | 'boundaryWall'
   | 'builtInShape'
@@ -42,12 +40,6 @@ function isBuiltInCollisionShapeSource(node: SceneNode): boolean {
  * collision for a scene node. Ordinary render meshes are not implicit sources.
  */
 export function resolveCharacterCollisionSource(node: SceneNode): CharacterCollisionSourceKind {
-  const rigidbody = node.components?.[RIGIDBODY_COMPONENT_TYPE]
-  if (rigidbody && rigidbody.enabled !== false) {
-    const bodyType = (rigidbody.props as { bodyType?: string } | null | undefined)?.bodyType
-    return bodyType === 'STATIC' ? 'staticRigidbody' : 'none'
-  }
-
   if (isEnabledComponent(node, COLLIDER_MESH_COMPONENT_TYPE)) {
     return 'colliderMesh'
   }

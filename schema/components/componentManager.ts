@@ -59,7 +59,6 @@ const AGENT_DOMAIN_BY_COMPONENT_TYPE: Record<string, HarmonyAgentDomain> = {
   planningImages: 'builder',
   proceduralCity: 'builder',
   proceduralLandscape: 'terrain',
-  rigidbody: 'actor',
   road: 'builder',
   signboard: 'builder',
   skin: 'actor',

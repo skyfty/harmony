@@ -12,16 +12,18 @@ import {
 // Local structural types to avoid tight coupling with component module exports
 type SceneNode = any
 type SceneNodeComponentState<T> = { props: T } | null | undefined
-import type { VehicleComponentProps, RigidbodyComponentProps } from './components'
+import type { VehicleComponentProps } from './components'
 import {
   clampVehicleComponentProps,
   VEHICLE_MANUAL_DRIVE_SPEED_MULTIPLIER,
 } from './components'
 import type { BehaviorEventResolution } from './behaviors/runtime'
 import type { VehicleSurfaceSample } from './vehicleSurfaceSampler'
-import { sleepPhysicsBody, stopPhysicsBodyMotion } from './physicsRuntimeBridge'
-import { applyPhysicsVehicleWheelControl } from '@harmony/physics-core'
-import { computeUprightVehicleYawQuaternion } from './vehicleRoadRespawn'
+import {
+  stepKinematicVehicleMotion,
+  type KinematicVehicleCollisionRequest,
+  type KinematicVehicleCollisionResult,
+} from './kinematicVehicleMotion'
 
 export type RefLike<T> = { value: T }
 
@@ -54,7 +56,6 @@ export type VehicleDriveRuntimeState = {
 }
 
 type VehicleDriveTargetReadiness =
-  | { success: true; mode: 'physics'; instance: VehicleInstance; vehicleObject: THREE.Object3D }
   | { success: true; mode: 'transform'; vehicleObject: THREE.Object3D }
   | { success: false; message: string }
 
@@ -156,10 +157,8 @@ export type VehicleDriveResetPose = {
 
 export type VehicleDriveControllerDeps = {
   vehicleInstances: Map<string, VehicleInstance>
-  rigidbodyInstances: Map<string, any>
   nodeObjectMap: Map<string, THREE.Object3D>
   resolveNodeById: (id: string) => SceneNode | null | undefined
-  resolveRigidbodyComponent: (node: SceneNode | null | undefined) => SceneNodeComponentState<RigidbodyComponentProps> | null | undefined
   resolveVehicleComponent: (node: SceneNode | null | undefined) => SceneNodeComponentState<VehicleComponentProps> | null | undefined
   isPhysicsEnabled?: () => boolean
   ensureVehicleBindingForNode: (nodeId: string) => void
@@ -179,10 +178,15 @@ export type VehicleDriveControllerDeps = {
 
   // Follow camera fine tuning (optional, typically platform-specific).
   followCameraVelocityLerpSpeed?: number | (() => number)
+  followCameraSteeringLookScale?: number | (() => number)
   followCameraTuning?: Partial<CameraFollowTuning> | (() => Partial<CameraFollowTuning>)
   resolveCurrentSpeedMps?: (nodeId: string, chassisBody: VehicleDriveChassisBody | null) => number | null
 
-  resolveSurfaceSample?: (x: number, z: number, preferredHeight?: number | null, edgeMargin?: number | null) => VehicleSurfaceSample | null
+  resolveSurfaceSample?: (x: number, z: number, preferredHeight?: number | null, facingYaw?: number) => VehicleSurfaceSample | null
+  resolveKinematicVehicleCollision?: (
+    nodeId: string,
+    request: KinematicVehicleCollisionRequest,
+  ) => KinematicVehicleCollisionResult
   onVehicleObjectTransformUpdated?: (nodeId: string, object: THREE.Object3D) => void
 }
 
@@ -200,18 +204,12 @@ export type VehicleDriveControllerBindings = {
 
 export type VehicleDriveCameraContext = CameraFollowContext
 
-const isWeChatMiniProgram = Boolean((globalThis as typeof globalThis & { wx?: { getSystemInfoSync?: () => unknown } }).wx
-  && typeof (globalThis as typeof globalThis & { wx?: { getSystemInfoSync?: () => unknown } }).wx?.getSystemInfoSync === 'function')
-// 车辆最大刹车力
-const VEHICLE_BRAKE_FORCE = 36
 // Default soft/hard speed caps used when no component-level max is present.
 const DEFAULT_VEHICLE_SPEED_SOFT_CAP = 8.5
 const DEFAULT_VEHICLE_SPEED_HARD_CAP = 12.5
 const VEHICLE_SPEED_GOVERNOR_SOFT_RATIO = 0.96
 // 松开油门时的惯性阻尼
 const VEHICLE_COASTING_DAMPING = 0.04
-const VEHICLE_MANUAL_DRIVE_ACCEL_RESPONSE = 7
-const VEHICLE_MANUAL_DRIVE_ACCEL_RESPONSE_NEAR_CAP = 3.5
 // 平滑停车默认阻尼
 const VEHICLE_SMOOTH_STOP_DEFAULT_DAMPING = 0.18
 // 平滑停车最大阻尼
@@ -221,17 +219,6 @@ const VEHICLE_SMOOTH_STOP_SPEED_THRESHOLD = 0.14
 const VEHICLE_SMOOTH_STOP_SPEED_THRESHOLD_SQ = VEHICLE_SMOOTH_STOP_SPEED_THRESHOLD * VEHICLE_SMOOTH_STOP_SPEED_THRESHOLD
 // 平滑停车最终速度
 const VEHICLE_SMOOTH_STOP_FINAL_SPEED = 0.05
-const VEHICLE_SMOOTH_STOP_FINAL_SPEED_SQ = VEHICLE_SMOOTH_STOP_FINAL_SPEED * VEHICLE_SMOOTH_STOP_FINAL_SPEED
-// 平滑停车最小混合比
-const VEHICLE_SMOOTH_STOP_MIN_BLEND = 0.25
-// 最大转向角（弧度）
-const VEHICLE_STEER_ANGLE = THREE.MathUtils.degToRad(26)
-// 转向开始衰减的速度（m/s）
-const VEHICLE_STEER_SOFT_CAP = 4.2
-// 转向强烈限制的速度（m/s）
-const VEHICLE_STEER_HARD_CAP = 10
-const VEHICLE_STEER_SOFT_CAP_SQ = VEHICLE_STEER_SOFT_CAP * VEHICLE_STEER_SOFT_CAP
-const VEHICLE_STEER_HIGH_SPEED_REDUCTION = 0.75
 // 相机世界上方向
 const VEHICLE_CAMERA_WORLD_UP = new THREE.Vector3(0, 1, 0)
 // 相机高度兜底值
@@ -252,20 +239,9 @@ const VEHICLE_EXIT_FORWARD_MIN = 1.25
 const VEHICLE_EXIT_VERTICAL_MIN = 0.6
 // 车辆尺寸兜底值
 const VEHICLE_SIZE_FALLBACK = { width: 2.4, height: 1.4, length: 4.2 }
-// 重置车辆时的抬升高度
-const VEHICLE_RESET_LIFT = 0.75
 // 转向输入响应指数，越大越不敏感
 const VEHICLE_STEERING_RESPONSE_EXPONENT = 1.5
 const TRANSFORM_DRIVE_MAX_REVERSE_SPEED = 3.0
-const TRANSFORM_DRIVE_BRAKE_DECELERATION = 11
-const TRANSFORM_DRIVE_COAST_DECELERATION = 2.8
-const TRANSFORM_DRIVE_STEER_RATE = THREE.MathUtils.degToRad(78)
-const TRANSFORM_DRIVE_MIN_STEER_FACTOR = 0.24
-const TRANSFORM_DRIVE_MIN_SPEED_EPSILON = 1e-3
-const TRANSFORM_DRIVE_STEER_TRACK_SPEED = 12
-const TRANSFORM_DRIVE_STEER_RELEASE_SPEED = 8
-const TRANSFORM_DRIVE_STEER_IDLE_FACTOR = 0.18
-const TRANSFORM_DRIVE_STEER_FULL_SPEED = 5.5
 const TRANSFORM_DRIVE_MAX_REVERSE_SPEED_RATIO = 0.28
 
 function clampAxisScalar(value: number): number {
@@ -354,7 +330,18 @@ export class VehicleDriveController {
     worldQuaternion: new THREE.Quaternion(),
     localPosition: new THREE.Vector3(),
     parentWorldQuaternion: new THREE.Quaternion(),
+    grounded: false,
+    rideHeight: null as number | null,
   }
+  private readonly cameraStableAnchor = new THREE.Vector3()
+  private readonly cameraStableForward = new THREE.Vector3(0, 0, 1)
+  private readonly cameraStableHeading = new THREE.Vector3(0, 0, 1)
+  private readonly cameraLocalVisualCenter = new THREE.Vector3()
+  private cameraLocalVisualCenterObject: THREE.Object3D | null = null
+  private cameraAnchorInitialized = false
+  private cameraHeadingInitialized = false
+  private cameraSmoothedPitch = 0
+  private cameraSmoothedSteering = 0
   private readonly smoothStopState = {
     active: false,
     damping: VEHICLE_SMOOTH_STOP_DEFAULT_DAMPING,
@@ -402,6 +389,15 @@ export class VehicleDriveController {
       return 8
     }
     return Math.max(0, Math.min(30, resolved))
+  }
+
+  private getFollowCameraSteeringLookScale(): number {
+    const raw = this.deps.followCameraSteeringLookScale
+    const resolved = typeof raw === 'function' ? raw() : raw
+    if (typeof resolved !== 'number' || !Number.isFinite(resolved)) {
+      return 1
+    }
+    return THREE.MathUtils.clamp(resolved, 0, 1)
   }
 
   private getFollowCameraTuning(): Partial<CameraFollowTuning> | undefined {
@@ -564,22 +560,7 @@ export class VehicleDriveController {
     if (!state.active) {
       return 0
     }
-    const nodeId = this.deps.normalizeNodeId(state.nodeId)
-    if (!state.vehicle) {
-      return Math.abs(this.transformDriveState.speed)
-    }
-    const velocity = state.vehicle.chassisBody?.velocity ?? null
-    if (nodeId && this.deps.resolveCurrentSpeedMps) {
-      const resolved = this.deps.resolveCurrentSpeedMps(nodeId, state.vehicle.chassisBody ?? null)
-      if (typeof resolved === 'number' && Number.isFinite(resolved)) {
-        return Math.max(0, resolved)
-      }
-    }
-    if (!velocity) {
-      return 0
-    }
-    const speed = Math.sqrt(velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z)
-    return Number.isFinite(speed) ? speed : 0
+    return Math.abs(this.transformDriveState.speed)
   }
 
   private setObjectWorldPose(object: THREE.Object3D, worldPosition: THREE.Vector3, worldQuaternion: THREE.Quaternion): void {
@@ -621,7 +602,39 @@ export class VehicleDriveController {
     this.transformDriveState.speed = 0
     this.transformDriveState.steering = 0
     this.transformDriveState.velocityWorld.set(0, 0, 0)
+    object.updateMatrixWorld(true)
+    object.getWorldPosition(this.transformDriveState.worldPosition)
+    object.getWorldQuaternion(this.transformDriveState.worldQuaternion)
     this.transformDriveState.yaw = this.extractWorldYawRadians(object)
+    this.transformDriveState.grounded = false
+    this.transformDriveState.rideHeight = this.resolveVehicleGroundClearance(object)
+  }
+
+  private resolveVehicleGroundClearance(object: THREE.Object3D): number {
+    object.updateMatrixWorld(true)
+    const originWorld = object.getWorldPosition(new THREE.Vector3())
+    const bounds = new THREE.Box3()
+    const meshBounds = new THREE.Box3()
+    let hasVisibleGeometry = false
+    object.traverse((child) => {
+      const mesh = child as THREE.Mesh
+      if (!mesh.isMesh || !mesh.visible || !mesh.geometry) {
+        return
+      }
+      if (!mesh.geometry.boundingBox) {
+        mesh.geometry.computeBoundingBox()
+      }
+      if (!mesh.geometry.boundingBox) {
+        return
+      }
+      meshBounds.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld)
+      bounds.union(meshBounds)
+      hasVisibleGeometry = true
+    })
+    if (!hasVisibleGeometry || bounds.isEmpty()) {
+      return 0
+    }
+    return THREE.MathUtils.clamp(originWorld.y - bounds.min.y, 0, 3)
   }
 
   private resolveManualDriveSpeedCaps(nodeId: string): { softCap: number; hardCap: number; reverseCap: number } {
@@ -660,15 +673,6 @@ export class VehicleDriveController {
     }
   }
 
-  private resolveManualDriveTargetSpeed(throttle: number, speedCaps: { hardCap: number; reverseCap: number }): number {
-    const normalizedThrottle = THREE.MathUtils.clamp(throttle, -1, 1)
-    if (Math.abs(normalizedThrottle) <= 1e-6) {
-      return 0
-    }
-    const cap = normalizedThrottle >= 0 ? speedCaps.hardCap : speedCaps.reverseCap
-    return normalizedThrottle * Math.max(0, cap)
-  }
-
   prepareTarget(nodeId: string | null | undefined): VehicleDriveTargetReadiness {
     const normalized = this.deps.normalizeNodeId(nodeId)
     if (!normalized) {
@@ -679,8 +683,6 @@ export class VehicleDriveController {
       return { success: false, message: '车辆节点不存在。' }
     }
     const vehicleComponent = this.deps.resolveVehicleComponent(nodeState)
-    const rigidbodyComponent = this.deps.resolveRigidbodyComponent(nodeState)
-    const physicsEnabled = this.deps.isPhysicsEnabled?.() !== false
     if (!vehicleComponent) {
       return { success: false, message: '车辆需要启用 Vehicle 组件。' }
     }
@@ -688,27 +690,7 @@ export class VehicleDriveController {
     if (!vehicleObject) {
       return { success: false, message: '车辆尚未准备就绪，请稍后再试。' }
     }
-    if (!physicsEnabled) {
-      return { success: false, message: 'Manual driving requires physics to be enabled.' }
-    }
-    if (!rigidbodyComponent) {
-      return { success: false, message: 'Manual driving requires a Rigidbody component.' }
-    }
-    let instance = this.deps.vehicleInstances.get(normalized) ?? null
-    let rigidbody = this.deps.rigidbodyInstances.get(normalized) ?? null
-    const shouldRebuildBinding = !instance
-      || !rigidbody
-      || rigidbody.object !== vehicleObject
-      || instance.vehicle.chassisBody !== rigidbody.body
-    if (shouldRebuildBinding) {
-      this.deps.ensureVehicleBindingForNode(normalized)
-      instance = this.deps.vehicleInstances.get(normalized) ?? null
-      rigidbody = this.deps.rigidbodyInstances.get(normalized) ?? null
-    }
-    if (!instance || !rigidbody) {
-      return { success: false, message: '车辆尚未准备就绪，请稍后再试。' }
-    }
-    return { success: true, mode: 'physics', instance, vehicleObject }
+    return { success: true, mode: 'transform', vehicleObject }
   }
 
   snapshotCamera(ctx: VehicleDriveCameraContext): void {
@@ -775,16 +757,10 @@ export class VehicleDriveController {
     state.nodeId = targetNodeId
     state.seatNodeId = seatNodeId
     state.token = event.token ?? null
-    if (readiness.mode === 'physics') {
-      state.vehicle = readiness.instance.vehicle
-      state.wheelCount = readiness.instance.wheelCount
-      state.steerableWheelIndices = [...readiness.instance.steerableWheelIndices]
-    } else {
-      state.vehicle = null
-      state.wheelCount = 0
-      state.steerableWheelIndices = []
-      this.initializeTransformDrive(readiness.vehicleObject)
-    }
+    state.vehicle = null
+    state.wheelCount = 0
+    state.steerableWheelIndices = []
+    this.initializeTransformDrive(readiness.vehicleObject)
     state.sourceEvent = event as unknown
     this.bindings.exitBusy.value = false
     this.bindings.cameraFollowState.initialized = false
@@ -792,6 +768,11 @@ export class VehicleDriveController {
     this.resetFollowCameraOffset()
     this.clearFollowCameraPlacementCache()
     this.resetInputs()
+    // Resolve the authored height immediately. Waiting for the first movement
+    // input leaves vehicles suspended wherever the scene placed them, because
+    // there is no gravity fallback in the kinematic runtime.
+    this.applyTransformDrive(targetNodeId, 1 / 60)
+    this.resetStableCameraInputs(readiness.vehicleObject)
     if (this.deps.setCameraViewState) {
       this.deps.setCameraViewState('watching', targetNodeId)
     }
@@ -813,6 +794,7 @@ export class VehicleDriveController {
     this.transformDriveState.velocityWorld.set(0, 0, 0)
     this.clearSmoothStop()
     this.followCameraRig.resetMotion()
+    this.resetStableCameraInputs(this.getTransformVehicleObject(this.state.nodeId))
     this.followCameraVelocitySample.set(0, 0, 0)
     return true
   }
@@ -847,6 +829,7 @@ export class VehicleDriveController {
     this.clearFollowCameraPlacementCache()
     this.clearSmoothStop()
     this.followCameraRig.resetMotion()
+    this.resetStableCameraInputs(null)
     this.followCameraVelocitySample.set(0, 0, 0)
     this.bindings.exitBusy.value = false
     if (this.deps.setCameraCaging) {
@@ -862,47 +845,10 @@ export class VehicleDriveController {
   }
 
   private hardStopVehicleMotion(): void {
-    const state = this.state
-    const nodeId = state.nodeId
-    const instance = nodeId ? this.deps.vehicleInstances.get(nodeId) ?? null : null
-    const chassisBody = instance?.vehicle?.chassisBody ?? null
-    // --- HARD STOP ---
-    // The runtime vehicle keeps the last engine/brake/steer command values until we overwrite them.
-    // Clear all control state and forcibly stop the chassis body to guarantee that exiting drive leaves the vehicle static.
     this.resetInputs()
-    if (instance?.vehicle) {
-      try {
-        applyPhysicsVehicleWheelControl(instance.vehicle, {
-          steeringValue: 0,
-          engineForce: 0,
-          brakeForce: VEHICLE_BRAKE_FORCE,
-          steerableWheelIndices: instance.steerableWheelIndices,
-          applyControlsToAllWheels: true,
-        })
-      } catch {
-        // best-effort
-      }
-    }
-    if (chassisBody) {
-      try {
-        stopPhysicsBodyMotion(chassisBody)
-        // Treat tiny residual jitter as sleep-eligible.
-        sleepPhysicsBody(chassisBody, { minSpeedLimit: 0.05, minTimeLimit: 0.05 })
-      } catch {
-        // best-effort
-      }
-    }
-    // Some runtimes use rigidbodyInstances as the authoritative body; also stop it to avoid drift.
-    const rigidbodyEntry = nodeId ? (this.deps.rigidbodyInstances.get(nodeId) ?? null) : null
-    const body = rigidbodyEntry?.body ?? null
-    if (body) {
-      try {
-        stopPhysicsBodyMotion(body)
-        sleepPhysicsBody(body, { minSpeedLimit: 0.05, minTimeLimit: 0.05 })
-      } catch {
-        // best-effort
-      }
-    }
+    this.transformDriveState.speed = 0
+    this.transformDriveState.steering = 0
+    this.transformDriveState.velocityWorld.set(0, 0, 0)
   }
 
   applyForces(deltaSeconds: number): void {
@@ -911,150 +857,25 @@ export class VehicleDriveController {
       return
     }
     const nodeId = state.nodeId
-    const vehicleInstanceForMode = this.deps.vehicleInstances.get(nodeId) ?? null
     const throttleInput = THREE.MathUtils.clamp(this.input.throttle, -1, 1)
-    const steeringInputRaw = this.input.steering
-    const brakeInputRaw = this.input.brake
     if (this.parked) {
       if (Math.abs(throttleInput) > 0.05) {
         this.parked = false
       } else {
-        const parkedVehicle = state.vehicle
-        const parkedInstance = state.nodeId
-          ? this.deps.vehicleInstances.get(state.nodeId) ?? null
-          : null
-        if (parkedVehicle && parkedInstance) {
-          try {
-            applyPhysicsVehicleWheelControl(parkedVehicle, {
-              steeringValue: steeringInputRaw * VEHICLE_STEER_ANGLE,
-              engineForce: 0,
-              brakeForce: VEHICLE_BRAKE_FORCE,
-              steerableWheelIndices: parkedInstance.steerableWheelIndices,
-              applyControlsToAllWheels: true,
-            })
-            stopPhysicsBodyMotion(parkedVehicle.chassisBody)
-          } catch {
-            // best-effort
-          }
-        }
         this.transformDriveState.speed = 0
         this.transformDriveState.velocityWorld.set(0, 0, 0)
+        if (!this.transformDriveState.grounded) {
+          // Procedural terrain and Ground Collision Source data may become
+          // available after the initial drive setup. Keep resolving the
+          // authored position while parked instead of freezing an elevated
+          // vehicle forever.
+          this.applyTransformDrive(nodeId, 1 / 60)
+        }
         return
       }
     }
-    const speedCaps = state.nodeId
-      ? this.resolveManualDriveSpeedCaps(state.nodeId)
-      : {
-        softCap: DEFAULT_VEHICLE_SPEED_SOFT_CAP,
-        hardCap: DEFAULT_VEHICLE_SPEED_HARD_CAP,
-        reverseCap: Math.max(1.5, Math.min(TRANSFORM_DRIVE_MAX_REVERSE_SPEED, DEFAULT_VEHICLE_SPEED_HARD_CAP * TRANSFORM_DRIVE_MAX_REVERSE_SPEED_RATIO)),
-      }
-    const targetSpeedMps = this.resolveManualDriveTargetSpeed(throttleInput, speedCaps)
-    if (!state.vehicle || this.deps.isPhysicsEnabled?.() === false) {
-      this.applyTransformDrive(nodeId, deltaSeconds)
-      return
-    }
-    const instance = vehicleInstanceForMode
-    if (!instance) {
-      return
-    }
-    const vehicle = instance.vehicle
-    const chassisBody = vehicle.chassisBody ?? null
-    const velocity = chassisBody?.velocity ?? null
-    const steeringInput = steeringInputRaw
-    let brakeInput = brakeInputRaw
-    const smoothStop = this.smoothStopState
-    let speedSq = 0
-
-    if (velocity && chassisBody && instance.axisForward) {
-      speedSq = velocity.lengthSquared()
-      const dt = Math.max(0, Math.min(0.25, deltaSeconds))
-
-      // Compute forward velocity once. Using total speed (|v|) for limiting can cause oscillation
-      // if there's small lateral/vertical velocity noise at high speed.
-      this.temp.tempQuaternion.set(
-        chassisBody.quaternion.x,
-        chassisBody.quaternion.y,
-        chassisBody.quaternion.z,
-        chassisBody.quaternion.w,
-      )
-      const forwardWorld = this.temp.cameraForward
-      forwardWorld.copy(instance.axisForward).normalize()
-      if (forwardWorld.lengthSq() < 1e-6) {
-        forwardWorld.set(0, 0, 1)
-      }
-      forwardWorld.applyQuaternion(this.temp.tempQuaternion).normalize()
-      const currentForwardVelocity = velocity.x * forwardWorld.x + velocity.y * forwardWorld.y + velocity.z * forwardWorld.z
-      if (Math.abs(targetSpeedMps) < 0.05) {
-        let damping = VEHICLE_COASTING_DAMPING
-        if (smoothStop.active) {
-          const startSpeedSq = Math.max(1e-4, smoothStop.initialSpeedSq)
-          const progress = startSpeedSq > 0 ? 1 - Math.min(1, speedSq / startSpeedSq) : 1
-          const eased = progress > 0 ? progress * progress : 0
-          const blend = Math.max(VEHICLE_SMOOTH_STOP_MIN_BLEND, Math.min(1, eased))
-          const targetDamping = Math.min(smoothStop.damping, VEHICLE_SMOOTH_STOP_MAX_DAMPING)
-          damping = THREE.MathUtils.lerp(VEHICLE_COASTING_DAMPING, targetDamping, blend)
-        }
-        const clampedDamping = Math.min(0.95, Math.max(0, damping))
-        const factor = isWeChatMiniProgram
-          ? Math.exp(-Math.max(0, -Math.log(1 - clampedDamping) * 60) * dt)
-          : 1 - clampedDamping
-        velocity.set(velocity.x * factor, velocity.y * factor, velocity.z * factor)
-        if (smoothStop.active) {
-          const nextSpeedSq = velocity.lengthSquared()
-          if (nextSpeedSq <= VEHICLE_SMOOTH_STOP_FINAL_SPEED_SQ) {
-            velocity.set(0, 0, 0)
-            smoothStop.active = false
-            speedSq = 0
-          } else {
-            speedSq = nextSpeedSq
-          }
-        } else {
-          speedSq = velocity.lengthSquared()
-        }
-      } else {
-        smoothStop.active = false
-        const currentForwardSpeedAbs = Math.abs(currentForwardVelocity)
-        const softCap = targetSpeedMps >= 0
-          ? Math.max(0.1, speedCaps.softCap)
-          : Math.max(0.1, speedCaps.reverseCap * VEHICLE_SPEED_GOVERNOR_SOFT_RATIO)
-        const hardCap = targetSpeedMps >= 0
-          ? Math.max(0.1, speedCaps.hardCap)
-          : Math.max(0.1, speedCaps.reverseCap)
-        const speedBlendRange = Math.max(0.1, hardCap - softCap)
-        const speedBlend = THREE.MathUtils.clamp((currentForwardSpeedAbs - softCap) / speedBlendRange, 0, 1)
-        const accelResponse = THREE.MathUtils.lerp(
-          VEHICLE_MANUAL_DRIVE_ACCEL_RESPONSE,
-          VEHICLE_MANUAL_DRIVE_ACCEL_RESPONSE_NEAR_CAP,
-          speedBlend,
-        )
-        const accelAlpha = 1 - Math.exp(-Math.max(0, accelResponse) * dt)
-        const targetDelta = (targetSpeedMps - currentForwardVelocity) * accelAlpha
-        if (Math.abs(targetDelta) > 1e-4) {
-          velocity.x += forwardWorld.x * targetDelta
-          velocity.y += forwardWorld.y * targetDelta
-          velocity.z += forwardWorld.z * targetDelta
-        }
-        speedSq = velocity.lengthSquared()
-      }
-
-    }
-    let steeringValue = steeringInput * VEHICLE_STEER_ANGLE
-    if (speedSq > VEHICLE_STEER_SOFT_CAP_SQ) {
-      const speed = Math.sqrt(speedSq)
-      const range = Math.max(0.1, VEHICLE_STEER_HARD_CAP - VEHICLE_STEER_SOFT_CAP)
-      const excess = Math.min(Math.max(0, speed - VEHICLE_STEER_SOFT_CAP), range)
-      const slowRatio = Math.min(1, excess / range)
-      steeringValue *= 1 - VEHICLE_STEER_HIGH_SPEED_REDUCTION * slowRatio
-    }
-    const baseBrakeForce = brakeInput * VEHICLE_BRAKE_FORCE
-    const brakeForce = Math.min(VEHICLE_BRAKE_FORCE, Math.max(0, baseBrakeForce))
-    applyPhysicsVehicleWheelControl(vehicle, {
-      steeringValue,
-      engineForce: 0,
-      brakeForce,
-      steerableWheelIndices: instance.steerableWheelIndices,
-    })
+    // Manual driving always writes the scene transform directly.
+    this.applyTransformDrive(nodeId, deltaSeconds)
   }
 
   private applyTransformDrive(nodeId: string, deltaSeconds?: number): void {
@@ -1062,71 +883,47 @@ export class VehicleDriveController {
     if (!object) {
       return
     }
-    const dt = typeof deltaSeconds === 'number' && Number.isFinite(deltaSeconds)
-      ? Math.max(0, Math.min(0.25, deltaSeconds))
-      : 1 / 60
-    const throttle = THREE.MathUtils.clamp(this.input.throttle, -1, 1)
-    const steeringInput = THREE.MathUtils.clamp(this.input.steering, -1, 1)
-    const brakeInput = THREE.MathUtils.clamp(this.input.brake, 0, 1)
-    const speedCaps = this.resolveManualDriveSpeedCaps(nodeId)
-    const targetSpeedMps = this.resolveManualDriveTargetSpeed(throttle, speedCaps)
-    let speed = this.transformDriveState.speed
-
-    const steeringTrackAlpha = 1 - Math.exp(-(Math.abs(steeringInput) > 0.001 ? TRANSFORM_DRIVE_STEER_TRACK_SPEED : TRANSFORM_DRIVE_STEER_RELEASE_SPEED) * dt)
-    this.transformDriveState.steering += (steeringInput - this.transformDriveState.steering) * steeringTrackAlpha
-    if (Math.abs(this.transformDriveState.steering) < 1e-4) {
-      this.transformDriveState.steering = 0
-    }
-
-    if (brakeInput > 0.001) {
-      speed = THREE.MathUtils.damp(speed, 0, TRANSFORM_DRIVE_BRAKE_DECELERATION * brakeInput, dt)
-    } else if (Math.abs(targetSpeedMps) > 0.05) {
-      speed = THREE.MathUtils.clamp(targetSpeedMps, -speedCaps.reverseCap, speedCaps.hardCap)
-    } else {
-      let decel = TRANSFORM_DRIVE_COAST_DECELERATION
-      if (this.smoothStopState.active) {
-        decel = Math.max(
-          decel,
-          Math.min(TRANSFORM_DRIVE_BRAKE_DECELERATION, this.smoothStopState.damping * TRANSFORM_DRIVE_BRAKE_DECELERATION),
-        )
-      }
-      speed = THREE.MathUtils.damp(speed, 0, decel, dt)
-    }
-
-    if (Math.abs(speed) < TRANSFORM_DRIVE_MIN_SPEED_EPSILON) {
-      speed = 0
-    }
-
-    const absSpeed = Math.abs(speed)
-    const speedRatio = Math.min(1, absSpeed / Math.max(1, speedCaps.hardCap))
-    const steerFactor = THREE.MathUtils.lerp(1, TRANSFORM_DRIVE_MIN_STEER_FACTOR, speedRatio)
-    const steerDirection = speed < -TRANSFORM_DRIVE_MIN_SPEED_EPSILON ? -1 : 1
-    const steerSpeedBlend = Math.min(1, absSpeed / TRANSFORM_DRIVE_STEER_FULL_SPEED)
-    const steerAuthority = THREE.MathUtils.lerp(TRANSFORM_DRIVE_STEER_IDLE_FACTOR, 1, steerSpeedBlend)
-    this.transformDriveState.yaw += this.transformDriveState.steering * steerDirection * TRANSFORM_DRIVE_STEER_RATE * steerFactor * steerAuthority * dt
-
+    // The object is the source of truth between drive sessions. This also
+    // consumes poses written by auto-tour or editor gizmo edits before the
+    // kinematic integrator takes ownership for the next step.
     object.updateMatrixWorld(true)
     object.getWorldPosition(this.transformDriveState.worldPosition)
-    this.transformDriveState.worldQuaternion.setFromAxisAngle(VEHICLE_CAMERA_WORLD_UP, this.transformDriveState.yaw)
-    this.transformDriveState.velocityWorld.set(
-      Math.cos(this.transformDriveState.yaw),
-      0,
-      -Math.sin(this.transformDriveState.yaw),
-    )
-    if (this.transformDriveState.velocityWorld.lengthSq() > 1e-8) {
-      this.transformDriveState.velocityWorld.normalize().multiplyScalar(speed)
-      this.transformDriveState.worldPosition.addScaledVector(this.transformDriveState.velocityWorld, dt)
-    } else {
-      this.transformDriveState.velocityWorld.set(0, 0, 0)
+    object.getWorldQuaternion(this.transformDriveState.worldQuaternion)
+    const speedCaps = this.resolveManualDriveSpeedCaps(nodeId)
+    const motionState = {
+      position: this.transformDriveState.worldPosition,
+      quaternion: this.transformDriveState.worldQuaternion,
+      velocityWorld: this.transformDriveState.velocityWorld,
+      yaw: this.transformDriveState.yaw,
+      speed: this.transformDriveState.speed,
+      steering: this.transformDriveState.steering,
+      grounded: this.transformDriveState.grounded,
+      rideHeight: this.transformDriveState.rideHeight,
     }
+    const result = stepKinematicVehicleMotion({
+      state: motionState,
+      deltaSeconds: deltaSeconds ?? 1 / 60,
+      throttle: this.input.throttle,
+      steering: this.input.steering,
+      brake: this.input.brake,
+      forwardSoftCap: speedCaps.softCap,
+      forwardHardCap: speedCaps.hardCap,
+      reverseCap: speedCaps.reverseCap,
+      dimensions: getVehicleApproxDimensions(object),
+      sampleSurface: this.deps.resolveSurfaceSample,
+      resolveCollision: this.deps.resolveKinematicVehicleCollision
+        ? (request) => this.deps.resolveKinematicVehicleCollision!(nodeId, request)
+        : undefined,
+    })
+    this.transformDriveState.yaw = motionState.yaw
+    this.transformDriveState.speed = motionState.speed
+    this.transformDriveState.steering = motionState.steering
+    this.transformDriveState.grounded = motionState.grounded
+    this.transformDriveState.rideHeight = motionState.rideHeight
 
     this.setObjectWorldPose(object, this.transformDriveState.worldPosition, this.transformDriveState.worldQuaternion)
     this.notifyVehicleObjectTransformUpdated(nodeId, object)
-    this.transformDriveState.speed = speed
-
-    if (this.smoothStopState.active && absSpeed <= VEHICLE_SMOOTH_STOP_FINAL_SPEED) {
-      this.transformDriveState.speed = 0
-      this.transformDriveState.velocityWorld.set(0, 0, 0)
+    if (this.smoothStopState.active && (result.blocked || Math.abs(this.transformDriveState.speed) <= VEHICLE_SMOOTH_STOP_FINAL_SPEED)) {
       this.clearSmoothStop()
     }
   }
@@ -1153,74 +950,20 @@ export class VehicleDriveController {
         object.getWorldPosition(this.transformDriveState.worldPosition)
         this.transformDriveState.yaw = this.extractWorldYawRadians(object)
       }
-      this.transformDriveState.worldPosition.y += VEHICLE_RESET_LIFT
       this.transformDriveState.worldQuaternion.setFromAxisAngle(VEHICLE_CAMERA_WORLD_UP, this.transformDriveState.yaw)
       this.transformDriveState.speed = 0
+      this.transformDriveState.steering = 0
       this.transformDriveState.velocityWorld.set(0, 0, 0)
+      this.transformDriveState.grounded = false
       this.setObjectWorldPose(object, this.transformDriveState.worldPosition, this.transformDriveState.worldQuaternion)
+      this.transformDriveState.rideHeight = this.resolveVehicleGroundClearance(object)
       this.notifyVehicleObjectTransformUpdated(state.nodeId, object)
+      this.applyTransformDrive(state.nodeId, 1 / 60)
+      this.resetStableCameraInputs(object)
       this.bindings.cameraFollowState.initialized = false
       return true
     }
-    const rigidbody = this.deps.rigidbodyInstances.get(state.nodeId)
-    const instance = this.deps.vehicleInstances.get(state.nodeId)
-    if (!rigidbody || !instance || !rigidbody.body || !rigidbody.object) {
-      return false
-    }
-    const temp = this.temp
-    const chassisPosition = targetPose
-      ? temp.seatPosition.set(
-          targetPose.position.x,
-          targetPose.position.y,
-          targetPose.position.z,
-        )
-      : temp.seatPosition.set(
-          rigidbody.body.position.x,
-          rigidbody.body.position.y,
-          rigidbody.body.position.z,
-        )
-    chassisPosition.y += VEHICLE_RESET_LIFT
-    let yawRad = targetPose?.yawRad ?? 0
-    if (!targetPose) {
-      const currentQuaternion = temp.tempQuaternion.set(
-        rigidbody.body.quaternion.x,
-        rigidbody.body.quaternion.y,
-        rigidbody.body.quaternion.z,
-        rigidbody.body.quaternion.w,
-      )
-      const worldForward = temp.seatForward
-        .copy(instance.axisForward)
-        .applyQuaternion(currentQuaternion)
-      worldForward.y = 0
-      if (worldForward.lengthSq() < 1e-8) {
-        yawRad = this.extractWorldYawRadians(rigidbody.object)
-      } else {
-        worldForward.normalize()
-        yawRad = Math.atan2(-worldForward.z, worldForward.x)
-      }
-    }
-    computeUprightVehicleYawQuaternion(
-      {
-        rightIndex: instance.axisRightIndex,
-        upIndex: instance.axisUpIndex,
-        forwardIndex: instance.axisForwardIndex,
-      },
-      yawRad,
-      temp.resetQuaternion,
-    )
-    rigidbody.body.position.set(chassisPosition.x, chassisPosition.y, chassisPosition.z)
-    stopPhysicsBodyMotion(rigidbody.body)
-    rigidbody.body.quaternion.set(
-      temp.resetQuaternion.x,
-      temp.resetQuaternion.y,
-      temp.resetQuaternion.z,
-      temp.resetQuaternion.w,
-    )
-    rigidbody.object.position.copy(chassisPosition)
-    rigidbody.object.quaternion.copy(temp.resetQuaternion)
-    rigidbody.object.updateMatrixWorld(true)
-    this.bindings.cameraFollowState.initialized = false
-    return true
+    return false
   }
 
   private computeVehicleBasis(seatObject: THREE.Object3D | null, vehicleObject: THREE.Object3D | null, instance: VehicleInstance | null): boolean {
@@ -1326,23 +1069,15 @@ export class VehicleDriveController {
   ): boolean {
     const temp = this.temp
     const placement = this.resolveFollowCameraPlacement(vehicleObject, instance)
-    this.computeVehicleFollowAnchor(vehicleObject, instance, temp.seatPosition, temp.followAnchor)
+    this.computeVehicleFollowAnchor(vehicleObject, instance, temp.seatPosition, temp.followTarget)
+    const immediateCameraInput = Boolean(options.immediate) || !this.bindings.cameraFollowState.initialized
+    this.filterStableCameraAnchor(temp.followTarget, deltaSeconds, immediateCameraInput, temp.followAnchor)
+    this.filterStableCameraForward(temp.seatForward, deltaSeconds, immediateCameraInput, temp.cameraForward)
+    const stableSteeringInput = this.filterStableCameraSteering(deltaSeconds, immediateCameraInput)
 
-    this.followCameraVelocitySample.set(0, 0, 0)
     let velocityWorld: THREE.Vector3 | null = null
-    if (!options.immediate && deltaSeconds > 0) {
-      const chassisBody = instance?.vehicle?.chassisBody ?? null
-      const nodeId = this.deps.normalizeNodeId(instance?.nodeId)
-      const resolvedNodeId = nodeId ?? null
-      const resolveVelocity = resolvedNodeId && chassisBody ? this.deps.resolveChassisWorldVelocity : undefined
-
-      if (resolveVelocity && resolveVelocity(resolvedNodeId!, chassisBody!, this.followCameraVelocitySample)) {
-        // Use host-provided velocity when available to keep sampling consistent across platforms.
-        velocityWorld = this.followCameraVelocitySample
-      } else if (chassisBody?.velocity) {
-        this.followCameraVelocitySample.set(chassisBody.velocity.x, chassisBody.velocity.y, chassisBody.velocity.z)
-        velocityWorld = this.followCameraVelocitySample
-      }
+    if (!options.immediate && deltaSeconds > 0 && this.transformDriveState.velocityWorld.lengthSq() > 1e-8) {
+      velocityWorld = this.transformDriveState.velocityWorld
     }
 
     const tuning = this.getFollowCameraTuning()
@@ -1354,8 +1089,8 @@ export class VehicleDriveController {
     return this.followCameraRig.update({
       placement,
       anchorWorld: temp.followAnchor,
-      vehicleForwardWorld: temp.seatForward,
-      steeringInput: this.input.steering,
+      vehicleForwardWorld: temp.cameraForward,
+      steeringInput: stableSteeringInput,
       velocityWorld,
       deltaSeconds,
       ctx,
@@ -1367,40 +1102,144 @@ export class VehicleDriveController {
       followControlsDirty: options.followControlsDirty ?? false,
       immediate: options.immediate ?? false,
       velocityLerpSpeed: this.getFollowCameraVelocityLerpSpeed(),
+      steeringLookScale: this.getFollowCameraSteeringLookScale(),
       poseConstraint: options.poseConstraint,
     })
   }
 
   private computeVehicleFollowAnchor(
     vehicleObject: THREE.Object3D | null,
-    instance: VehicleInstance | null,
+    _instance: VehicleInstance | null,
     fallbackPosition: THREE.Vector3,
     target: THREE.Vector3,
   ): void {
-    const physicsEnabled = this.deps.isPhysicsEnabled?.() !== false
-    const chassisBody = instance?.vehicle?.chassisBody ?? null
-    const nodeId = this.deps.normalizeNodeId(instance?.nodeId)
-    const resolvePosition = physicsEnabled && nodeId && chassisBody ? this.deps.resolveChassisWorldPosition : undefined
-    if (nodeId && chassisBody && resolvePosition && resolvePosition(nodeId, chassisBody, target)) {
-      return
-    }
-    const bodyPosition = physicsEnabled ? chassisBody?.position : null
-    if (bodyPosition) {
-      target.set(bodyPosition.x, bodyPosition.y, bodyPosition.z)
-      return
-    }
     if (!vehicleObject) {
       target.copy(fallbackPosition)
       return
     }
-    const temp = this.temp
-    temp.box.makeEmpty()
-    temp.box.setFromObject(vehicleObject)
-    if (temp.box.isEmpty()) {
-      target.copy(fallbackPosition)
+    vehicleObject.updateMatrixWorld(true)
+    if (this.cameraLocalVisualCenterObject !== vehicleObject) {
+      const bounds = this.temp.box.makeEmpty().setFromObject(vehicleObject)
+      if (bounds.isEmpty()) {
+        target.copy(fallbackPosition)
+        return
+      }
+      bounds.getCenter(target)
+      this.cameraLocalVisualCenter.copy(vehicleObject.worldToLocal(target.clone()))
+      this.cameraLocalVisualCenterObject = vehicleObject
+    }
+    const horizontalForward = this.temp.tempVector.copy(this.temp.seatForward)
+    horizontalForward.y = 0
+    if (horizontalForward.lengthSq() <= 1e-8) {
+      horizontalForward.set(
+        Math.cos(this.transformDriveState.yaw),
+        0,
+        -Math.sin(this.transformDriveState.yaw),
+      )
+    } else {
+      horizontalForward.normalize()
+    }
+    const yaw = Math.atan2(-horizontalForward.z, horizontalForward.x)
+    const yawQuaternion = this.temp.tempQuaternion.setFromAxisAngle(
+      VEHICLE_CAMERA_WORLD_UP,
+      yaw,
+    )
+    const worldPosition = vehicleObject.getWorldPosition(new THREE.Vector3())
+    target.copy(this.cameraLocalVisualCenter)
+      .applyQuaternion(yawQuaternion)
+      .add(worldPosition)
+  }
+
+  private resetStableCameraInputs(vehicleObject: THREE.Object3D | null): void {
+    this.cameraAnchorInitialized = false
+    this.cameraHeadingInitialized = false
+    this.cameraSmoothedPitch = 0
+    this.cameraSmoothedSteering = 0
+    this.cameraStableAnchor.set(0, 0, 0)
+    this.cameraStableHeading.set(0, 0, 1)
+    this.cameraStableForward.set(0, 0, 1)
+    if (vehicleObject) {
+      this.cameraLocalVisualCenterObject = null
+    }
+  }
+
+  private filterStableCameraAnchor(
+    rawAnchor: THREE.Vector3,
+    deltaSeconds: number,
+    immediate: boolean,
+    target: THREE.Vector3,
+  ): void {
+    if (immediate || !this.cameraAnchorInitialized || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0) {
+      this.cameraStableAnchor.copy(rawAnchor)
+      this.cameraAnchorInitialized = true
+      target.copy(this.cameraStableAnchor)
       return
     }
-    temp.box.getCenter(target)
+    const horizontalAlpha = 1 - Math.exp(-18 * Math.min(0.25, deltaSeconds))
+    const verticalAlpha = 1 - Math.exp(-3.6 * Math.min(0.25, deltaSeconds))
+    this.cameraStableAnchor.x = THREE.MathUtils.lerp(this.cameraStableAnchor.x, rawAnchor.x, horizontalAlpha)
+    this.cameraStableAnchor.z = THREE.MathUtils.lerp(this.cameraStableAnchor.z, rawAnchor.z, horizontalAlpha)
+    this.cameraStableAnchor.y = THREE.MathUtils.lerp(this.cameraStableAnchor.y, rawAnchor.y, verticalAlpha)
+    target.copy(this.cameraStableAnchor)
+  }
+
+  private filterStableCameraForward(
+    sourceForward: THREE.Vector3,
+    deltaSeconds: number,
+    immediate: boolean,
+    target: THREE.Vector3,
+  ): void {
+    const source = this.temp.tempVector.copy(sourceForward)
+    if (!Number.isFinite(source.x) || !Number.isFinite(source.y) || !Number.isFinite(source.z)) {
+      target.copy(this.cameraStableForward)
+      return
+    }
+    const sourceHorizontalLength = Math.hypot(source.x, source.z)
+    if (sourceHorizontalLength > 1e-5) {
+      this.cameraStableHeading.set(source.x / sourceHorizontalLength, 0, source.z / sourceHorizontalLength)
+    }
+    const rawPitch = sourceHorizontalLength > 1e-5
+      ? THREE.MathUtils.clamp(
+          Math.atan2(sourceForward.y, sourceHorizontalLength),
+          -THREE.MathUtils.degToRad(15),
+          THREE.MathUtils.degToRad(15),
+        )
+      : this.cameraSmoothedPitch
+    if (immediate || !this.cameraHeadingInitialized || deltaSeconds <= 0) {
+      this.cameraSmoothedPitch = rawPitch
+    } else {
+      const pitchAlpha = 1 - Math.exp(-3.6 * Math.min(0.25, deltaSeconds))
+      this.cameraSmoothedPitch = THREE.MathUtils.lerp(this.cameraSmoothedPitch, rawPitch, pitchAlpha)
+    }
+    this.cameraHeadingInitialized = true
+    const cosPitch = Math.cos(this.cameraSmoothedPitch)
+    target.copy(this.cameraStableHeading).multiplyScalar(cosPitch)
+    target.y = Math.sin(this.cameraSmoothedPitch)
+    if (target.lengthSq() <= 1e-8) {
+      target.copy(this.cameraStableHeading)
+    } else {
+      target.normalize()
+    }
+    this.cameraStableForward.copy(target)
+  }
+
+  private filterStableCameraSteering(deltaSeconds: number, immediate: boolean): number {
+    const target = THREE.MathUtils.clamp(this.input.steering, -1, 1)
+    if (immediate || deltaSeconds <= 0) {
+      this.cameraSmoothedSteering = target
+    } else {
+      const response = Math.abs(target) > 0.001 ? 5.5 : 3.1
+      this.cameraSmoothedSteering = THREE.MathUtils.damp(
+        this.cameraSmoothedSteering,
+        target,
+        response,
+        Math.min(0.25, deltaSeconds),
+      )
+      if (Math.abs(this.cameraSmoothedSteering) < 1e-3) {
+        this.cameraSmoothedSteering = 0
+      }
+    }
+    return this.cameraSmoothedSteering
   }
 
   alignExitCamera(ctx: VehicleDriveCameraContext): boolean {

@@ -22,8 +22,6 @@ COPY scenery /app/scenery
 COPY utils /app/utils
 COPY physics-core /app/physics-core
 COPY physics-bridge /app/physics-bridge
-COPY physics-ammo /app/physics-ammo
-COPY physics-cannon /app/physics-cannon
 COPY tools /app/tools
 
 # Ensure pnpm uses the mirror for all installs in the container.
@@ -34,8 +32,6 @@ RUN echo "registry=${NPM_REGISTRY_URL}" > /app/.npmrc && echo "registry=${NPM_RE
 RUN pnpm --dir /app/tools install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/tools run build
 RUN pnpm --dir /app/physics-core install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/physics-core run build
 RUN pnpm --dir /app/physics-bridge install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/physics-bridge run build
-RUN pnpm --dir /app/physics-ammo install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/physics-ammo run build
-RUN pnpm --dir /app/physics-cannon install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/physics-cannon run build
 
 # Install editor dependencies.
 RUN pnpm install --frozen-lockfile --registry=${NPM_REGISTRY_URL}

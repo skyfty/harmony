@@ -936,6 +936,11 @@ import {
   type CapsuleCollisionWorld,
 } from '@harmony/schema/capsuleCollision';
 import {
+  resolveSweptKinematicVehiclePose,
+  type KinematicVehicleCollisionRequest,
+} from '@harmony/schema/kinematicVehicleMotion';
+import { createVehicleSurfaceSampler } from '@harmony/schema/vehicleSurfaceSampler';
+import {
   createColliderCollisionMeshProxyForNode,
   isCollidableRenderMesh,
   isColliderCollisionShapeSupported,
@@ -1266,7 +1271,7 @@ import {
   DEVICE_ADAPTATION_COMPONENT_TYPE,
   COLLIDER_MESH_COMPONENT_TYPE,
   COLLIDER_METADATA_KEY,
-  RIGIDBODY_COMPONENT_TYPE,
+  clampColliderComponentProps,
   normalizeDeviceAdaptationNodeProps,
   type ColliderComponentProps,
   type ColliderPhysicsShape,
@@ -1446,11 +1451,6 @@ import {
   parseCouponComponentSpec,
   type CouponComponentSpec,
 } from '@harmony/schema/components/definitions/couponComponent';
-import {
-  rigidbodyComponentDefinition,
-  clampRigidbodyComponentProps,
-  type RigidbodyComponentProps,
-} from '@harmony/schema/components/definitions/rigidbodyComponent';
 import { colliderMeshComponentDefinition } from '@harmony/schema/components/definitions/colliderMeshComponent';
 import {
   resolveModelCollisionComponentPropsFromNode,
@@ -1619,6 +1619,7 @@ import {
 } from '@harmony/schema/slowroads/core/seasonCatalog';
 import {
   getProceduralLandscapeStats,
+  sampleProceduralLandscapeGuideRouteSurface,
   resolveProceduralLandscapeRoadLanePose,
   setProceduralLandscapeDeviceProfile,
   setProceduralLandscapeEnvironment,
@@ -3469,7 +3470,6 @@ previewComponentManager.registerDefinition(warpGateComponentDefinition);
 previewComponentManager.registerDefinition(couponComponentDefinition);
 previewComponentManager.registerDefinition(behaviorComponentDefinition);
 previewComponentManager.registerDefinition(characterControllerComponentDefinition);
-previewComponentManager.registerDefinition(rigidbodyComponentDefinition);
 previewComponentManager.registerDefinition(colliderMeshComponentDefinition);
 previewComponentManager.registerDefinition(vehicleComponentDefinition);
 previewComponentManager.registerDefinition(steerComponentDefinition);
@@ -4023,7 +4023,9 @@ const physicsBridgeStepLinearVelocityScratch = new THREE.Vector3();
 // Physics frames arrive every rendered frame while moving; only apply visual
 // transforms for bodies whose pose actually changed.
 const physicsBridgeDirtyVisualNodeIds = new Set<string>();
-const physicsEnvironmentEnabled = ref(true);
+// Legacy environments may still carry physicsEnabled/physicsEngine fields.
+// New runtimes consume them as inert migration data and never instantiate a solver.
+const physicsEnvironmentEnabled = ref(false);
 // Reactive gate so the character control UI only appears once the physics
 // bridge scene has finished loading and the character bindings are indexed.
 const physicsBridgeCharacterBindingsReady = ref(false);
@@ -5736,13 +5738,21 @@ const autoTourCameraObjectMetricsByNodeId = new Map<string, {
   height: number;
   length: number;
 }>();
-const VEHICLE_FOLLOW_CAMERA_TUNING = createBackFollowCameraTuning();
-const VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED = 0;
+const VEHICLE_FOLLOW_CAMERA_TUNING = createBackFollowCameraTuning({
+  positionLerpSpeed: 14,
+  targetLerpSpeed: 3.2,
+  headingLerpSpeed: 2.4,
+});
+const VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED = 8;
+const AUTO_TOUR_VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED = 0;
+const VEHICLE_FOLLOW_CAMERA_STEERING_LOOK_SCALE = 0;
 const AUTO_TOUR_VEHICLE_FOLLOW_CAMERA_TUNING = createBackFollowCameraTuning({
   ...VEHICLE_FOLLOW_CAMERA_TUNING,
   // Visual terrain sampling has no physics interpolation; damp those small
   // frame steps in auto tours while manual driving keeps its existing tuning.
   positionLerpSpeed: 12,
+  targetLerpSpeed: 4.8,
+  headingLerpSpeed: 2.8,
 });
 const AUTO_TOUR_RESUME_BLEND_SECONDS = 0.28;
 const vehicleDriveCameraHandoff = createCameraPoseTransitionState();
@@ -6451,13 +6461,141 @@ function updateVehicleDriveIntroCamera(deltaSeconds: number): boolean {
   return true;
 }
 
+let kinematicVehicleSurfaceSamplerDocument: SceneJsonExportDocument | null = null;
+let kinematicVehicleSurfaceSampler = currentDocument
+  ? createVehicleSurfaceSampler(currentDocument.nodes ?? [])
+  : null;
+let kinematicVehicleProceduralLandscapeNodeIds = currentDocument
+  ? collectActiveProceduralLandscapeNodeIdsFromNodes(currentDocument.nodes ?? [])
+  : [];
+let kinematicGroundCollisionSurfaceSamplerDocument: SceneJsonExportDocument | null = null;
+let kinematicGroundCollisionSurfaceSampler: ReturnType<typeof resolveGroundCollisionSurfaceSampler> = null;
+const kinematicVehicleCollisionObject = new THREE.Object3D();
+const kinematicVehicleCollisionSegment = new THREE.Line3();
+const kinematicVehicleCollisionCapsule = {
+  segment: kinematicVehicleCollisionSegment,
+  radius: 0.5,
+};
+
+function resolveKinematicVehicleSurfaceSample(
+  x: number,
+  z: number,
+  preferredHeight?: number | null,
+  facingYaw?: number,
+) {
+  if (!currentDocument?.nodes?.length) {
+    return null;
+  }
+  if (kinematicVehicleSurfaceSamplerDocument !== currentDocument || !kinematicVehicleSurfaceSampler) {
+    kinematicVehicleSurfaceSamplerDocument = currentDocument;
+    kinematicVehicleSurfaceSampler = createVehicleSurfaceSampler(currentDocument.nodes);
+    kinematicVehicleProceduralLandscapeNodeIds = collectActiveProceduralLandscapeNodeIdsFromNodes(currentDocument.nodes);
+  }
+  if (kinematicGroundCollisionSurfaceSamplerDocument !== currentDocument) {
+    kinematicGroundCollisionSurfaceSamplerDocument = currentDocument;
+    kinematicGroundCollisionSurfaceSampler = null;
+  }
+  if (!kinematicGroundCollisionSurfaceSampler) {
+    kinematicGroundCollisionSurfaceSampler = resolveGroundCollisionSurfaceSampler(
+      currentDocument.nodes,
+      (nodeId) => nodeObjectMap.get(nodeId) ?? null,
+    );
+  }
+  let best = kinematicVehicleSurfaceSampler.sampleSurfaceAtWorld(x, z, preferredHeight);
+  let resolvedProceduralSurface = false;
+  for (const nodeId of kinematicVehicleProceduralLandscapeNodeIds) {
+    let sample = sampleProceduralLandscapeGuideRouteSurface(
+      nodeId,
+      x,
+      z,
+      facingYaw ?? 0,
+    );
+    if (!sample || !Number.isFinite(sample.point.y) || !Number.isFinite(sample.normal.y)) {
+      continue;
+    }
+    resolvedProceduralSurface = true;
+    if (sample.kind === 'terrain' && kinematicGroundCollisionSurfaceSampler) {
+      const collisionHeight = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x, z);
+      if (typeof collisionHeight === 'number' && Number.isFinite(collisionHeight)) {
+        const delta = Math.max(0.5, kinematicGroundCollisionSurfaceSampler.cellSize * 0.5);
+        const left = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x - delta, z);
+        const right = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x + delta, z);
+        const back = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x, z - delta);
+        const front = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x, z + delta);
+        const normal = new THREE.Vector3(0, 1, 0);
+        if (
+          typeof left === 'number'
+          && typeof right === 'number'
+          && typeof back === 'number'
+          && typeof front === 'number'
+        ) {
+          normal.set(
+            -(right - left) / (delta * 2),
+            1,
+            -(front - back) / (delta * 2),
+          ).normalize();
+        }
+        sample = {
+          ...sample,
+          point: new THREE.Vector3(x, collisionHeight, z),
+          normal,
+        };
+      }
+    }
+    if (!best || sample.point.y >= best.point.y) {
+      best = sample;
+    }
+  }
+  if (
+    kinematicVehicleProceduralLandscapeNodeIds.length > 0
+    && !resolvedProceduralSurface
+    && best?.kind === 'ground'
+  ) {
+    return null;
+  }
+  return best;
+}
+
+function resolveKinematicVehicleCollision(
+  nodeId: string,
+  request: KinematicVehicleCollisionRequest,
+) {
+  const vehicleObject = nodeObjectMap.get(nodeId) ?? null;
+  const radius = Math.max(0.35, Math.min(request.width, request.height) * 0.38);
+  const halfLength = Math.max(0.5, request.length * 0.35);
+  kinematicVehicleCollisionCapsule.radius = radius;
+  kinematicVehicleCollisionSegment.set(
+    new THREE.Vector3(-halfLength, Math.max(radius, request.height * 0.48), 0),
+    new THREE.Vector3(halfLength, Math.max(radius, request.height * 0.48), 0),
+  );
+  return resolveSweptKinematicVehiclePose({
+    request,
+    queryPenetrations: (position, quaternion) => {
+      kinematicVehicleCollisionObject.position.copy(position);
+      kinematicVehicleCollisionObject.quaternion.copy(quaternion);
+      kinematicVehicleCollisionObject.updateMatrixWorld(true);
+      return nonPhysicsCollisionWorld.resolveCapsule(
+        kinematicVehicleCollisionObject,
+        kinematicVehicleCollisionCapsule,
+      ).filter((hit) => {
+        let owner: THREE.Object3D | null = hit.mesh;
+        while (owner) {
+          if (owner === vehicleObject) {
+            return false;
+          }
+          owner = owner.parent;
+        }
+        return true;
+      }).map((hit) => ({ normal: hit.normal, depth: hit.depth }));
+    },
+  });
+}
+
 const vehicleDriveController = new VehicleDriveController(
   {
     vehicleInstances,
-    rigidbodyInstances,
     nodeObjectMap,
     resolveNodeById,
-    resolveRigidbodyComponent,
     resolveVehicleComponent,
     isPhysicsEnabled: () => physicsEnvironmentEnabled.value,
     ensureVehicleBindingForNode,
@@ -6472,7 +6610,10 @@ const vehicleDriveController = new VehicleDriveController(
     // Use one shared follow-camera tuning profile across platforms.
     followCameraDistanceScale: () => DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
     followCameraVelocityLerpSpeed: () => VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
+    followCameraSteeringLookScale: () => VEHICLE_FOLLOW_CAMERA_STEERING_LOOK_SCALE,
     followCameraTuning: () => VEHICLE_FOLLOW_CAMERA_TUNING,
+    resolveSurfaceSample: resolveKinematicVehicleSurfaceSample,
+    resolveKinematicVehicleCollision,
     resolveChassisWorldPosition: (nodeId, chassisBody, target) => {
       if (!physicsEnvironmentEnabled.value) {
         return false;
@@ -9291,7 +9432,7 @@ function removeSceneNodeById(nodes: SceneNode[] | null | undefined, nodeId: stri
 
 function setControlNodeComponentEnabled(node: SceneNode, enabled: boolean): Record<string, boolean | undefined> {
   const states: Record<string, boolean | undefined> = {};
-  for (const type of [VEHICLE_COMPONENT_TYPE, CHARACTER_CONTROLLER_COMPONENT_TYPE, RIGIDBODY_COMPONENT_TYPE]) {
+  for (const type of [VEHICLE_COMPONENT_TYPE, CHARACTER_CONTROLLER_COMPONENT_TYPE]) {
     const component = node.components?.[type] as { enabled?: boolean } | undefined;
     if (!component) continue;
     states[type] = component.enabled;
@@ -12405,8 +12546,8 @@ function resolveGuideboardInitialVisibility(node: SceneNode | null | undefined):
 
 function resolveRigidbodyComponent(
   node: SceneNode | null | undefined,
-): SceneNodeComponentState<RigidbodyComponentProps> | null {
-  return resolveEnabledComponentState<RigidbodyComponentProps>(node, RIGIDBODY_COMPONENT_TYPE);
+): SceneNodeComponentState<ColliderComponentProps> | null {
+  return resolveEnabledComponentState<ColliderComponentProps>(node, COLLIDER_MESH_COMPONENT_TYPE);
 }
 
 function resolveColliderMeshComponent(
@@ -12423,17 +12564,16 @@ function resolveBoundaryWallComponent(
 
 function resolveModelCollisionStaticRigidbodyComponent(
   node: SceneNode | null | undefined,
-): SceneNodeComponentState<RigidbodyComponentProps> | null {
+): SceneNodeComponentState<ColliderComponentProps> | null {
   const props = resolveModelCollisionComponentPropsFromNode(node);
   if (!node || !props?.faces?.length) {
     return null;
   }
   return {
-    id: `__modelCollisionRigidbody:${node.id}`,
-    type: RIGIDBODY_COMPONENT_TYPE,
+    id: `__modelCollisionCollider:${node.id}`,
+    type: COLLIDER_MESH_COMPONENT_TYPE,
     enabled: true,
-    props: clampRigidbodyComponentProps({
-      bodyType: 'STATIC',
+    props: clampColliderComponentProps({
       targetNodeId: node.id ?? null,
     }),
   };
@@ -12441,7 +12581,7 @@ function resolveModelCollisionStaticRigidbodyComponent(
 
 function resolvePhysicsRigidbodyComponent(
   node: SceneNode | null | undefined,
-): SceneNodeComponentState<RigidbodyComponentProps> | null {
+): SceneNodeComponentState<ColliderComponentProps> | null {
   const rigidbodyComponent = resolveRigidbodyComponent(node);
   if (rigidbodyComponent) {
     return rigidbodyComponent;
@@ -12454,11 +12594,10 @@ function resolvePhysicsRigidbodyComponent(
     return null;
   }
   return {
-    id: `__boundaryWallRigidbody:${node.id}`,
-    type: RIGIDBODY_COMPONENT_TYPE,
+    id: `__boundaryWallCollider:${node.id}`,
+    type: COLLIDER_MESH_COMPONENT_TYPE,
     enabled: true,
-    props: clampRigidbodyComponentProps({
-      bodyType: 'STATIC',
+    props: clampColliderComponentProps({
       targetNodeId: node.id ?? null,
     }),
   };
@@ -13499,11 +13638,8 @@ async function prepareSceneryPhysicsBridgeForDocument(document: SceneJsonExportD
   currentPhysicsBridgePreference = resolveSceneryPhysicsBridgePreference(environmentSettings);
   const physicsRelevant = resolveDocumentPhysicsRelevance(document);
   if (!physicsEnvironmentEnabled.value || !physicsRelevant) {
-    // Nothing in this scene needs simulation. Creating the bridge loads the physics
-    // backend subpackage (cannon-es) and evaluates it on the JS thread, which costs
-    // seconds on low-end devices, so keep it off the scene-entry path. Anything that
-    // later needs the bridge (for example a physics-relevant runtime prefab spawn)
-    // loads it on demand through `ensureSceneryPhysicsBridgeReady`.
+    // Legacy physics flags are migration data. Vehicles use kinematic motion
+    // and scene collision, so entry never creates or loads a solver.
     return;
   }
   await ensureSceneryPhysicsBridgeReady();
@@ -15234,7 +15370,7 @@ function syncSceneryPhysicsBridgeBodyTransforms(): void {
     }
     const node = resolveNodeById(nodeId);
     const component = resolvePhysicsRigidbodyComponent(node);
-    if (!node || !component || component.props.bodyType === 'STATIC') {
+		if (!node || !component) {
       physicsBridgeDirtyBodyNodeIds.delete(nodeId);
       physicsBridgeBodyDirtyRevisionByNodeId.delete(nodeId);
       physicsBridgePendingBodySyncRevisionByNodeId.delete(nodeId);
@@ -16013,7 +16149,6 @@ function shouldUseLocalCharacterController(node: SceneNode | null): boolean {
     nodeId: node.id,
     controlledNodeId: resolveDefaultControlledCharacterNodeId(),
     hasCharacterController: Boolean(resolveCharacterControllerComponent(node)),
-    hasRigidbody: Boolean(resolveRigidbodyComponent(node)),
   }) === 'kinematic-player';
 }
 
@@ -16088,11 +16223,8 @@ function hasSupportedColliderCollisionAncestor(nodeId: string): boolean {
   let parentId = resolveParentNodeId(nodeId);
   while (parentId) {
     const parent = resolveNodeById(parentId);
-    const rigidbody = resolveRigidbodyComponent(parent);
     const colliderMesh = resolveColliderMeshComponent(parent);
-    const component = rigidbody ?? colliderMesh;
-    const bodyType = (rigidbody?.props as { bodyType?: string } | null | undefined)?.bodyType;
-    if (component && bodyType !== 'DYNAMIC' && bodyType !== 'KINEMATIC') {
+    if (colliderMesh) {
       const metadata = component.metadata?.[COLLIDER_METADATA_KEY] as
         | { shape?: ColliderPhysicsShape | null }
         | undefined;
@@ -16161,16 +16293,12 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
         reportNonPhysicsCollisionProxyDiagnostic(node, 'no-collision-segments', 'boundaryWall');
       }
     }
-    const rigidbody = resolveRigidbodyComponent(node);
     const colliderMesh = resolveColliderMeshComponent(node);
-    if (rigidbody && rigidbody.props.bodyType !== 'STATIC') {
-      return;
-    }
-    if (!rigidbody && !colliderMesh && hasSupportedColliderCollisionAncestor(nodeId)) {
+    if (!colliderMesh && hasSupportedColliderCollisionAncestor(nodeId)) {
       return;
     }
 
-    if (collisionSource === 'staticRigidbody' || collisionSource === 'colliderMesh') {
+    if (collisionSource === 'colliderMesh') {
       const proxyResult = createColliderCollisionMeshProxyForNode({
         node,
         runtimeObject: root,
@@ -16444,7 +16572,7 @@ function resolveInterpolatedBodyPosition(body: PhysicsBodyLike, target: THREE.Ve
 }
 
 function resolveRigidbodyBindingObject(
-  component: SceneNodeComponentState<RigidbodyComponentProps>,
+  component: SceneNodeComponentState<ColliderComponentProps>,
   fallbackObject: THREE.Object3D | null,
 ): THREE.Object3D | null {
   const targetNodeId = typeof component.props?.targetNodeId === 'string' ? component.props.targetNodeId.trim() : '';
@@ -26853,7 +26981,7 @@ function updateAutoTourFollowCamera(deltaSeconds: number, options: { immediate?:
     ...(localOffsetOverride ? { localOffsetOverride } : {}),
     tuning: AUTO_TOUR_VEHICLE_FOLLOW_CAMERA_TUNING,
     distanceScale: DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
-    velocityLerpSpeed: VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
+    velocityLerpSpeed: AUTO_TOUR_VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
     smoothTargetForProgrammaticFollow: true,
   })
 }
@@ -28618,7 +28746,7 @@ function applyFogSettings(
 
 function applyPhysicsEnvironmentSettings(settings: EnvironmentSettings) {
   const gravity = clampNumber(settings.gravityStrength, 0, 100, DEFAULT_ENVIRONMENT_GRAVITY);
-  physicsEnvironmentEnabled.value = settings.physicsEnabled !== false;
+  physicsEnvironmentEnabled.value = false;
   physicsGravity.set(0, -gravity, 0);
 }
 

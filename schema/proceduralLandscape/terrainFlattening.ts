@@ -7,6 +7,7 @@ import type {
   WallDynamicMesh,
 } from '../core'
 import { extractFloorPerimeterChains } from '../floorMesh'
+import { COLLIDER_MESH_COMPONENT_TYPE } from '../components/definitions/colliderComponent'
 import { smoothstep } from './noise'
 
 export const TERRAIN_FLATTENING_DEFAULT_EDGE_BLEND_WIDTH = 8
@@ -69,7 +70,7 @@ export function cloneTerrainFlatteningComponentProps(
 }
 
 export type TerrainFlatteningOwnerType = 'Floor' | 'Region' | 'Wall'
-export type TerrainFlatteningCollisionAuthority = 'generated-terrain' | 'rigidbody'
+export type TerrainFlatteningCollisionAuthority = 'generated-terrain' | 'collider-mesh'
 
 export interface TerrainFlatteningPolygonFootprint {
   kind: 'polygon'
@@ -221,21 +222,10 @@ function rounded(value: number): string {
 function resolveCollisionAuthority(
   node: SceneNode,
 ): TerrainFlatteningCollisionAuthority {
-  const rigidbody = node.components?.rigidbody as
-    | {
-        enabled?: boolean
-        props?: {
-          bodyType?: unknown
-        } | null
-      }
-    | undefined
-  if (!rigidbody || rigidbody.enabled === false) {
-    return 'generated-terrain'
-  }
-  const bodyType = rigidbody?.props?.bodyType
-  return bodyType === 'DYNAMIC' || bodyType === 'KINEMATIC'
-    ? 'generated-terrain'
-    : 'rigidbody'
+  const collider = node.components?.[COLLIDER_MESH_COMPONENT_TYPE]
+  return collider && collider.enabled !== false
+    ? 'collider-mesh'
+    : 'generated-terrain'
 }
 
 function sanitizeContour(points: ReadonlyArray<FloorVertex2D>): FloorVertex2D[] {
@@ -1097,7 +1087,7 @@ export function createDemTerrainFlatteningTarget(
         : target.heightAt(x, z, rawHeight)
     },
     collisionHeightAt(x: number, z: number, rawHeight: number): number {
-      return snapshot.collisionAuthority === 'rigidbody'
+      return snapshot.collisionAuthority === 'collider-mesh'
         ? target.heightAt(x, z, rawHeight)
         : target.visibleHeightAt(x, z, rawHeight)
     },

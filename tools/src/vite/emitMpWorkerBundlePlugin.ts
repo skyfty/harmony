@@ -53,12 +53,6 @@ try {
 }
 
 try {
-  require('./physics-cannon.worker.js');
-} catch (error) {
-  console.error('[harmony-shared-worker] physics worker init failed', error);
-}
-
-try {
   require('./instancedLodCulling.worker.js');
 } catch (error) {
   console.warn('[harmony-shared-worker] instanced LOD culling worker init failed', error);

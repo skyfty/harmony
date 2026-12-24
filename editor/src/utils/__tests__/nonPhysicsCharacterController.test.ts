@@ -433,30 +433,26 @@ describe('non-physics player controller', () => {
     expect(fixture.object.position.y).toBeCloseTo(0.85, 6)
   })
 
-  it('gives the active player kinematic authority even when it has a rigidbody', () => {
+  it('gives every character controller kinematic authority', () => {
     expect(resolveCharacterMotionAuthority({
       nodeId: 'player',
       controlledNodeId: 'player',
       hasCharacterController: true,
-      hasRigidbody: true,
     })).toBe('kinematic-player')
     expect(resolveCharacterMotionAuthority({
       nodeId: 'player',
       controlledNodeId: 'player',
       hasCharacterController: true,
-      hasRigidbody: false,
     })).toBe('kinematic-player')
     expect(resolveCharacterMotionAuthority({
       nodeId: 'npc',
       controlledNodeId: 'player',
       hasCharacterController: true,
-      hasRigidbody: true,
-    })).toBe('physics')
+    })).toBe('kinematic-player')
     expect(resolveCharacterMotionAuthority({
       nodeId: 'npc',
       controlledNodeId: 'player',
       hasCharacterController: true,
-      hasRigidbody: false,
     })).toBe('kinematic-player')
   })
 

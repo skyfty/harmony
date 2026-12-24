@@ -13,14 +13,6 @@ import {
   createCharacterControllerComponentState,
 } from './components/definitions/characterControllerComponent'
 import {
-  createRigidbodyComponentState,
-} from './components/definitions/rigidbodyComponent'
-import {
-  RIGIDBODY_COMPONENT_TYPE,
-  COLLIDER_METADATA_KEY,
-  type ColliderPhysicsShape,
-} from './components/definitions/colliderComponent'
-import {
   createVehicleComponentState,
   VEHICLE_COMPONENT_TYPE,
   type VehicleWheelProps,
@@ -262,26 +254,6 @@ function buildDebugCharacterNode(position: Vector3Like, routeNodeId: string | nu
     id: `${nodeId}:controller`,
     enabled: true,
   })
-  const rigidbody = createRigidbodyComponentState(node, {
-    mass: 70,
-    bodyType: 'DYNAMIC',
-    colliderType: 'capsule',
-    targetNodeId: nodeId,
-  }, {
-    id: `${nodeId}:rigidbody`,
-    enabled: true,
-  })
-  rigidbody.metadata = {
-    [COLLIDER_METADATA_KEY]: {
-      shape: {
-        kind: 'capsule',
-        radius: 0.35,
-        height: 1.8,
-        applyScale: true,
-      } satisfies ColliderPhysicsShape,
-    },
-  }
-  node.components![RIGIDBODY_COMPONENT_TYPE] = rigidbody
   node.components![AUTO_TOUR_COMPONENT_TYPE] = createAutoTourComponentState(node, {
     routeNodeId,
     speedMps: 2,
@@ -368,25 +340,6 @@ function buildDebugVehicleNode(position: Vector3Like, routeNodeId: string | null
     ],
     components: {},
   }
-  const rigidbody = createRigidbodyComponentState(node, {
-    mass: 1200,
-    bodyType: 'DYNAMIC',
-    colliderType: 'box',
-    targetNodeId: nodeId,
-  }, {
-    id: `${nodeId}:rigidbody`,
-    enabled: true,
-  })
-  rigidbody.metadata = {
-    [COLLIDER_METADATA_KEY]: {
-      shape: {
-        kind: 'box',
-        halfExtents: [1.6, 0.55, 0.8],
-        applyScale: true,
-      } satisfies ColliderPhysicsShape,
-    },
-  }
-  node.components![RIGIDBODY_COMPONENT_TYPE] = rigidbody
   node.components![VEHICLE_COMPONENT_TYPE] = createVehicleComponentState(node, {
     wheelScaleMode: 'relative',
     indexRightAxis: 2,

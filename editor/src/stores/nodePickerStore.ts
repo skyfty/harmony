@@ -2,7 +2,6 @@ import { defineStore } from 'pinia'
 
 export type NodePickerOwner =
   | 'behavior-target'
-  | 'rigidbody-target'
   | 'collider-mesh-target'
   | 'steer-target'
   | 'guide-route-punch-target'

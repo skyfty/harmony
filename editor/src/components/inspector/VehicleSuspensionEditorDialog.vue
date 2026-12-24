@@ -36,9 +36,9 @@ import {
   serializeVehicleComponentPropsFromWorldScale,
   type VehicleComponentProps,
   type VehicleWheelProps,
-  RIGIDBODY_COMPONENT_TYPE,
+  COLLIDER_MESH_COMPONENT_TYPE,
   COLLIDER_METADATA_KEY,
-  type RigidbodyComponentProps,
+  type ColliderComponentProps,
   type ColliderComponentMetadata,
   type ColliderPhysicsShape,
 } from '@schema/components'
@@ -1028,8 +1028,8 @@ function resolveChassisColliderShape(): PreviewChassisColliderInfo {
   const defaultCollider = buildFallbackCollider()
   if (!node || !node.components) return defaultCollider
 
-  const rigidbodyComponent = node.components[RIGIDBODY_COMPONENT_TYPE] as SceneNodeComponentState<RigidbodyComponentProps> | undefined
-  const metadataShape = (rigidbodyComponent?.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined)?.shape
+  const colliderComponent = node.components[COLLIDER_MESH_COMPONENT_TYPE] as SceneNodeComponentState<ColliderComponentProps> | undefined
+  const metadataShape = (colliderComponent?.metadata?.[COLLIDER_METADATA_KEY] as ColliderComponentMetadata | undefined)?.shape
   if (!metadataShape) {
     return defaultCollider
   }

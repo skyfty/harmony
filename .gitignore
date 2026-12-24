@@ -37,9 +37,6 @@ exhibition/src/uni_modules/scenery/
 **/src/pages/scenery/uni_modules/scenery/
 
 # Generated physics source mirrors used by viewer subpackage builds
-**/src/pages/physics-ammo/engine/
-**/src/pages/physics-cannon/engine/
-**/src/pages/physics-ammo/vendor/
 
 # Generated schema mirror used by viewer scenery subpackage builds
 **/src/pages/scenery/schema/
@@ -51,7 +48,6 @@ exhibition/src/uni_modules/scenery/
 **/src/pages/scenery/three/
 **/src/pages/scenery/three-mesh-bvh/
 **/src/pages/scenery/three-platform-adapter/
-**/src/pages/physics-cannon/cannon-es/
 
 # WebAssembly / Rust build artifacts and caches
 # Rust build output (moved crate into editor/src/wasm)
@@ -68,9 +64,6 @@ editor/src/wasm/pkg/**
 
 # Turborepo local cache (ignore per-package .turbo folders)
 **/.turbo/
-tour/src/pages/physics-ammo/engine
-tour/src/pages/physics-cannon/cannon-es
-tour/src/pages/physics-cannon/engine
 tour/src/pages/scenery/physics-bridge
 tour/src/pages/scenery/physics-core
 tour/src/pages/scenery/schema

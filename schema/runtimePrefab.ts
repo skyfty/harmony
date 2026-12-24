@@ -3,7 +3,6 @@ import {
   BOUNDARY_WALL_COMPONENT_TYPE,
   GROUND_ANCHOR_COMPONENT_TYPE,
   MODEL_COLLISION_COMPONENT_TYPE,
-  RIGIDBODY_COMPONENT_TYPE,
   VEHICLE_COMPONENT_TYPE,
   createGroundAnchorComponentState,
 } from './components'
@@ -53,9 +52,6 @@ function hasPhysicsRelevantPrefabNode(node: SceneNode | null | undefined): boole
     : null
   if (components) {
     if (BOUNDARY_WALL_COMPONENT_TYPE in components) {
-      return true
-    }
-    if (RIGIDBODY_COMPONENT_TYPE in components) {
       return true
     }
     if (VEHICLE_COMPONENT_TYPE in components) {

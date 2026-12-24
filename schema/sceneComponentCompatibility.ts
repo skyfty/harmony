@@ -1,6 +1,6 @@
 import type { SceneJsonExportDocument, SceneNode } from './core'
 
-export const RETIRED_SCENE_COMPONENT_TYPES = ['purePursuit'] as const
+export const RETIRED_SCENE_COMPONENT_TYPES = ['purePursuit', 'rigidbody'] as const
 
 const retiredSceneComponentTypeSet = new Set<string>(RETIRED_SCENE_COMPONENT_TYPES)
 

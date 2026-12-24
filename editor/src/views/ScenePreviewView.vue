@@ -96,6 +96,7 @@ import {
 	resolveViewPointWorldCameraPose,
 	COLLIDER_MESH_COMPONENT_TYPE,
 	COLLIDER_METADATA_KEY,
+	clampColliderComponentProps,
 	type ColliderComponentProps,
 	type ColliderPhysicsShape,
 	type GuideRouteComponentProps,
@@ -273,6 +274,7 @@ import { SEASON_IDS, SEASON_LABELS } from '@schema/slowroads/core/seasonCatalog'
 import { getSharedSlowroadsAssetStore } from '@schema/slowroads/assets/assetStore'
 import {
 	getProceduralLandscapeStats,
+	sampleProceduralLandscapeGuideRouteSurface,
 	setProceduralLandscapeEnvironment,
 } from '@schema/proceduralLandscape/runtime'
 import { isProceduralLandscapeRoadBoundaryVisual } from '@schema/proceduralLandscape/collisionMetadata'
@@ -392,7 +394,6 @@ import {
 	landscapeExclusionZoneComponentDefinition,
 	particleSystemComponentDefinition,
 	warpGateComponentDefinition,
-	rigidbodyComponentDefinition,
 	colliderMeshComponentDefinition,
 	vehicleComponentDefinition,
 	steerComponentDefinition,
@@ -413,7 +414,6 @@ import {
 	PARTICLE_SYSTEM_RUNTIME_REGISTRY_KEY,
 	applyParticleRuntimeCommand,
 	setParticleTextureResolver,
-	RIGIDBODY_COMPONENT_TYPE,
 	VEHICLE_COMPONENT_TYPE,
 	STEER_COMPONENT_TYPE,
 	AUTO_TOUR_COMPONENT_TYPE,
@@ -425,7 +425,6 @@ import {
 	LOD_FACE_CAMERA_FORWARD_AXIS_Y,
 	LOD_FACE_CAMERA_FORWARD_AXIS_Z,
 	clampCharacterControllerComponentProps,
-	clampRigidbodyComponentProps,
 	clampVehicleComponentProps,
 	projectVehicleComponentPropsToWorldScale,
 	resolveVehicleScaleFactors,
@@ -467,6 +466,11 @@ import {
 	createCapsuleCollisionWorld,
 	type CapsuleCollisionWorld,
 } from '@schema/capsuleCollision'
+import {
+	resolveSweptKinematicVehiclePose,
+	type KinematicVehicleCollisionRequest,
+} from '@schema/kinematicVehicleMotion'
+import { createVehicleSurfaceSampler } from '@schema/vehicleSurfaceSampler'
 import {
 	createColliderCollisionMeshProxyForNode,
 	isCollidableRenderMesh,
@@ -643,7 +647,6 @@ import type {
 	CharacterControllerComponentProps,
 	LodFaceCameraForwardAxis,
 	LodComponentProps,
-	RigidbodyComponentProps,
 	AutoTourComponentProps,
 	SignboardComponentProps,
     
@@ -2285,7 +2288,6 @@ previewComponentManager.registerDefinition(skinComponentDefinition)
 previewComponentManager.registerDefinition(particleSystemComponentDefinition)
 previewComponentManager.registerDefinition(warpGateComponentDefinition)
 previewComponentManager.registerDefinition(couponComponentDefinition)
-previewComponentManager.registerDefinition(rigidbodyComponentDefinition)
 previewComponentManager.registerDefinition(colliderMeshComponentDefinition)
 previewComponentManager.registerDefinition(vehicleComponentDefinition)
 previewComponentManager.registerDefinition(steerComponentDefinition)
@@ -2883,17 +2885,24 @@ const VEHICLE_FOLLOW_CAMERA_TUNING = createBackFollowCameraTuning({
 	distanceMin: 4.0,
 	distanceMax: 8.0,
 	heightMin: 2.0,
-	motionSpeedThreshold: 0.1,
-	motionSpeedFull: 3.5,
-	motionDistanceBoost: 0.12,
-	motionHeightBoost: 0.08,
+	positionLerpSpeed: 14,
+	targetLerpSpeed: 3.2,
+	headingLerpSpeed: 2.4,
 })
 const VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED = 8
+const VEHICLE_FOLLOW_CAMERA_STEERING_LOOK_SCALE = 0
 const AUTO_TOUR_VEHICLE_FOLLOW_CAMERA_TUNING = createBackFollowCameraTuning({
 	...VEHICLE_FOLLOW_CAMERA_TUNING,
 	// Auto-tour anchors come from sampled visual terrain rather than a physics body.
 	// Damp the resulting sub-frame position steps without changing manual driving.
 	positionLerpSpeed: 12,
+	targetLerpSpeed: 4.8,
+	headingLerpSpeed: 2.8,
+	motionSpeedThreshold: 0.1,
+	motionSpeedFull: 3.5,
+	motionBlendSpeed: 2.4,
+	motionDistanceBoost: 0.12,
+	motionHeightBoost: 0.08,
 })
 const SKY_ENVIRONMENT_INTENSITY = 0.35
 const DEFAULT_BACKGROUND_COLOR = 0x0d0d12
@@ -3953,7 +3962,8 @@ const physicsBridgeHeightfieldAdjustment = new THREE.Quaternion().setFromEuler(n
 const physicsBridgeHeightfieldAdjustmentInverse = physicsBridgeHeightfieldAdjustment.clone().invert()
 const physicsBridgeBodySyncPositionHelper = new THREE.Vector3()
 const physicsBridgeBodySyncQuaternionHelper = new THREE.Quaternion()
-const physicsEnvironmentEnabled = ref(true)
+// Legacy scene fields remain readable, but previews no longer start a solver.
+const physicsEnvironmentEnabled = ref(false)
 const rigidbodyInstances = new Map<string, RigidbodyInstance>()
 const vehicleMotionAuthority = new VehicleMotionAuthorityController()
 let activeManualAuthorityNodeId: string | null = null
@@ -5026,13 +5036,144 @@ type PhysicsBridgeCharacterInputSnapshot = {
 }
 const physicsBridgeCharacterInputSnapshotByNodeId = new Map<string, PhysicsBridgeCharacterInputSnapshot>()
 
+let kinematicVehicleSurfaceSamplerDocument: SceneJsonExportDocument | null = null
+let kinematicVehicleSurfaceSampler: ReturnType<typeof createVehicleSurfaceSampler> | null = null
+let kinematicVehicleProceduralLandscapeNodeIds: string[] = []
+let kinematicGroundCollisionSurfaceSamplerDocument: SceneJsonExportDocument | null = null
+let kinematicGroundCollisionSurfaceSampler: ReturnType<typeof resolveGroundCollisionSurfaceSampler> = null
+const kinematicVehicleCollisionObject = new THREE.Object3D()
+const kinematicVehicleCollisionSegment = new THREE.Line3()
+const kinematicVehicleCollisionCapsule = {
+	segment: kinematicVehicleCollisionSegment,
+	radius: 0.5,
+}
+
+function resolveKinematicVehicleSurfaceSample(
+	x: number,
+	z: number,
+	preferredHeight?: number | null,
+	facingYaw?: number,
+) {
+	const document = currentDocument as SceneJsonExportDocument | null
+	if (!document?.nodes?.length) {
+		return null
+	}
+	if (kinematicVehicleSurfaceSamplerDocument !== document || !kinematicVehicleSurfaceSampler) {
+		kinematicVehicleSurfaceSamplerDocument = document
+		kinematicVehicleSurfaceSampler = createVehicleSurfaceSampler(document.nodes)
+		kinematicVehicleProceduralLandscapeNodeIds = collectActiveProceduralLandscapeNodeIds(document.nodes)
+	}
+	if (kinematicGroundCollisionSurfaceSamplerDocument !== document) {
+		kinematicGroundCollisionSurfaceSamplerDocument = document
+		kinematicGroundCollisionSurfaceSampler = null
+	}
+	if (!kinematicGroundCollisionSurfaceSampler) {
+		kinematicGroundCollisionSurfaceSampler = resolveGroundCollisionSurfaceSampler(
+			document.nodes,
+			(nodeId) => nodeObjectMap.get(nodeId) ?? null,
+		)
+	}
+	let best = kinematicVehicleSurfaceSampler.sampleSurfaceAtWorld(x, z, preferredHeight)
+	let resolvedProceduralSurface = false
+	for (const nodeId of kinematicVehicleProceduralLandscapeNodeIds) {
+		let sample = sampleProceduralLandscapeGuideRouteSurface(
+			nodeId,
+			x,
+			z,
+			facingYaw ?? 0,
+		)
+		if (!sample || !Number.isFinite(sample.point.y) || !Number.isFinite(sample.normal.y)) {
+			continue
+		}
+		resolvedProceduralSurface = true
+		if (sample.kind === 'terrain' && kinematicGroundCollisionSurfaceSampler) {
+			const collisionHeight = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x, z)
+			if (typeof collisionHeight === 'number' && Number.isFinite(collisionHeight)) {
+				const delta = Math.max(0.5, kinematicGroundCollisionSurfaceSampler.cellSize * 0.5)
+				const left = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x - delta, z)
+				const right = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x + delta, z)
+				const back = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x, z - delta)
+				const front = kinematicGroundCollisionSurfaceSampler.sampleHeightAt(x, z + delta)
+				const normal = new THREE.Vector3(0, 1, 0)
+				if (
+					typeof left === 'number'
+					&& typeof right === 'number'
+					&& typeof back === 'number'
+					&& typeof front === 'number'
+				) {
+					normal.set(
+						-(right - left) / (delta * 2),
+						1,
+						-(front - back) / (delta * 2),
+					).normalize()
+				}
+				sample = {
+					...sample,
+					point: new THREE.Vector3(x, collisionHeight, z),
+					normal,
+				}
+			}
+		}
+		// Ground Collision Source owns terrain height. Generated road ribbons
+		// stay authoritative on the road itself, while authored floors and
+		// dynamic roads win when they are physically above the landscape.
+		if (!best || sample.point.y >= best.point.y) {
+			best = sample
+		}
+	}
+	if (
+		kinematicVehicleProceduralLandscapeNodeIds.length > 0
+		&& !resolvedProceduralSurface
+		&& best?.kind === 'ground'
+	) {
+		// The serialized dynamic Ground commonly sits at y=0. Never let that
+		// placeholder become authoritative before the generated landscape or
+		// its Ground Collision Source is ready.
+		return null
+	}
+	return best
+}
+
+function resolveKinematicVehicleCollision(
+	nodeId: string,
+	request: KinematicVehicleCollisionRequest,
+) {
+	const vehicleObject = nodeObjectMap.get(nodeId) ?? null
+	const radius = Math.max(0.35, Math.min(request.width, request.height) * 0.38)
+	const halfLength = Math.max(0.5, request.length * 0.35)
+	kinematicVehicleCollisionCapsule.radius = radius
+	kinematicVehicleCollisionSegment.set(
+		new THREE.Vector3(-halfLength, Math.max(radius, request.height * 0.48), 0),
+		new THREE.Vector3(halfLength, Math.max(radius, request.height * 0.48), 0),
+	)
+	return resolveSweptKinematicVehiclePose({
+		request,
+		queryPenetrations: (position, quaternion) => {
+			kinematicVehicleCollisionObject.position.copy(position)
+			kinematicVehicleCollisionObject.quaternion.copy(quaternion)
+			kinematicVehicleCollisionObject.updateMatrixWorld(true)
+			return nonPhysicsCollisionWorld.resolveCapsule(
+				kinematicVehicleCollisionObject,
+				kinematicVehicleCollisionCapsule,
+			).filter((hit) => {
+				let owner: THREE.Object3D | null = hit.mesh
+				while (owner) {
+					if (owner === vehicleObject) {
+						return false
+					}
+					owner = owner.parent
+				}
+				return true
+			}).map((hit) => ({ normal: hit.normal, depth: hit.depth }))
+		},
+	})
+}
+
 const vehicleDriveController = new VehicleDriveController(
 	{
 		vehicleInstances,
-		rigidbodyInstances,
 		nodeObjectMap,
 		resolveNodeById,
-	resolveRigidbodyComponent,
 	resolveVehicleComponent,
 	isPhysicsEnabled: () => physicsEnvironmentEnabled.value,
 	ensureVehicleBindingForNode,
@@ -5058,8 +5199,11 @@ const vehicleDriveController = new VehicleDriveController(
 			return true
 		},
 		resolveCurrentSpeedMps: (nodeId) => controlledNodeMotionRuntime.resolveLinearSpeedMps(nodeId, null),
+		resolveSurfaceSample: resolveKinematicVehicleSurfaceSample,
+		resolveKinematicVehicleCollision,
 		followCameraDistanceScale: () => DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
 		followCameraVelocityLerpSpeed: () => VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
+		followCameraSteeringLookScale: () => VEHICLE_FOLLOW_CAMERA_STEERING_LOOK_SCALE,
 		followCameraTuning: () => VEHICLE_FOLLOW_CAMERA_TUNING,
 		onVehicleObjectTransformUpdated: (_nodeId, object) => {
 			syncInstancedTransform(object)
@@ -5183,8 +5327,8 @@ function resolveGuideboardInitialVisibility(node: SceneNode | null | undefined):
 
 function resolveRigidbodyComponent(
 	node: SceneNode | null | undefined,
-): SceneNodeComponentState<RigidbodyComponentProps> | null {
-	return resolveEnabledComponentState<RigidbodyComponentProps>(node, RIGIDBODY_COMPONENT_TYPE)
+): SceneNodeComponentState<ColliderComponentProps> | null {
+	return resolveEnabledComponentState<ColliderComponentProps>(node, COLLIDER_MESH_COMPONENT_TYPE)
 }
 
 function resolveColliderMeshComponent(
@@ -5201,17 +5345,16 @@ function resolveBoundaryWallComponent(
 
 function resolveModelCollisionStaticRigidbodyComponent(
 	node: SceneNode | null | undefined,
-): SceneNodeComponentState<RigidbodyComponentProps> | null {
+): SceneNodeComponentState<ColliderComponentProps> | null {
 	const props = resolveModelCollisionComponentPropsFromNode(node)
 	if (!node || !props?.faces?.length) {
 		return null
 	}
 	return {
-		id: `__modelCollisionRigidbody:${node.id}`,
-		type: RIGIDBODY_COMPONENT_TYPE,
+		id: `__modelCollisionCollider:${node.id}`,
+		type: COLLIDER_MESH_COMPONENT_TYPE,
 		enabled: true,
-		props: clampRigidbodyComponentProps({
-			bodyType: 'STATIC',
+		props: clampColliderComponentProps({
 			targetNodeId: node.id ?? null,
 		}),
 	}
@@ -5219,7 +5362,7 @@ function resolveModelCollisionStaticRigidbodyComponent(
 
 function resolvePhysicsRigidbodyComponent(
 	node: SceneNode | null | undefined,
-): SceneNodeComponentState<RigidbodyComponentProps> | null {
+): SceneNodeComponentState<ColliderComponentProps> | null {
 	const rigidbodyComponent = resolveRigidbodyComponent(node)
 	if (rigidbodyComponent) {
 		return rigidbodyComponent
@@ -5232,11 +5375,10 @@ function resolvePhysicsRigidbodyComponent(
 		return null
 	}
 	return {
-		id: `__boundaryWallRigidbody:${node.id}`,
-		type: RIGIDBODY_COMPONENT_TYPE,
+		id: `__boundaryWallCollider:${node.id}`,
+		type: COLLIDER_MESH_COMPONENT_TYPE,
 		enabled: true,
-		props: clampRigidbodyComponentProps({
-			bodyType: 'STATIC',
+		props: clampColliderComponentProps({
 			targetNodeId: node.id ?? null,
 		}),
 	}
@@ -5626,8 +5768,8 @@ function isGuideRouteNetworkStraightPathBlocked(
 			components?.[COLLIDER_MESH_COMPONENT_TYPE]?.enabled !== false
 			&& Boolean(components?.[COLLIDER_MESH_COMPONENT_TYPE])
 		) || (
-			components?.[RIGIDBODY_COMPONENT_TYPE]?.enabled !== false
-			&& Boolean(components?.[RIGIDBODY_COMPONENT_TYPE])
+			components?.[COLLIDER_MESH_COMPONENT_TYPE]?.enabled !== false
+			&& Boolean(components?.[COLLIDER_MESH_COMPONENT_TYPE])
 		) || node.dynamicMesh?.type === 'Wall'
 			|| floorHasHeight
 		if (
@@ -9501,7 +9643,7 @@ function syncSceneNodeLocalTransformFromObject(node: SceneNode, object: THREE.Ob
 
 function setControlNodeComponentEnabled(node: SceneNode, enabled: boolean): Record<string, boolean | undefined> {
 	const states: Record<string, boolean | undefined> = {}
-	for (const type of [VEHICLE_COMPONENT_TYPE, CHARACTER_CONTROLLER_COMPONENT_TYPE, RIGIDBODY_COMPONENT_TYPE]) {
+	for (const type of [VEHICLE_COMPONENT_TYPE, CHARACTER_CONTROLLER_COMPONENT_TYPE]) {
 		const component = node.components?.[type] as { enabled?: boolean } | undefined
 		if (!component) continue
 		states[type] = component.enabled
@@ -16938,7 +17080,7 @@ function applyFogSettings(_settings: EnvironmentSettings) {
 
 function applyPhysicsEnvironmentSettings(settings: EnvironmentSettings) {
 	const gravity = clampNumber(settings.gravityStrength, 0, 100, DEFAULT_ENVIRONMENT_GRAVITY)
-	physicsEnvironmentEnabled.value = settings.physicsEnabled !== false
+	physicsEnvironmentEnabled.value = false
 	currentPhysicsBridgePreference.value = resolveScenePreviewPhysicsBridgePreference(settings)
 	physicsCollisionDebugRuntime.setEngine(
 		physicsEnvironmentEnabled.value
@@ -18660,7 +18802,7 @@ function resolveScenePreviewPhysicsBridgeTransformSyncEntry(
 function resolveScenePreviewPhysicsBridgeBindingObject(
 	nodeId: string,
 	node: SceneNode | null,
-	component: SceneNodeComponentState<RigidbodyComponentProps> | null,
+	component: SceneNodeComponentState<ColliderComponentProps> | null,
 ): THREE.Object3D | null {
 	if (node && component) {
 		return resolveRigidbodyBindingObject(component, nodeObjectMap.get(nodeId) ?? null)
@@ -18860,7 +19002,7 @@ function syncScenePreviewPhysicsBridgeBodyTransforms(): void {
 		}
 		const node = resolveNodeById(nodeId)
 		const component = resolvePhysicsRigidbodyComponent(node)
-		if (!node || !component || component.props.bodyType === 'STATIC') {
+		if (!node || !component) {
 			return
 		}
 		const object = resolveRigidbodyBindingObject(component, nodeObjectMap.get(nodeId) ?? null)
@@ -19483,7 +19625,6 @@ function shouldUseLocalCharacterController(node: SceneNode | null): boolean {
 		nodeId: node.id,
 		controlledNodeId: resolveDefaultControlledCharacterNodeId(),
 		hasCharacterController: Boolean(resolveCharacterControllerComponent(node)),
-		hasRigidbody: Boolean(resolveRigidbodyComponent(node)),
 	}) === 'kinematic-player'
 }
 
@@ -19558,12 +19699,9 @@ function hasSupportedColliderCollisionAncestor(nodeId: string): boolean {
 	let parentId = resolveParentNodeId(nodeId)
 	while (parentId) {
 		const parent = resolveNodeById(parentId)
-		const rigidbody = resolveRigidbodyComponent(parent)
 		const colliderMesh = resolveColliderMeshComponent(parent)
-		const component = rigidbody ?? colliderMesh
-		const bodyType = (rigidbody?.props as { bodyType?: string } | null | undefined)?.bodyType
-		if (component && bodyType !== 'DYNAMIC' && bodyType !== 'KINEMATIC') {
-			const metadata = component.metadata?.[COLLIDER_METADATA_KEY] as
+		if (colliderMesh) {
+			const metadata = colliderMesh.metadata?.[COLLIDER_METADATA_KEY] as
 				| { shape?: ColliderPhysicsShape | null }
 				| undefined
 			if (isColliderCollisionShapeSupported(metadata?.shape)) {
@@ -19619,11 +19757,9 @@ function rebuildNonPhysicsCharacterCollisionWorld(): void {
 				reportNonPhysicsCollisionProxyDiagnostic(node, 'no-collision-segments', 'boundaryWall')
 			}
 		}
-		const rigidbody = resolveRigidbodyComponent(node)
 		const colliderMesh = resolveColliderMeshComponent(node)
-		if (rigidbody && rigidbody.props.bodyType !== 'STATIC') return
-		if (!rigidbody && !colliderMesh && hasSupportedColliderCollisionAncestor(nodeId)) return
-		if (collisionSource === 'staticRigidbody' || collisionSource === 'colliderMesh') {
+		if (!colliderMesh && hasSupportedColliderCollisionAncestor(nodeId)) return
+		if (collisionSource === 'colliderMesh') {
 			const proxyResult = createColliderCollisionMeshProxyForNode({
 				node,
 				runtimeObject: root,
@@ -19851,7 +19987,7 @@ function ensureCharacterBindingForNode(nodeId: string): void {
 }
 
 function resolveRigidbodyBindingObject(
-	component: SceneNodeComponentState<RigidbodyComponentProps>,
+	component: SceneNodeComponentState<ColliderComponentProps>,
 	fallbackObject: THREE.Object3D | null,
 ): THREE.Object3D | null {
 	const targetNodeId = typeof component.props?.targetNodeId === 'string' ? component.props.targetNodeId.trim() : ''
@@ -20157,6 +20293,20 @@ async function syncPhysicsBodiesForDocument(
 		resetPhysicsWorld()
 		syncVehicleBindingsForDocument(null)
 		syncCharacterBindingsForDocument(null)
+		return
+	}
+	if (!physicsEnvironmentEnabled.value) {
+		// The editor no longer owns a physics world. In particular, do not enter
+		// the legacy bridge's collision-bootstrap/flush pipeline: without a
+		// solver there is nothing to advance those mutations and scene loading
+		// would remain pending forever. Vehicle wheel visuals and local
+		// character bindings are still created from the scene graph.
+		physicsBridgeSceneRequestId += 1
+		physicsBridgeSceneReloading = false
+		physicsBridgeSceneLoaded = false
+		clearLegacyPhysicsWorld()
+		syncVehicleBindingsForDocument(document)
+		syncCharacterBindingsForDocument(document)
 		return
 	}
 	await loadScenePreviewPhysicsBridgeScene(document, onProgress)
