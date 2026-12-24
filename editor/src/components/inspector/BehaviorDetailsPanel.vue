@@ -42,6 +42,7 @@ import SwitchControlNodeParams from '@/components/inspector/behavior/SwitchContr
 import RestoreControlNodeParams from '@/components/inspector/behavior/RestoreControlNodeParams.vue'
 import RestoreCameraParams from '@/components/inspector/behavior/RestoreCameraParams.vue'
 import CameraShotParams from '@/components/inspector/behavior/CameraShotParams.vue'
+import SetCameraFromNodeParams from '@/components/inspector/behavior/SetCameraFromNodeParams.vue'
 import ReleaseCharacterParams from '@/components/inspector/behavior/ReleaseCharacterParams.vue'
 import DebusParams from '@/components/inspector/behavior/DebusParams.vue'
 import PunchParams from '@/components/inspector/behavior/PunchParams.vue'
@@ -136,6 +137,7 @@ const PARAMETER_COMPONENTS: Partial<Record<BehaviorScriptType, unknown>> = {
   offsetCamera: OffsetCameraParams,
   restoreCamera: RestoreCameraParams,
   cameraShot: CameraShotParams,
+  setCameraFromNode: SetCameraFromNodeParams,
   switchControlNode: SwitchControlNodeParams,
   restoreControlNode: RestoreControlNodeParams,
   releaseCharacter: ReleaseCharacterParams,
@@ -256,6 +258,7 @@ function applyDefaultTarget(step: SceneBehavior): void {
     scriptType !== 'controlCharacter' &&
     scriptType !== 'offsetCamera' &&
     scriptType !== 'restoreCamera' &&
+    scriptType !== 'setCameraFromNode' &&
     scriptType !== 'spawnPrefab' &&
     scriptType !== 'coupon' &&
     scriptType !== 'showPurpose'

@@ -127,8 +127,11 @@ export function shouldSyncMoveToCharacterCamera(options: {
    * The caller releases that pose before rebuilding character follow.
    */
   cameraShotFinalPoseHeld?: boolean
+  /** A node-reference camera pose remains exclusive until explicitly restored. */
+  cameraNodeReferencePoseHeld?: boolean
 }): boolean {
-  return options.cameraShotActive !== true
+  return options.cameraNodeReferencePoseHeld !== true
+    && options.cameraShotActive !== true
     && options.subjectType === 'character'
     && Boolean(options.subjectNodeId)
     && options.subjectNodeId === options.controlledCharacterNodeId

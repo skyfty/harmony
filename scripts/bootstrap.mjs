@@ -152,13 +152,26 @@ function cleanPackageOutputs(packageNames) {
   }
 }
 
+/**
+ * Return the platform-owned output directory to clean. A missing result means
+ * the build owns the whole dist directory and must use the legacy cleanup.
+ */
+export function resolveAppCleanupTarget(appName, platform = '', phase = 'build') {
+  if ((appName !== 'viewer' && appName !== 'tour') || !platform || !phase) {
+    return undefined;
+  }
+
+  // Tour passes a concrete target for every platform. Viewer uses "mp" for
+  // several mini-program builds, so only its concrete platform names are safe
+  // to map to a child directory here.
+  const hasPlatformOutput = platform === 'h5' || platform.startsWith('mp-');
+  return hasPlatformOutput ? `dist/${phase}/${platform}` : undefined;
+}
+
 function cleanAppCaches(appName, platform = '', phase = 'build') {
   rmSync(resolve(packageRoots[appName], 'node_modules/.vite'), { recursive: true, force: true });
-  if ((appName === 'viewer' || appName === 'tour') && platform.startsWith('mp-')) {
-    rmSync(resolve(packageRoots[appName], `dist/${phase}/${platform}`), { recursive: true, force: true });
-  } else {
-    rmSync(resolve(packageRoots[appName], 'dist'), { recursive: true, force: true });
-  }
+  const outputTarget = resolveAppCleanupTarget(appName, platform, phase);
+  rmSync(resolve(packageRoots[appName], outputTarget ?? 'dist'), { recursive: true, force: true });
 }
 
 async function syncViewerSharedArtifacts() {

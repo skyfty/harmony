@@ -857,6 +857,7 @@ export interface HarmonyPreviewRuntimeState {
     near: number
     far: number
   } | null
+  cameraDebugLog: HarmonyPreviewCameraDebugEntry[]
   collision: {
     kinematicMeshCount: number
     candidateMeshCount: number
@@ -868,6 +869,14 @@ export interface HarmonyPreviewRuntimeState {
     traceRevision: number
     characterTrace: HarmonyPreviewCollisionTraceEntry[]
   }
+}
+
+export interface HarmonyPreviewCameraDebugEntry {
+  sequence: number
+  timeMs: number
+  timestamp: string
+  event: string
+  data: Record<string, unknown>
 }
 
 export interface HarmonyScreenshotResult {

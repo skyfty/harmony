@@ -2024,6 +2024,35 @@ async function executeDomainOperation(
             }
             step.script = ensureBehaviorParams(script)
           }
+          if (script.type === 'setCameraFromNode') {
+            const params = script.params
+            if (!isRecord(params)) {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                'Set Camera from Node params must be an object',
+              )
+            }
+            const targetNodeId = params.targetNodeId
+            if (
+              targetNodeId !== undefined
+              && targetNodeId !== null
+              && typeof targetNodeId !== 'string'
+            ) {
+              throw new AgentBridgeError(
+                'VALIDATION_FAILED',
+                'Set Camera from Node targetNodeId must be a node id or null',
+              )
+            }
+            if (typeof targetNodeId === 'string' && targetNodeId.trim()) {
+              if (!store.getNodeById(targetNodeId.trim())) {
+                throw new AgentBridgeError(
+                  'VALIDATION_FAILED',
+                  `Set Camera from Node target ${targetNodeId} was not found`,
+                )
+              }
+            }
+            step.script = ensureBehaviorParams(script)
+          }
           if (script.type === 'blockInput') {
             const params = script.params
             if (

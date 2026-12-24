@@ -94,6 +94,14 @@ reuses a floor anchor and binds it to a `playAnimation` step with
 `holdCharacterPose=true`. The character is moved to this anchor before movement
 resumes, preventing its collision capsule from being released inside a seat.
 
+Behavior sequences also support the `setCameraFromNode` script with
+`params.targetNodeId` (or `null` for the behavior owner). At trigger time it
+samples that node's world origin and orientation, places the main camera at the
+origin, aligns camera forward with the node's local X+ axis and camera up with
+its local Y+ axis, then holds the pose until `restoreCamera` or another camera
+owner takes over. Projection settings are preserved and the target node does not
+need a `viewPoint` component.
+
 Component schemas report whether a component uses generic or domain editing. Generic writes reject protected complex fields with `FIELD_REQUIRES_DOMAIN_TOOL`.
 
 `harmony_asset_import_local` imports absolute local file paths into the current scene AssetsPanel catalog. It supports images, textures, models, and generic files, reuses the Editor's local cache and thumbnail pipeline, de-duplicates by content hash, and records a successful batch as one undoable asset-catalog revision. The limits are 20 files, 16 MB per file, and 32 MB decoded per batch. This imports scene-local assets only; it does not upload them to the resource server.

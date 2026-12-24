@@ -31,6 +31,7 @@ import type {
   OffsetCameraBehaviorParams,
   RestoreCameraBehaviorParams,
   CameraShotBehaviorParams,
+  SetCameraFromNodeBehaviorParams,
   SwitchControlNodeBehaviorParams,
   RestoreControlNodeBehaviorParams,
   CouponBehaviorParams,
@@ -39,6 +40,7 @@ import type {
   LockCharacterAndMoveBehaviorParams,
 } from '../core'
 import { normalizeControlNodeTransitionPreset, normalizeWatchRestorePositionSource } from '../core'
+import { normalizeSetCameraFromNodeBehaviorParams } from './cameraNodeReferenceRuntime'
 import {
   behaviorMapToList,
   cloneBehaviorList,
@@ -343,6 +345,16 @@ export type BehaviorRuntimeEvent =
       behaviorId: string
       params: CameraShotBehaviorParams
       token?: string
+    }
+  | {
+      type: 'set-camera-from-node'
+      nodeId: string
+      action: BehaviorEventType
+      sequenceId: string
+      behaviorSequenceId: string
+      behaviorId: string
+      targetNodeId: string
+      token: string
     }
   | {
       type: 'control-node-switch'
@@ -1264,6 +1276,32 @@ function createCameraShotEvent(
   }
 }
 
+function createSetCameraFromNodeEvent(
+  state: BehaviorSequenceState,
+  behavior: SceneBehavior,
+): Extract<BehaviorRuntimeEvent, { type: 'set-camera-from-node' }> {
+  const token = createToken(state.id, state.index)
+  pendingTokens.set(token, {
+    token,
+    sequenceId: state.id,
+    stepIndex: state.index,
+  })
+  state.status = 'waiting'
+  const params = normalizeSetCameraFromNodeBehaviorParams(
+    behavior.script.params as Partial<SetCameraFromNodeBehaviorParams> | undefined,
+  )
+  return {
+    type: 'set-camera-from-node',
+    nodeId: state.nodeId,
+    action: state.action,
+    sequenceId: state.id,
+    behaviorSequenceId: state.behaviorSequenceId,
+    behaviorId: behavior.id,
+    targetNodeId: params.targetNodeId ?? state.nodeId,
+    token,
+  }
+}
+
 function createSwitchControlNodeEvent(
   state: BehaviorSequenceState,
   behavior: SceneBehavior,
@@ -1619,6 +1657,9 @@ function advanceSequence(state: BehaviorSequenceState): BehaviorRuntimeEvent[] {
         state.index += 1
         continue
       }
+      case 'setCameraFromNode':
+        events.push(createSetCameraFromNodeEvent(state, behavior))
+        return events
       case 'switchControlNode':
         events.push(createSwitchControlNodeEvent(state, behavior))
         return events

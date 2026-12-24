@@ -893,6 +893,7 @@ export type BehaviorScriptType =
   | 'offsetCamera'
   | 'restoreCamera'
   | 'cameraShot'
+  | 'setCameraFromNode'
   | 'switchControlNode'
   | 'restoreControlNode'
   | 'releaseCharacter'
@@ -1185,6 +1186,15 @@ export interface OffsetCameraBehaviorParams {
 
 export interface RestoreCameraBehaviorParams {
   /** Controlled node whose follow camera offset should be restored. Defaults to the behavior owner node. */
+  targetNodeId: string | null
+}
+
+export interface SetCameraFromNodeBehaviorParams {
+  /**
+   * Scene node whose world origin becomes the camera position. The camera looks
+   * along the node's local X+ axis with the node's local Y+ axis as camera up.
+   * Null defaults to the behavior owner node.
+   */
   targetNodeId: string | null
 }
 
@@ -1511,6 +1521,10 @@ export type SceneBehaviorScriptBinding =
   | {
       type: 'cameraShot'
       params: CameraShotBehaviorParams
+    }
+  | {
+      type: 'setCameraFromNode'
+      params: SetCameraFromNodeBehaviorParams
     }
   | {
       type: 'switchControlNode'

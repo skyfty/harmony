@@ -64,6 +64,10 @@ import {
   type CameraShotTimeline,
 } from '@schema/behaviors/cameraShotRuntime'
 import {
+	resolveCameraNodeReferencePose,
+	type CameraNodeReferencePose,
+} from '@schema/behaviors/cameraNodeReferenceRuntime'
+import {
 	captureWatchRestoreFollowCameraContinuity,
 	clearWatchRestorePoseStore,
 	consumeWatchRestorePose,
@@ -165,6 +169,7 @@ import { PreviewPerformanceMonitor } from '@/utils/previewPerformanceMonitor'
 import type {
 	HarmonyPreviewControlRequest,
 	HarmonyPreviewControlResult,
+	HarmonyPreviewCameraDebugEntry,
 	HarmonyPreviewDebugState,
 	HarmonyPreviewPerformanceRequest,
 	HarmonyPreviewPerformanceResult,
@@ -2930,15 +2935,176 @@ type ActiveCameraShotRuntime = {
 
 let activeCameraShotRuntime: ActiveCameraShotRuntime | null = null
 let cameraShotFinalPoseHeld = false
+let cameraNodeReferencePoseHeld = false
+let cameraNodeReferencePose: CameraNodeReferencePose | null = null
+let cameraNodeReferenceTargetNodeId: string | null = null
+let cameraNodeReferenceRestoreControlsEnabled: boolean | null = null
+const CAMERA_DEBUG_LOG_LIMIT = 500
+const CAMERA_RECOVERY_TRACE_DURATION_MS = 8000
+const CAMERA_RECOVERY_TRACE_INTERVAL_MS = 100
+const cameraDebugLog: HarmonyPreviewCameraDebugEntry[] = []
+let cameraDebugSequence = 0
+let cameraRecoveryTraceUntilMs = 0
+let nextCameraRecoveryTraceAtMs = 0
+let lastCharacterFollowCameraUpdate = {
+	timeMs: 0,
+	deltaSeconds: 0,
+	immediate: false,
+	result: false,
+	reason: 'not-called',
+}
 const cameraShotTargetScratch = new THREE.Vector3()
 const cameraShotForwardScratch = new THREE.Vector3()
 const cameraShotLookAtScratch = new THREE.Vector3()
 
+function recordCameraDebug(event: string, data: Record<string, unknown> = {}): void {
+	const now = performance.now()
+	const entry: HarmonyPreviewCameraDebugEntry = {
+		sequence: ++cameraDebugSequence,
+		timeMs: Math.round(now * 10) / 10,
+		timestamp: new Date().toISOString(),
+		event,
+		data,
+	}
+	cameraDebugLog.push(entry)
+	if (cameraDebugLog.length > CAMERA_DEBUG_LOG_LIMIT) {
+		cameraDebugLog.splice(0, cameraDebugLog.length - CAMERA_DEBUG_LOG_LIMIT)
+	}
+	console.info(`[CameraRecoveryDebug #${entry.sequence}] ${event}`, data)
+}
+
+function beginCameraRecoveryTrace(label: string): void {
+	const now = performance.now()
+	cameraRecoveryTraceUntilMs = Math.max(
+		cameraRecoveryTraceUntilMs,
+		now + CAMERA_RECOVERY_TRACE_DURATION_MS,
+	)
+	nextCameraRecoveryTraceAtMs = now
+	recordCameraDebug('trace-begin', {
+		label,
+		untilMs: Math.round(cameraRecoveryTraceUntilMs),
+		state: buildCameraRecoveryDebugState(),
+	})
+}
+
+function sampleCameraRecoveryTraceIfDue(): void {
+	if (!cameraRecoveryTraceUntilMs) {
+		return
+	}
+	const now = performance.now()
+	if (now >= cameraRecoveryTraceUntilMs) {
+		cameraRecoveryTraceUntilMs = 0
+		recordCameraDebug('trace-end', {
+			state: buildCameraRecoveryDebugState(),
+		})
+		return
+	}
+	if (now < nextCameraRecoveryTraceAtMs) {
+		return
+	}
+	nextCameraRecoveryTraceAtMs = now + CAMERA_RECOVERY_TRACE_INTERVAL_MS
+	recordCameraDebug('trace-sample', {
+		state: buildCameraRecoveryDebugState(),
+	})
+}
+
+function setCharacterFollowCameraUpdateDebug(
+	reason: string,
+	result: boolean,
+	deltaSeconds: number,
+	immediate: boolean,
+): void {
+	lastCharacterFollowCameraUpdate = {
+		timeMs: Math.round(performance.now() * 10) / 10,
+		deltaSeconds,
+		immediate,
+		result,
+		reason,
+	}
+}
+
 function isCameraShotCameraPoseLocked(): boolean {
 	return shouldCameraShotOwnCameraPose({
 		active: Boolean(activeCameraShotRuntime),
-		holdFinalPose: cameraShotFinalPoseHeld,
+		holdFinalPose: cameraShotFinalPoseHeld || cameraNodeReferencePoseHeld,
 	})
+}
+
+function releaseCameraNodeReferencePoseHold(restoreControls = true, reason = 'unspecified'): boolean {
+	if (!cameraNodeReferencePoseHeld) {
+		return false
+	}
+	const previousTargetNodeId = cameraNodeReferenceTargetNodeId
+	const stateBefore = buildCameraRecoveryDebugState()
+	cameraNodeReferencePoseHeld = false
+	cameraNodeReferencePose = null
+	cameraNodeReferenceTargetNodeId = null
+	const restoreEnabled = cameraNodeReferenceRestoreControlsEnabled
+	cameraNodeReferenceRestoreControlsEnabled = null
+	if (restoreControls && mapControls && restoreEnabled !== null) {
+		mapControls.enabled = restoreEnabled
+	}
+	recordCameraDebug('node-reference-release', {
+		reason,
+		restoreControls,
+		previousTargetNodeId,
+		restoreControlsEnabled: restoreEnabled,
+		stateBefore,
+		stateAfter: buildCameraRecoveryDebugState(),
+	})
+	return true
+}
+
+function applyCameraNodeReferencePose(pose: CameraNodeReferencePose, targetNodeId: string | null = null): boolean {
+	const activeCamera = camera
+	if (!activeCamera) {
+		return false
+	}
+	if (!cameraNodeReferencePoseHeld) {
+		cameraNodeReferenceRestoreControlsEnabled = mapControls?.enabled ?? null
+	}
+	cameraNodeReferencePoseHeld = true
+	cameraNodeReferencePose = {
+		position: pose.position.clone(),
+		quaternion: pose.quaternion.clone(),
+		forward: pose.forward.clone(),
+		up: pose.up.clone(),
+	}
+	cameraNodeReferenceTargetNodeId = targetNodeId
+	activeCamera.position.copy(pose.position)
+	activeCamera.quaternion.copy(pose.quaternion).normalize()
+	if (mapControls) {
+		mapControls.enabled = false
+		mapControls.target.copy(pose.position).addScaledVector(pose.forward, 3)
+	}
+	lastOrbitState.position.copy(activeCamera.position)
+	lastOrbitState.target.copy(mapControls?.target ?? cameraShotTargetScratch.copy(pose.position).addScaledVector(pose.forward, 3))
+	scenePreviewPerf.markInstancedCullingDirty()
+	recordCameraDebug('node-reference-apply', {
+		targetNodeId,
+		pose: {
+			position: pose.position.toArray(),
+			forward: pose.forward.toArray(),
+			up: pose.up.toArray(),
+		},
+		state: buildCameraRecoveryDebugState(),
+	})
+	return true
+}
+
+function updateCameraNodeReferencePoseForFrame(activeCamera: THREE.PerspectiveCamera): void {
+	const pose = cameraNodeReferencePose
+	if (!pose) {
+		return
+	}
+	activeCamera.position.copy(pose.position)
+	activeCamera.quaternion.copy(pose.quaternion).normalize()
+	if (mapControls) {
+		mapControls.enabled = false
+		mapControls.target.copy(pose.position).addScaledVector(pose.forward, 3)
+	}
+	lastOrbitState.position.copy(activeCamera.position)
+	lastOrbitState.target.copy(mapControls?.target ?? cameraShotTargetScratch.copy(pose.position).addScaledVector(pose.forward, 3))
 }
 const assetObjectUrlCache = new Map<string, string>()
 const DISPLAY_BOARD_RESOLVER_KEY = '__harmonyResolveDisplayBoardMedia'
@@ -8491,6 +8657,7 @@ watch(isInstancingDebugVisible, (visible) => {
 
 watch(characterCameraMode, (mode) => {
 	cameraShotFinalPoseHeld = false
+	releaseCameraNodeReferencePoseHold()
 	if (mode === 'follow') {
 		const activeCamera = camera
 		if (activeCamera) {
@@ -9768,7 +9935,34 @@ function processBehaviorEvents(events: BehaviorRuntimeEvent[] | BehaviorRuntimeE
 		return
 	}
 	const list = Array.isArray(events) ? events : [events]
-	list.forEach((entry) => handleBehaviorRuntimeEvent(entry))
+	list.forEach((entry) => {
+		if (
+			entry.type.startsWith('camera')
+			|| entry.type.startsWith('sequence-')
+			|| entry.type === 'set-camera-from-node'
+			|| entry.type === 'move-to'
+			|| entry.type === 'play-animation'
+			|| entry.type === 'stop-animation'
+			|| entry.type === 'lock-character-and-move'
+			|| entry.type === 'trigger-behavior'
+		) {
+			const eventDetails = entry as {
+				nodeId?: string
+				behaviorId?: string | null
+				targetNodeId?: string
+				action?: string
+			}
+			recordCameraDebug('behavior-event', {
+				eventType: entry.type,
+				nodeId: eventDetails.nodeId ?? null,
+				behaviorId: eventDetails.behaviorId ?? null,
+				targetNodeId: eventDetails.targetNodeId ?? null,
+				action: eventDetails.action ?? null,
+				state: buildCameraRecoveryDebugState(),
+			})
+		}
+		handleBehaviorRuntimeEvent(entry)
+	})
 }
 
 function resolveBehaviorToken(token: string, resolution: BehaviorEventResolution) {
@@ -10786,25 +10980,31 @@ function updateCharacterFollowCamera(
 	immediate = false,
 ): boolean {
 	if (isCameraShotCameraPoseLocked()) {
+		setCharacterFollowCameraUpdateDebug('camera-pose-locked', false, delta, immediate)
 		return false
 	}
 	if (isWatchCameraLocked() || activeCameraLookTween) {
+		setCharacterFollowCameraUpdateDebug('watch-or-look-tween', false, delta, immediate)
 		return false
 	}
 	if (vehicleDriveState.active || characterCameraMode.value !== 'follow') {
+		setCharacterFollowCameraUpdateDebug('vehicle-or-non-follow-mode', false, delta, immediate)
 		return false
 	}
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
 	if (!controlledNodeId) {
 		resetCharacterFollowCameraState()
+		setCharacterFollowCameraUpdateDebug('no-controlled-character', false, delta, immediate)
 		return false
 	}
 	if (characterPoseLockRuntime.isNodeLocked(controlledNodeId) && !immediate) {
+		setCharacterFollowCameraUpdateDebug('character-pose-locked', false, delta, immediate)
 		return false
 	}
 	const protagonistObject = findDefaultControlledCharacterObject()
 	if (!protagonistObject) {
 		resetCharacterFollowCameraState()
+		setCharacterFollowCameraUpdateDebug('no-protagonist-object', false, delta, immediate)
 		return false
 	}
 	protagonistObject.updateMatrixWorld(true)
@@ -10955,6 +11155,7 @@ function updateCharacterFollowCamera(
 			lastOrbitState.target.copy(characterFollowCameraState.currentTarget)
 		}
 	}
+	setCharacterFollowCameraUpdateDebug(updated ? 'updated' : 'follow-controller-returned-false', updated, delta, immediate)
 	return updated
 }
 
@@ -11850,6 +12051,12 @@ function syncMoveToControlledCharacterCamera(
 	subjectNodeId: string | null,
 ): boolean {
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+	recordCameraDebug('move-to-camera-sync-enter', {
+		subjectType,
+		subjectNodeId,
+		controlledNodeId,
+		state: buildCameraRecoveryDebugState(),
+	})
 	if (
 		!shouldSyncMoveToCharacterCamera({
 			subjectType,
@@ -11857,20 +12064,40 @@ function syncMoveToControlledCharacterCamera(
 			controlledCharacterNodeId: controlledNodeId,
 			cameraShotActive: Boolean(activeCameraShotRuntime),
 			cameraShotFinalPoseHeld,
+			cameraNodeReferencePoseHeld,
 		})
 		|| !camera
 	) {
+		recordCameraDebug('move-to-camera-sync-skip', {
+			reason: 'ownership-denied',
+			subjectType,
+			subjectNodeId,
+			controlledNodeId,
+			cameraAvailable: Boolean(camera),
+		})
 		return false
 	}
 	if (!activeCameraShotRuntime) {
 		cameraShotFinalPoseHeld = false
 	}
 	if (isCameraShotCameraPoseLocked()) {
+		recordCameraDebug('move-to-camera-sync-skip', {
+			reason: 'camera-pose-still-locked',
+			subjectType,
+			subjectNodeId,
+		})
 		return false
 	}
 	refreshCharacterControlLockState()
 	resetProtagonistPoseState()
-	return updateCharacterFollowCamera(0, camera, true)
+	const result = updateCharacterFollowCamera(0, camera, true)
+	recordCameraDebug('move-to-camera-sync-complete', {
+		subjectType,
+		subjectNodeId,
+		result,
+		state: buildCameraRecoveryDebugState(),
+	})
+	return result
 }
 
 function resolveMoveToSubjectBinding(subjectNodeId: string) {
@@ -12954,8 +13181,59 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
 	}
 	// A successful Watch becomes the active camera owner after a camera shot.
 	cameraShotFinalPoseHeld = false
+	releaseCameraNodeReferencePoseHold()
 	// Remember the configured leave-restore source for this watch session.
 	activeWatchRestorePositionSource.value = event.restorePositionSource
+	resolveBehaviorToken(event.token, { type: 'continue' })
+}
+
+function handleCameraNodeReferenceEvent(event: Extract<BehaviorRuntimeEvent, { type: 'set-camera-from-node' }>) {
+	const activeCamera = camera
+	const targetObject = nodeObjectMap.get(event.targetNodeId) ?? null
+	recordCameraDebug('node-reference-enter', {
+		behaviorId: event.behaviorId,
+		targetNodeId: event.targetNodeId,
+		targetAvailable: Boolean(targetObject),
+		cameraAvailable: Boolean(activeCamera),
+		state: buildCameraRecoveryDebugState(),
+	})
+	if (!activeCamera) {
+		recordCameraDebug('node-reference-fail', { reason: 'camera-unavailable', targetNodeId: event.targetNodeId })
+		resolveBehaviorToken(event.token, { type: 'fail', message: 'Camera unavailable' })
+		return
+	}
+	if (!targetObject) {
+		recordCameraDebug('node-reference-fail', { reason: 'target-node-missing', targetNodeId: event.targetNodeId })
+		resolveBehaviorToken(event.token, {
+			type: 'fail',
+			message: `Camera reference node ${event.targetNodeId} was not found`,
+		})
+		return
+	}
+	targetObject.updateWorldMatrix(true, false)
+	const pose = resolveCameraNodeReferencePose(
+		targetObject.getWorldPosition(new THREE.Vector3()),
+		targetObject.getWorldQuaternion(new THREE.Quaternion()),
+	)
+	if (!pose) {
+		recordCameraDebug('node-reference-fail', { reason: 'invalid-world-transform', targetNodeId: event.targetNodeId })
+		resolveBehaviorToken(event.token, {
+			type: 'fail',
+			message: `Camera reference node ${event.targetNodeId} has an invalid world transform`,
+		})
+		return
+	}
+	cancelCameraShotRuntime('Superseded by a node-reference camera pose.', true)
+	activeCameraLookTween = null
+	setCameraCaging(false)
+	if (activeWatchRestoreSnapshot.value) {
+		clearActiveWatchState()
+	}
+	if (!applyCameraNodeReferencePose(pose, event.targetNodeId)) {
+		resolveBehaviorToken(event.token, { type: 'fail', message: 'Camera unavailable' })
+		return
+	}
+	setCameraViewState('level')
 	resolveBehaviorToken(event.token, { type: 'continue' })
 }
 
@@ -12967,6 +13245,7 @@ function handleCameraShotEvent(event: Extract<BehaviorRuntimeEvent, { type: 'cam
 		return
 	}
 	cancelCameraShotRuntime('Superseded by a newer camera shot.', true)
+	releaseCameraNodeReferencePoseHold()
 	activeCameraLookTween = null
 	setCameraCaging(false)
 	const startPose: CameraShotPose = {
@@ -13216,6 +13495,7 @@ function handleLookLevelEvent(event: Extract<BehaviorRuntimeEvent, { type: 'look
 		resolveBehaviorToken(event.token, { type: 'fail', message: 'Camera unavailable' })
 		return
 	}
+	releaseCameraNodeReferencePoseHold()
 	resetCameraToLevelView()
 	resolveBehaviorToken(event.token, { type: 'continue' })
 }
@@ -13226,6 +13506,7 @@ function handleCameraOffsetEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
 		resolveBehaviorToken(event.token, { type: 'fail', message: 'No node provided to offset.' })
 		return
 	}
+	releaseCameraNodeReferencePoseHold()
 	setCameraOffsetOverride(
 		targetNodeId,
 		event.cameraFollowDistance,
@@ -13240,8 +13521,20 @@ function handleCameraOffsetEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
 }
 
 function handleCameraRestoreEvent(event: Extract<BehaviorRuntimeEvent, { type: 'camera-restore' }>) {
+	recordCameraDebug('restore-camera-enter', {
+		behaviorId: event.behaviorId,
+		eventTargetNodeId: event.targetNodeId,
+		state: buildCameraRecoveryDebugState(),
+	})
+	beginCameraRecoveryTrace('restoreCamera')
+	const releasedNodeReferencePose = releaseCameraNodeReferencePoseHold(true, 'restoreCamera')
 	const targetNodeId = resolveCameraOffsetTargetNodeId() ?? event.targetNodeId ?? event.nodeId ?? null
 	if (!targetNodeId) {
+		recordCameraDebug('restore-camera-fail', {
+			reason: 'missing-target-node',
+			releasedNodeReferencePose,
+			state: buildCameraRecoveryDebugState(),
+		})
 		resolveBehaviorToken(event.token, { type: 'fail', message: 'No node provided to restore.' })
 		return
 	}
@@ -13251,10 +13544,34 @@ function handleCameraRestoreEvent(event: Extract<BehaviorRuntimeEvent, { type: '
 		&& cameraState?.kind === 'offset'
 		&& cameraState.targetFrontBlend > 0
 	) {
+		recordCameraDebug('restore-camera-deferred', {
+			reason: 'character-pose-locked-with-front-offset',
+			targetNodeId,
+			releasedNodeReferencePose,
+			state: buildCameraRecoveryDebugState(),
+		})
 		resolveBehaviorToken(event.token, { type: 'continue' })
 		return
 	}
 	clearCameraOffsetOverride(targetNodeId)
+	let immediateFollowAttempted = false
+	let immediateFollowResult: boolean | null = null
+	if (releasedNodeReferencePose && camera && characterCameraMode.value === 'follow' && !vehicleDriveState.active) {
+		const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+		if (controlledNodeId && !characterPoseLockRuntime.isNodeLocked(controlledNodeId)) {
+			immediateFollowAttempted = true
+			resetCharacterFollowCameraState()
+			immediateFollowResult = updateCharacterFollowCamera(0, camera, true)
+		}
+	}
+	recordCameraDebug('restore-camera-complete', {
+		targetNodeId,
+		releasedNodeReferencePose,
+		hadOffsetOverride: Boolean(cameraState),
+		immediateFollowAttempted,
+		immediateFollowResult,
+		state: buildCameraRecoveryDebugState(),
+	})
 	resolveBehaviorToken(event.token, { type: 'continue' })
 }
 
@@ -15209,6 +15526,9 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
 		case 'camera-shot':
 			handleCameraShotEvent(event)
 			break
+		case 'set-camera-from-node':
+			handleCameraNodeReferenceEvent(event)
+			break
 		case 'show-purpose-controls':
 			handleShowPurposeControlsEvent(event)
 			break
@@ -15514,6 +15834,9 @@ function cancelCameraShotRuntime(reason: string, useNewShot = false): void {
 	}
 	cameraShotFinalPoseHeld = false
 	activeCameraShotRuntime = null
+	if (useNewShot && mapControls) {
+		mapControls.enabled = runtime.restoreState.controlsEnabled
+	}
 	if (!useNewShot && camera) {
 		const restore = runtime.restoreState
 		camera.position.copy(restore.position)
@@ -15975,6 +16298,10 @@ function updateCameraControlsForFrame(
 		lastOrbitState.target.copy(mapControls?.target ?? cameraShotTargetScratch)
 		return
 	}
+	if (cameraNodeReferencePoseHeld) {
+		updateCameraNodeReferencePoseForFrame(activeCamera)
+		return
+	}
 	if (mapControls && !followCameraActive) {
 		updateOrbitCameraLookTween(delta)
 		mapControls.update()
@@ -16428,6 +16755,10 @@ function startAnimationLoop() {
 		updatePurposeControlsPlacement(activeCamera,delta)
 		updatePerFrameDiagnostics(delta)
 		physicsCollisionDebugRuntime.update()
+		if (cameraNodeReferencePoseHeld) {
+			updateCameraNodeReferencePoseForFrame(activeCamera)
+		}
+		sampleCameraRecoveryTraceIfDue()
 
 		// 4) Render + stats
 		const renderOptimizationStartedAt = performance.now()
@@ -21366,6 +21697,67 @@ function buildPreviewPerformanceSnapshot(): HarmonyPreviewPerformanceSnapshot {
 	}
 }
 
+function buildCameraRecoveryDebugState(): Record<string, unknown> {
+	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
+	const bindingNodeId = controlledNodeId
+		? resolveCharacterControllerBindingNodeId(controlledNodeId)
+		: null
+	const motionNodeId = bindingNodeId ?? controlledNodeId
+	const controlledObject = motionNodeId ? nodeObjectMap.get(motionNodeId) ?? null : null
+	const activeCamera = camera
+	const cameraPosition = activeCamera?.getWorldPosition(new THREE.Vector3()) ?? null
+	const cameraForward = activeCamera?.getWorldDirection(new THREE.Vector3()) ?? null
+	const cameraQuaternion = activeCamera?.getWorldQuaternion(new THREE.Quaternion()) ?? null
+	const characterPosition = controlledObject?.getWorldPosition(new THREE.Vector3()) ?? null
+	const animationNodeId = controlledNodeId
+		? resolveDefaultControlledCharacterComponentProps()?.targetNodeId ?? controlledNodeId
+		: null
+	return {
+		nowMs: Math.round(performance.now() * 10) / 10,
+		controlledNodeId,
+		bindingNodeId,
+		animationClip: animationNodeId
+			? nodeAnimationRuntime.get(animationNodeId)?.activeClipName ?? null
+			: null,
+		characterControlLocked: characterControlLocked.value,
+		characterPoseLocked: controlledNodeId
+			? characterPoseLockRuntime.isNodeLocked(controlledNodeId)
+			: null,
+		characterCameraMode: characterCameraMode.value,
+		vehicleDriveActive: vehicleDriveState.active,
+		watchCameraLocked: isWatchCameraLocked(),
+		cameraLookTweenActive: Boolean(activeCameraLookTween),
+		nodeReferencePoseHeld: cameraNodeReferencePoseHeld,
+		nodeReferenceTargetNodeId: cameraNodeReferenceTargetNodeId,
+		cameraShotActive: Boolean(activeCameraShotRuntime),
+		cameraShotFinalPoseHeld: cameraShotFinalPoseHeld,
+		followNodeId: characterCameraFollowNodeId,
+		followStateInitialized: characterFollowCameraState.initialized,
+		lastFollowUpdate: { ...lastCharacterFollowCameraUpdate },
+		cameraPosition: cameraPosition
+			? { x: cameraPosition.x, y: cameraPosition.y, z: cameraPosition.z }
+			: null,
+		cameraQuaternion: cameraQuaternion
+			? {
+					x: cameraQuaternion.x,
+					y: cameraQuaternion.y,
+					z: cameraQuaternion.z,
+					w: cameraQuaternion.w,
+				}
+			: null,
+		cameraForward: cameraForward
+			? { x: cameraForward.x, y: cameraForward.y, z: cameraForward.z }
+			: null,
+		controlsTarget: mapControls
+			? { x: mapControls.target.x, y: mapControls.target.y, z: mapControls.target.z }
+			: null,
+		controlsEnabled: mapControls?.enabled ?? null,
+		characterPosition: characterPosition
+			? { x: characterPosition.x, y: characterPosition.y, z: characterPosition.z }
+			: null,
+	}
+}
+
 function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 	const activeCamera = camera
 	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
@@ -21544,6 +21936,10 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 		},
 		animation: characterAnimationState,
 		camera: cameraState,
+		cameraDebugLog: cameraDebugLog.map((entry) => ({
+			...entry,
+			data: { ...entry.data },
+		})),
 		collision: {
 			kinematicMeshCount: nonPhysicsCollisionWorld.meshCount(),
 			candidateMeshCount: collisionStats.candidateMeshes,
@@ -21974,6 +22370,7 @@ onBeforeUnmount(() => {
 	closeGuideWaypointMenu()
 	guideWaypointMenuItems.value = []
 	cancelMoveToTransition()
+	releaseCameraNodeReferencePoseHold(false)
 	clearSceneInitState()
 	if (screenshotStatusTimer) {
 		clearTimeout(screenshotStatusTimer)

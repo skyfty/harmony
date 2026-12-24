@@ -41,6 +41,7 @@ import type {
   OffsetCameraBehaviorParams,
   RestoreCameraBehaviorParams,
   CameraShotBehaviorParams,
+  SetCameraFromNodeBehaviorParams,
   SwitchControlNodeBehaviorParams,
   RestoreControlNodeBehaviorParams,
   ReleaseCharacterBehaviorParams,
@@ -72,6 +73,10 @@ import {
   createDefaultCameraShotBehaviorParams,
   normalizeCameraShotBehaviorParams,
 } from './cameraShotRuntime'
+import {
+  cloneSetCameraFromNodeBehaviorParams,
+  normalizeSetCameraFromNodeBehaviorParams,
+} from './cameraNodeReferenceRuntime'
 
 export interface BehaviorActionDefinition {
   id: BehaviorEventType
@@ -549,6 +554,15 @@ const scriptDefinitions: BehaviorScriptDefinition[] = [
     icon: 'mdi-camera-marker-outline',
     createDefaultParams(): CameraShotBehaviorParams {
       return createDefaultCameraShotBehaviorParams()
+    },
+  },
+  {
+    id: 'setCameraFromNode',
+    label: 'Set Camera from Node',
+    description: 'Place the camera at a node origin and align camera forward with the node X+ axis and camera up with node Y+.',
+    icon: 'mdi-camera-outline',
+    createDefaultParams(): SetCameraFromNodeBehaviorParams {
+      return { targetNodeId: null }
     },
   },
   {
@@ -1336,6 +1350,13 @@ function cloneScriptBinding(binding: SceneBehaviorScriptBinding): SceneBehaviorS
           normalizeCameraShotBehaviorParams(binding.params),
         ),
       }
+    case 'setCameraFromNode':
+      return {
+        type: 'setCameraFromNode',
+        params: cloneSetCameraFromNodeBehaviorParams(
+          normalizeSetCameraFromNodeBehaviorParams(binding.params),
+        ),
+      }
     case 'switchControlNode': {
       const params = binding.params as Partial<SwitchControlNodeBehaviorParams> | undefined
       return {
@@ -1846,6 +1867,11 @@ export function ensureBehaviorParams(
         return {
           type: 'cameraShot',
           params: normalizeCameraShotBehaviorParams(script.params),
+        }
+      case 'setCameraFromNode':
+        return {
+          type: 'setCameraFromNode',
+          params: normalizeSetCameraFromNodeBehaviorParams(script.params),
         }
       case 'switchControlNode': {
         const params = script.params as Partial<SwitchControlNodeBehaviorParams> | undefined

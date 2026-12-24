@@ -52,7 +52,18 @@
       @watch-snapshot-saved="handleWatchSnapshotSaved"
     />
 
-    <view v-if="!sceneryVisible" class="scenery-fallback">
+    <view v-if="showRuntimePreparation" class="scenery-runtime-loading">
+      <SceneLoadOverlay
+        :loading="true"
+        :scene-switch-overlay-visible="false"
+        :scene-switch-flash-active="false"
+        :scene-init="runtimePreparationSceneInit"
+        :scene-download="runtimePreparationSceneDownload"
+        :resource-preload="runtimePreparationResourcePreload"
+      />
+    </view>
+
+    <view v-else-if="showSceneryFallback" class="scenery-fallback">
       <view class="scenery-fallback__card">
         <text class="scenery-fallback__title">{{ scenicTitle || '景区导览' }}</text>
         <text class="scenery-fallback__message">
@@ -68,6 +79,7 @@
 import { computed, ref } from 'vue';
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app';
 import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue';
+import SceneLoadOverlay from './uni_modules/scenery/components/SceneLoadOverlay.vue';
 import { createSceneryPhysicsBridge } from './createSceneryPhysicsBridge';
 import { getProfile } from '@/api/mini/profile';
 import { getDownloadCdnBaseUrl } from '@harmony/utils/http';
@@ -140,12 +152,48 @@ const hasRenderableSceneInput = computed(() => Boolean(projectId.value.trim() ||
 const sceneryVisible = computed(() => (
   hasRenderableSceneInput.value && !sceneryLoadError.value && sceneryEnabled.value
 ));
+const showRuntimePreparation = computed(() => (
+  hasRenderableSceneInput.value
+  && sceneryRuntimeLoading.value
+  && !sceneryEnabled.value
+  && !sceneryLoadError.value
+));
+const showSceneryFallback = computed(() => !sceneryVisible.value && !showRuntimePreparation.value);
 const sceneryFallbackMessage = computed(() => (
   sceneryLoadError.value
-  || (sceneryRuntimeLoading.value
-    ? '正在准备场景运行环境，请稍候…'
-    : '当前场景暂时无法预览，请返回后重试。其他景区信息和账户功能仍可正常使用。')
+  || '当前场景暂时无法预览，请返回后重试。其他景区信息和账户功能仍可正常使用。'
 ));
+
+const runtimePreparationSceneInit = {
+  active: true,
+  stage: 'preparing' as const,
+  label: '',
+  percent: 0,
+  currentIndex: 0,
+  currentTotal: 0,
+  indeterminate: true,
+};
+const runtimePreparationSceneDownload = {
+  active: false,
+  phase: 'download' as const,
+  loaded: 0,
+  total: 0,
+  percent: 0,
+  label: '',
+  detail: '',
+  currentIndex: 0,
+  currentTotal: 0,
+  currentLabel: '',
+  indeterminate: false,
+};
+const runtimePreparationResourcePreload = {
+  active: false,
+  loaded: 0,
+  total: 0,
+  loadedBytes: 0,
+  totalBytes: 0,
+  label: '',
+};
 
 const nominateStateMap = computed(() => {
   const vehicleIdentifier = selectedVehicleIdentifier.value.trim();
@@ -675,8 +723,19 @@ onUnload(() => {
 
 <style scoped>
 .page {
+  position: relative;
   width: 100%;
   height: 100vh;
+}
+
+.scenery-runtime-loading {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1500;
+  background: #e9eef5;
 }
 
 .scenery-fallback {

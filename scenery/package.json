@@ -37,6 +37,7 @@
     "test:waypoint-menu-availability": "node --experimental-strip-types --test tests/guideWaypointMenuAvailability.test.mts",
     "test:asset-preload-plan": "node --experimental-strip-types --test tests/assetPreloadPlan.test.mts",
     "test:checkin-heart-strip": "node --experimental-strip-types --test tests/checkinHeartStrip.test.mts",
+    "test:reward-presentation-gate": "node --experimental-strip-types --test tests/rewardPresentationGate.test.mts",
     "test:skin-selection-gate": "node --experimental-strip-types --test tests/skinSelectionGate.test.mts",
     "test:skin-asset-fallback": "node --experimental-strip-types --test tests/skinAssetFallback.test.mts",
     "test:external-actor-fallback": "node --experimental-strip-types --test tests/externalActorFallback.test.mts",

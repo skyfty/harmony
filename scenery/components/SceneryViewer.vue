@@ -901,6 +901,10 @@ import {
   type CameraShotTimeline,
 } from '@harmony/schema/behaviors/cameraShotRuntime';
 import {
+  resolveCameraNodeReferencePose,
+  type CameraNodeReferencePose,
+} from '@harmony/schema/behaviors/cameraNodeReferenceRuntime';
+import {
   captureWatchRestoreFollowCameraContinuity,
   clearWatchRestorePoseStore,
   consumeWatchRestorePose,
@@ -1433,6 +1437,7 @@ import {
   ViewerTransientPromptScheduler,
   type ViewerTransientPrompt,
 } from '../common/utils/viewerTransientPromptScheduler';
+import { RewardPresentationGate } from '../common/utils/rewardPresentationGate';
 import { warpGateComponentDefinition } from '@harmony/schema/components/definitions/warpGateComponent';
 import { setGroundTextureSourceResolver } from '@harmony/schema/groundTextureSourceResolver';
 import {
@@ -1948,6 +1953,8 @@ const emit = defineEmits<{
 
 const rewardNotice = ref<RewardReportResult | null>(null);
 const rewardIsAllCheckins = computed(() => rewardNotice.value?.rewardKind === 'all-checkins-completed');
+const rewardPresentationGate = new RewardPresentationGate<RewardReportResult>();
+let rewardPresentationScope = 0;
 const rewardConfettiPieces = Array.from({ length: 18 }, (_, index) => ({
   id: index,
   style: {
@@ -1974,12 +1981,18 @@ function rewardFailureLabel(reason: 'sold-out' | 'expired' | 'unavailable'): str
   }[reason];
 }
 
-function acceptRewardOutcome(outcome: RewardReportOutcome): void {
+function acceptRewardOutcome(
+  outcome: RewardReportOutcome,
+  presentationScope = rewardPresentationScope,
+): void {
   if (!isRewardReportSuccess(outcome)) {
     emit('reward-failed', outcome);
     return;
   }
   emit('reward-result', outcome);
+  if (presentationScope !== rewardPresentationScope) {
+    return;
+  }
   if (outcome.awarded.length) {
     const completedAllCheckins = outcome.rewardKind === 'all-checkins-completed'
       || Boolean(
@@ -1987,9 +2000,16 @@ function acceptRewardOutcome(outcome: RewardReportOutcome): void {
         && outcome.checkin.totalNodeIds.length > 0
         && outcome.checkin.totalNodeIds.every((nodeId) => outcome.checkin!.completedNodeIds.includes(nodeId)),
       )
-    rewardNotice.value = completedAllCheckins
+    const notice: RewardReportResult = completedAllCheckins
       ? { ...outcome, rewardKind: 'all-checkins-completed' }
       : { ...outcome, rewardKind: outcome.rewardKind ?? 'coupon' }
+    const immediateNotice = rewardPresentationGate.requestPresentation(
+      notice,
+      notice.rewardKind === 'all-checkins-completed',
+    )
+    if (immediateNotice) {
+      rewardNotice.value = immediateNotice
+    }
   }
 }
 
@@ -5563,9 +5583,11 @@ const guideWaypointMenuContextRevision = ref(0);
 const selectedGuideSpotNodeId = ref<string | null>(null);
 const tappedHeartNodeId = ref<string | null>(null);
 const pumpingHeartNodeId = ref<string | null>(null);
+const HEART_PUMP_ANIMATION_MS = 620;
 let heartTapAnimationTimer: ReturnType<typeof setTimeout> | null = null;
 let heartPumpAnimationTimer: ReturnType<typeof setTimeout> | null = null;
 let heartTapAnimationToken = 0;
+let heartPumpActivationToken: number | null = null;
 type ActiveGuideRouteJourney = {
   plan: GuideRouteJourneyPlan;
   spanIndex: number;
@@ -6806,6 +6828,9 @@ type ActiveCameraShotRuntime = {
 
 let activeCameraShotRuntime: ActiveCameraShotRuntime | null = null;
 let cameraShotFinalPoseHeld = false;
+let cameraNodeReferencePoseHeld = false;
+let cameraNodeReferencePose: CameraNodeReferencePose | null = null;
+let cameraNodeReferenceRestoreControlsEnabled: boolean | null = null;
 const cameraShotTargetScratch = new THREE.Vector3();
 const cameraShotForwardScratch = new THREE.Vector3();
 const cameraShotLookAtScratch = new THREE.Vector3();
@@ -6813,8 +6838,50 @@ const cameraShotLookAtScratch = new THREE.Vector3();
 function isCameraShotCameraPoseLocked(): boolean {
   return shouldCameraShotOwnCameraPose({
     active: Boolean(activeCameraShotRuntime),
-    holdFinalPose: cameraShotFinalPoseHeld,
+    holdFinalPose: cameraShotFinalPoseHeld || cameraNodeReferencePoseHeld,
   });
+}
+
+function releaseCameraNodeReferencePoseHold(restoreControls = true): boolean {
+  if (!cameraNodeReferencePoseHeld) {
+    return false;
+  }
+  cameraNodeReferencePoseHeld = false;
+  cameraNodeReferencePose = null;
+  const restoreEnabled = cameraNodeReferenceRestoreControlsEnabled;
+  cameraNodeReferenceRestoreControlsEnabled = null;
+  const controls = renderContext?.controls;
+  if (restoreControls && controls && restoreEnabled !== null) {
+    controls.enabled = restoreEnabled;
+  }
+  return true;
+}
+
+function applyCameraNodeReferencePose(pose: CameraNodeReferencePose): boolean {
+  const context = renderContext;
+  if (!context) {
+    return false;
+  }
+  if (!cameraNodeReferencePoseHeld) {
+    cameraNodeReferenceRestoreControlsEnabled = context.controls.enabled;
+  }
+  cameraNodeReferencePoseHeld = true;
+  if (cameraNodeReferencePose !== pose) {
+    cameraNodeReferencePose = {
+      position: pose.position.clone(),
+      quaternion: pose.quaternion.clone(),
+      forward: pose.forward.clone(),
+      up: pose.up.clone(),
+    };
+  }
+  runWithProgrammaticCameraMutationAndAnchor(() => {
+    context.camera.position.copy(pose.position);
+    context.camera.quaternion.copy(pose.quaternion).normalize();
+    context.controls.enabled = false;
+    context.controls.target.copy(pose.position).addScaledVector(pose.forward, 3);
+  });
+  markInstancedCullingDirty();
+  return true;
 }
 
 // Watch 拍照状态的取景包络：以进入 watch 时的观察目标为轨道中心，限制旋转与距离。
@@ -12508,14 +12575,27 @@ function triggerHeartPumpAnimation(nodeId: string): void {
   if (heartPumpAnimationTimer !== null) {
     clearTimeout(heartPumpAnimationTimer)
   }
+  if (heartPumpActivationToken !== null) {
+    rewardPresentationGate.cancelHeartActivation(heartPumpActivationToken)
+  }
   if (tappedHeartNodeId.value === nodeId) {
     tappedHeartNodeId.value = null
   }
+  const activationToken = rewardPresentationGate.beginHeartActivation()
+  heartPumpActivationToken = activationToken
   pumpingHeartNodeId.value = nodeId
   heartPumpAnimationTimer = setTimeout(() => {
+    if (heartPumpActivationToken !== activationToken) {
+      return
+    }
     pumpingHeartNodeId.value = null
     heartPumpAnimationTimer = null
-  }, 620)
+    heartPumpActivationToken = null
+    const deferredReward = rewardPresentationGate.completeHeartActivation(activationToken)
+    if (deferredReward) {
+      rewardNotice.value = deferredReward
+    }
+  }, HEART_PUMP_ANIMATION_MS)
 }
 
 function clearHeartAnimations(): void {
@@ -12530,7 +12610,18 @@ function clearHeartAnimations(): void {
   }
   tappedHeartNodeId.value = null
   pumpingHeartNodeId.value = null
+  heartPumpActivationToken = null
+  rewardPresentationGate.reset()
 }
+
+watch(
+  currentSceneId,
+  () => {
+    rewardPresentationScope += 1
+    clearHeartAnimations()
+  },
+  { flush: 'sync' },
+)
 
 function handleScenicSpotHeartTap(nodeId: string): void {
   triggerHeartTapAnimation(nodeId)
@@ -21438,6 +21529,9 @@ function cancelCameraShotRuntime(reason: string, useNewShot = false): void {
   }
   cameraShotFinalPoseHeld = false;
   activeCameraShotRuntime = null;
+  if (useNewShot && renderContext) {
+    renderContext.controls.enabled = runtime.restoreState.controlsEnabled;
+  }
   if (!useNewShot && renderContext) {
     const restore = runtime.restoreState;
     const { camera, controls } = renderContext;
@@ -22494,6 +22588,7 @@ function syncMoveToControlledCharacterCamera(
       controlledCharacterNodeId: controlledNodeId,
       cameraShotActive: Boolean(activeCameraShotRuntime),
       cameraShotFinalPoseHeld,
+      cameraNodeReferencePoseHeld,
     })
   ) {
     return false;
@@ -23887,8 +23982,42 @@ function handleWatchNodeEvent(event: Extract<BehaviorRuntimeEvent, { type: 'watc
   }
   // Watch becomes the active camera owner after a Camera Shot.
   cameraShotFinalPoseHeld = false;
+  releaseCameraNodeReferencePoseHold();
   // 记录本次拍照会话配置的退出恢复来源（冗余 Watch 请求同样刷新）。
   activeWatchRestorePositionSource.value = event.restorePositionSource;
+  resolveBehaviorToken(event.token, { type: 'continue' });
+}
+
+function handleCameraNodeReferenceEvent(event: Extract<BehaviorRuntimeEvent, { type: 'set-camera-from-node' }>) {
+  const targetObject = nodeObjectMap.get(event.targetNodeId) ?? null;
+  if (!renderContext) {
+    resolveBehaviorToken(event.token, { type: 'fail', message: '相机不可用' });
+    return;
+  }
+  if (!targetObject) {
+    resolveBehaviorToken(event.token, { type: 'fail', message: `相机参考节点 ${event.targetNodeId} 不存在` });
+    return;
+  }
+  targetObject.updateWorldMatrix(true, false);
+  const pose = resolveCameraNodeReferencePose(
+    targetObject.getWorldPosition(new THREE.Vector3()),
+    targetObject.getWorldQuaternion(new THREE.Quaternion()),
+  );
+  if (!pose) {
+    resolveBehaviorToken(event.token, { type: 'fail', message: `相机参考节点 ${event.targetNodeId} 的世界变换无效` });
+    return;
+  }
+  cancelCameraShotRuntime('被新的节点参考相机姿态打断', true);
+  activeCameraWatchTween = null;
+  setCameraCaging(false);
+  if (activeWatchRestoreSnapshot.value) {
+    clearActiveWatchState();
+  }
+  if (!applyCameraNodeReferencePose(pose)) {
+    resolveBehaviorToken(event.token, { type: 'fail', message: '相机不可用' });
+    return;
+  }
+  setCameraViewState('level');
   resolveBehaviorToken(event.token, { type: 'continue' });
 }
 
@@ -23901,6 +24030,7 @@ function handleCameraShotEvent(event: Extract<BehaviorRuntimeEvent, { type: 'cam
     return;
   }
   cancelCameraShotRuntime('被新的运镜行为打断', true);
+  releaseCameraNodeReferencePoseHold();
   activeCameraWatchTween = null;
   setCameraCaging(false);
   const { camera, controls } = context;
@@ -24207,6 +24337,7 @@ function resetCameraToLevelView(): { success: boolean; message?: string } {
 }
 
 function handleLookLevelEvent(event: Extract<BehaviorRuntimeEvent, { type: 'look-level' }>) {
+  releaseCameraNodeReferencePoseHold();
   const result = resetCameraToLevelView();
   if (!result.success) {
     resolveBehaviorToken(event.token, result.message ? { type: 'fail', message: result.message } : { type: 'fail' });
@@ -24221,6 +24352,7 @@ function handleCameraOffsetEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
     resolveBehaviorToken(event.token, { type: 'fail', message: 'No node provided to offset.' });
     return;
   }
+  releaseCameraNodeReferencePoseHold();
   setCameraOffsetOverride(
     targetNodeId,
     event.cameraFollowDistance,
@@ -24233,6 +24365,7 @@ function handleCameraOffsetEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
 }
 
 function handleCameraRestoreEvent(event: Extract<BehaviorRuntimeEvent, { type: 'camera-restore' }>): void {
+  const releasedNodeReferencePose = releaseCameraNodeReferencePoseHold();
   const targetNodeId = resolveCameraOffsetTargetNodeId() ?? event.targetNodeId ?? event.nodeId ?? null;
   if (!targetNodeId) {
     resolveBehaviorToken(event.token, { type: 'fail', message: 'No node provided to restore.' });
@@ -24248,6 +24381,13 @@ function handleCameraRestoreEvent(event: Extract<BehaviorRuntimeEvent, { type: '
     return;
   }
   clearCameraOffsetOverride(targetNodeId);
+  if (releasedNodeReferencePose) {
+    const controlledNodeId = resolveDefaultControlledCharacterNodeId();
+    if (controlledNodeId && !characterPoseLockRuntime.isNodeLocked(controlledNodeId)) {
+      resetProtagonistPoseState();
+      updateCharacterFollowCamera(0, { immediate: true });
+    }
+  }
   resolveBehaviorToken(event.token, { type: 'continue' });
 }
 
@@ -27835,7 +27975,9 @@ async function handleExitSceneEvent(): Promise<void> {
 }
 
 async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'punch' }>): Promise<void> {
+  const presentationScope = rewardPresentationScope
   let rewardReportingFailed = false
+  let checkinHeartAnimationStarted = false
   if (props.rewardReporter && props.rewardSpotId) {
     if (!props.rewardPackageId) {
       acceptRewardOutcome({
@@ -27852,9 +27994,22 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
         nodeId: event.nodeId,
         operationId: createRewardOperationId(),
       });
-      acceptRewardOutcome(outcome);
       if (!isRewardReportSuccess(outcome)) {
+        acceptRewardOutcome(outcome);
         rewardReportingFailed = true
+      } else {
+        // Register the confirmed new heart before accepting its reward so an
+        // all-check-ins notice can wait for the animation already underway.
+        if (
+          presentationScope === rewardPresentationScope
+          && !punchedNodeIds.value.has(event.nodeId)
+          && punchNodeIds.has(event.nodeId)
+          && scenicSpotHearts.value.some((item) => item.nodeId === event.nodeId)
+        ) {
+          triggerHeartPumpAnimation(event.nodeId)
+          checkinHeartAnimationStarted = true
+        }
+        acceptRewardOutcome(outcome, presentationScope)
       }
     }
   }
@@ -27884,7 +28039,9 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
   }
   if (punchNodeIds.has(event.nodeId) && !rewardReportingFailed) {
     if (
-      !wasAlreadyPunched
+      !checkinHeartAnimationStarted
+      && presentationScope === rewardPresentationScope
+      && !wasAlreadyPunched
       && scenicSpotHearts.value.some((item) => item.nodeId === event.nodeId)
     ) {
       triggerHeartPumpAnimation(event.nodeId)
@@ -27939,6 +28096,7 @@ async function handlePunchEvent(event: Extract<BehaviorRuntimeEvent, { type: 'pu
 }
 
 async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'coupon' }>): Promise<void> {
+  const presentationScope = rewardPresentationScope
   const eventName = event.eventName.trim();
   if (!eventName && !props.rewardSimulation) {
     console.warn('[SceneryViewer] Coupon behavior has no event name');
@@ -27972,7 +28130,7 @@ async function handleCouponEvent(event: Extract<BehaviorRuntimeEvent, { type: 'c
       },
       operationId: createRewardOperationId(),
     });
-    acceptRewardOutcome(outcome);
+    acceptRewardOutcome(outcome, presentationScope);
   }
 
   emit('coupon', {
@@ -28089,6 +28247,9 @@ function handleBehaviorRuntimeEvent(event: BehaviorRuntimeEvent) {
       break;
     case 'camera-shot':
       handleCameraShotEvent(event);
+      break;
+    case 'set-camera-from-node':
+      handleCameraNodeReferenceEvent(event);
       break;
     case 'show-purpose-controls':
       handleShowPurposeControlsEvent(event);
@@ -29437,11 +29598,12 @@ async function startRenderIfReady() {
       settleScenePresentationInitialization(token);
       emit('loaded');
       if (props.rewardReporter && props.rewardSpotId && props.rewardPackageId) {
+        const presentationScope = rewardPresentationScope
         void props.rewardReporter.enterScene({
           spotId: props.rewardSpotId,
           packageId: props.rewardPackageId,
           operationId: createRewardOperationId(),
-        }).then(acceptRewardOutcome);
+        }).then((outcome) => acceptRewardOutcome(outcome, presentationScope));
       }
     } else {
     }
@@ -29683,6 +29845,7 @@ function teardownRenderer() {
   }
   hidePurposeControls();
   cancelCameraShotRuntime('视图卸载', true);
+  releaseCameraNodeReferencePoseHold(false);
   setCameraCaging(false);
   previewComponentManager.reset();
   resetBehaviorRuntime();
@@ -30751,7 +30914,10 @@ function startRenderLoop(
           updateDriveInputRelaxation(deltaSeconds);
         }
         // Authored camera shots outrank watch and user camera updates.
-        if (updateCameraShotRuntime(deltaSeconds)) {
+        if (cameraNodeReferencePoseHeld && cameraNodeReferencePose) {
+          applyCameraNodeReferencePose(cameraNodeReferencePose);
+          syncWatchTransitionBusyState();
+        } else if (updateCameraShotRuntime(deltaSeconds)) {
           syncWatchTransitionBusyState();
         } else if (activeCameraWatchTween && deltaSeconds > 0) {
           applyCameraWatchTween(deltaSeconds);
@@ -31012,7 +31178,11 @@ function startRenderLoop(
         updateAttachedTerrainTextureStreams(scene, camera);
         markPerformanceStage('assetStreamingAndBillboards');
         // Re-assert the authored shot after follow/drive systems update the camera.
-        updateCameraShotRuntime(0);
+        if (cameraNodeReferencePoseHeld && cameraNodeReferencePose) {
+          applyCameraNodeReferencePose(cameraNodeReferencePose);
+        } else {
+          updateCameraShotRuntime(0);
+        }
         const renderOptimizer = ensureSceneRenderOptimizer();
         const renderOptimizationBudget = renderOptimizer
           ? resolveCurrentRenderOptimizationBudget()
@@ -31221,6 +31391,7 @@ function cleanupForUnrelatedSceneSwitch(): void {
 
   hidePurposeControls();
   cancelCameraShotRuntime('场景切换', true);
+  releaseCameraNodeReferencePoseHold();
   setCameraCaging(false);
   previewComponentManager.reset();
 
