@@ -150,6 +150,8 @@ type InitialRouteLink = {
 const EPSILON = 1e-5
 const DEFAULT_ON_ROUTE_TOLERANCE_M = 0.5
 const INFERRED_ROUTE_ATTACHMENT_TOLERANCE_M = 0.25
+// Older branch routes may only retain their geometric connection.
+const INFERRED_BRANCH_ORIGIN_TOLERANCE_M = 1
 const GUIDE_ROUTE_PHYSICAL_LINK_PENALTY = 1_000_000_000_000
 
 export function guideRouteStopKey(stop: GuideRouteStopRef): string {
@@ -780,6 +782,85 @@ function inferGuideRouteEndpointAttachments(
   return inferred
 }
 
+function inferGuideRouteBranchOrigins(
+  routes: readonly GuideRouteTopologyRoute[],
+): GuideRouteTopologyRoute[] {
+  const inferred = new Map<string, GuideRouteStopRef>()
+  for (const child of routes) {
+    if (child.branchOrigin || !child.samples.length) {
+      continue
+    }
+    const childStart = child.samples[0]!.position
+    let best: {
+      parent: GuideRouteTopologyRoute
+      stop: GuideRouteTopologyStop
+      distanceM: number
+    } | null = null
+    for (const parent of routes) {
+      if (parent.nodeId === child.nodeId || !parent.samples.length || !parent.stops.length) {
+        continue
+      }
+      const projection = projectToRoute(parent, childStart)
+      if (!projection || projection.distanceM > INFERRED_BRANCH_ORIGIN_TOLERANCE_M + EPSILON) {
+        continue
+      }
+      let stop: GuideRouteTopologyStop | null = null
+      for (const candidate of parent.stops) {
+        const distanceM = distance3(candidate.position, projection.point)
+        if (
+          !stop
+          || distanceM < distance3(stop.position, projection.point) - EPSILON
+          || (
+            Math.abs(distanceM - distance3(stop.position, projection.point)) <= EPSILON
+            && candidate.stopId.localeCompare(stop.stopId) < 0
+          )
+        ) {
+          stop = candidate
+        }
+      }
+      if (
+        stop
+        && (
+          !best
+          || projection.distanceM < best.distanceM - EPSILON
+          || (
+            Math.abs(projection.distanceM - best.distanceM) <= EPSILON
+            && parent.nodeId.localeCompare(best.parent.nodeId) < 0
+          )
+        )
+      ) {
+        best = { parent, stop, distanceM: projection.distanceM }
+      }
+    }
+    if (best) {
+      inferred.set(child.nodeId, {
+        routeNodeId: best.parent.nodeId,
+        stopId: best.stop.stopId,
+      })
+    }
+  }
+
+  // Deterministically break pathological mutual attachments between legacy routes.
+  for (const childId of Array.from(inferred.keys()).sort()) {
+    const path: string[] = []
+    let cursor = childId
+    while (inferred.has(cursor) && !path.includes(cursor)) {
+      path.push(cursor)
+      cursor = inferred.get(cursor)!.routeNodeId
+    }
+    if (!path.includes(cursor)) {
+      continue
+    }
+    const cycle = path.slice(path.indexOf(cursor)).sort()
+    inferred.delete(cycle[cycle.length - 1]!)
+  }
+
+  return routes.map((route) => {
+    const branchOrigin = route.branchOrigin ?? inferred.get(route.nodeId) ?? null
+    return branchOrigin === route.branchOrigin ? route : { ...route, branchOrigin }
+  })
+}
+
 export function buildGuideRouteStopNetwork(
   routes: readonly GuideRouteTopologyRoute[],
   links: readonly GuideRouteStopLink[],
@@ -792,11 +873,12 @@ export function buildGuideRouteStopNetwork(
     seen.add(link.id)
     return true
   })
+  const normalizedRoutes = inferGuideRouteBranchOrigins(routes)
   return {
-    routes,
+    routes: normalizedRoutes,
     links: [
       ...authoredLinks,
-      ...inferGuideRouteEndpointAttachments(routes, authoredLinks),
+      ...inferGuideRouteEndpointAttachments(normalizedRoutes, authoredLinks),
     ],
   }
 }

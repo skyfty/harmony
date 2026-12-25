@@ -15612,6 +15612,11 @@ function isPhysicsBridgeIdle(nowMs: number): boolean {
 }
 
 function stepSceneryPhysicsBridge(delta: number): void {
+  // Bounds-based scripts do not need the physics worker. Keep them running
+  // even when the scene has no physics environment.
+  if (delta > 0) {
+    updateBehaviorCollisions('bounds');
+  }
   if (
     !physicsEnvironmentEnabled.value
     || !physicsBridge
@@ -15704,7 +15709,7 @@ function stepSceneryPhysicsBridge(delta: number): void {
         scenePerformanceProbe.increment('physicsBridge.steps');
       }
       consumeSceneryPhysicsBridgeStepFrame(frame);
-      updateBehaviorCollisions();
+      updateBehaviorCollisions('physics');
       if (scenePerformanceProbe.enabled) {
         scenePerformanceProbe.recordEvent(
           'physicsBridge.consumeAndCollisions',
@@ -22534,7 +22539,9 @@ function resolveSceneryCollisionContact(
   )) ?? null;
 }
 
-function updateBehaviorCollisions(): void {
+function updateBehaviorCollisions(
+  detectionModeFilter: 'all' | 'bounds' | 'physics' = 'all',
+): void {
   if (!behaviorCollisionCandidates.size) {
     return;
   }
@@ -22572,6 +22579,12 @@ function updateBehaviorCollisions(): void {
     }
 
     const targetBodyId = physicsBridgeBodyIdByNodeId.get(nodeId) ?? null;
+    if (
+      (detectionModeFilter === 'bounds' && typeof targetBodyId === 'number')
+      || (detectionModeFilter === 'physics' && typeof targetBodyId !== 'number')
+    ) {
+      return;
+    }
     let inside = false;
     let detectionMode: 'physics' | 'bounds' = 'physics';
     let collisionPoint: THREE.Vector3 | null = null;
@@ -22604,14 +22617,15 @@ function updateBehaviorCollisions(): void {
 
     const state = behaviorCollisionState.get(nodeId);
     const wasInside = state?.subjectKey === subjectKey && state.inside;
-    behaviorCollisionState.set(nodeId, { subjectKey, inside });
-    if (!inside || wasInside) {
+    // Defer scripts encountered by a guided actor until route control ends.
+    // The overlap is intentionally not consumed here, so it triggers on the
+    // first manual frame only when the actor is still inside the collider.
+    if (activeViewerGuideNetworkJourney?.actorNodeId === subject.nodeId) {
+      behaviorCollisionState.set(nodeId, { subjectKey, inside: false });
       return;
     }
-    // Ignore collision scripts only for the actor currently executing a
-    // Guide Route network journey. Keep the inside/leave bookkeeping above so
-    // ending automatic control does not replay a stale collision event.
-    if (activeViewerGuideNetworkJourney?.actorNodeId === subject.nodeId) {
+    behaviorCollisionState.set(nodeId, { subjectKey, inside });
+    if (!inside || wasInside) {
       return;
     }
 

@@ -12840,7 +12840,9 @@ function resolveScenePreviewCollisionContact(
 	)) ?? null
 }
 
-function updateBehaviorCollisions(): void {
+function updateBehaviorCollisions(
+	detectionModeFilter: 'all' | 'bounds' | 'physics' = 'all',
+): void {
 	if (!behaviorCollisionCandidates.size) {
 		return
 	}
@@ -12860,6 +12862,12 @@ function updateBehaviorCollisions(): void {
 		}
 
 		const targetBodyId = physicsBridgeBodyIdByNodeId.get(nodeId) ?? null
+		if (
+			(detectionModeFilter === 'bounds' && typeof targetBodyId === 'number')
+			|| (detectionModeFilter === 'physics' && typeof targetBodyId !== 'number')
+		) {
+			return
+		}
 		let inside = false
 		let detectionMode: 'physics' | 'bounds' = 'physics'
 		let collisionPoint: THREE.Vector3 | null = null
@@ -12903,14 +12911,16 @@ function updateBehaviorCollisions(): void {
 
 		const state = behaviorCollisionState.get(nodeId)
 		const wasInside = state?.subjectKey === subjectKey && state.inside
-		behaviorCollisionState.set(nodeId, { subjectKey, inside })
-		if (!inside || wasInside) {
+		// Do not let a guided actor consume gameplay collision scripts. Keep
+		// the pending overlap out of the inside state so it can fire on the
+		// first frame after the Guide Route releases control, but only if the
+		// actor is still overlapping then.
+		if (activeGuideRouteNetworkJourney?.actorNodeId === subject.nodeId) {
+			behaviorCollisionState.set(nodeId, { subjectKey, inside: false })
 			return
 		}
-		// Guide-network movement is intentionally isolated from gameplay
-		// trigger scripts. Enter/leave state above is still maintained so no
-		// stale event is emitted when manual control resumes later.
-		if (activeGuideRouteNetworkJourney?.actorNodeId === subject.nodeId) {
+		behaviorCollisionState.set(nodeId, { subjectKey, inside })
+		if (!inside || wasInside) {
 			return
 		}
 
@@ -19878,6 +19888,11 @@ function applyScenePreviewPhysicsBridgeTransformSyncBatch(
 }
 
 function stepScenePreviewPhysicsBridge(delta: number): void {
+	// Bounds-based scripts are independent of the physics bridge. Evaluate them
+	// every frame so scenes without a physics environment still run collisions.
+	if (delta > 0) {
+		updateBehaviorCollisions('bounds')
+	}
 	const needsStep = physicsBridgeNeedsStep()
 	if (
 		delta <= 0
@@ -19895,7 +19910,7 @@ function stepScenePreviewPhysicsBridge(delta: number): void {
 			&& !physicsBridgeCollisionBootstrapGate.hasPending()
 			&& !needsStep
 		) {
-			updateBehaviorCollisions()
+			updateBehaviorCollisions('physics')
 		}
 		return
 	}
@@ -19909,7 +19924,7 @@ function stepScenePreviewPhysicsBridge(delta: number): void {
 			lastPhysicsBridgeStepMs = performance.now() - startedAtMs
 			previewPerformanceMonitor.setPhase('physicsStep', lastPhysicsBridgeStepMs)
 			consumeScenePreviewPhysicsBridgeStepFrame(frame)
-			updateBehaviorCollisions()
+			updateBehaviorCollisions('physics')
 		})
 		.catch((error) => {
 			console.warn('[ScenePreview] Failed to step physics bridge', error)
