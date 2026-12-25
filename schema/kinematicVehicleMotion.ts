@@ -8,9 +8,12 @@ const MAX_RIDE_HEIGHT_METERS = 3
 const MAX_SUPPORT_SLOPE = 0.72
 const MAX_CONTINUOUS_SLOPE_RATIO = 0.72
 // Small authored curbs and floor seams are traversable on a road vehicle.
-// Keep this below a visible wheel radius while still rejecting broken-surface
-// drops and walls.
+// Keep the fallback below a visible wheel radius while still rejecting
+// broken-surface drops and walls. Runtime vehicles can refine this allowance
+// from their configured wheel radius.
 const MIN_SURFACE_STEP_ALLOWANCE_METERS = 0.25
+const SURFACE_STEP_ALLOWANCE_WHEEL_RADIUS_RATIO = 0.75
+const MAX_SURFACE_STEP_ALLOWANCE_METERS = 0.5
 
 export type KinematicVehicleMotionState = {
   position: THREE.Vector3
@@ -65,6 +68,8 @@ export type StepKinematicVehicleMotionOptions = {
   forwardHardCap: number
   reverseCap: number
   dimensions: { width: number; height: number; length: number }
+  /** Maximum authored curb/seam step the vehicle can traverse in one contact. */
+  surfaceStepAllowanceMeters?: number
   /** Local visual width/length used only for the solid collision footprint. */
   collisionDimensions?: { width: number; height: number; length: number }
   maxSteerDegrees?: number
@@ -89,6 +94,25 @@ export function resolveKinematicVehicleFrontWheelSteeringAngle(options: {
   return THREE.MathUtils.degToRad(maximumSteerDegrees)
     * THREE.MathUtils.lerp(1, 0.3, speedRatio)
     * THREE.MathUtils.clamp(options.steering, -1, 1)
+}
+
+export function resolveKinematicVehicleSurfaceStepAllowance(
+  wheelRadii: readonly number[],
+): number {
+  let maximumWheelRadius = 0
+  for (const radius of wheelRadii) {
+    if (Number.isFinite(radius) && radius > maximumWheelRadius) {
+      maximumWheelRadius = radius
+    }
+  }
+  if (maximumWheelRadius <= 0) {
+    return MIN_SURFACE_STEP_ALLOWANCE_METERS
+  }
+  return THREE.MathUtils.clamp(
+    maximumWheelRadius * SURFACE_STEP_ALLOWANCE_WHEEL_RADIUS_RATIO,
+    MIN_SURFACE_STEP_ALLOWANCE_METERS,
+    MAX_SURFACE_STEP_ALLOWANCE_METERS,
+  )
 }
 
 const VEHICLE_COLLISION_SKIN_METERS = 0.04
@@ -149,8 +173,8 @@ function clampUnit(value: number): number {
   return Number.isFinite(value) ? THREE.MathUtils.clamp(value, -1, 1) : 0
 }
 
-function positiveFinite(value: number, fallback: number): number {
-  return Number.isFinite(value) && value > 0 ? value : fallback
+function positiveFinite(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
 }
 
 function horizontalForwardFromYaw(yaw: number, target: THREE.Vector3): THREE.Vector3 {
@@ -485,7 +509,10 @@ export function stepKinematicVehicleMotion(
   if (currentSupport.supported) {
     const supportHeightDelta = proposedSupport.supportY - currentSupport.supportY
     const maximumContinuousDelta = Math.max(
-      MIN_SURFACE_STEP_ALLOWANCE_METERS,
+      positiveFinite(
+        options.surfaceStepAllowanceMeters,
+        MIN_SURFACE_STEP_ALLOWANCE_METERS,
+      ),
       horizontalTravel * MAX_CONTINUOUS_SLOPE_RATIO,
     )
     if (Math.abs(supportHeightDelta) > maximumContinuousDelta + 1e-5) {

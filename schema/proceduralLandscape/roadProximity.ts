@@ -24,6 +24,8 @@ export interface RoadDistanceSource {
   distanceAt(x: number, z: number): number
   /** 最近点处的道路高度（节点 y 线性插值）；超出 `range` 或无可达线段时返回 null。 */
   heightAt(x: number, z: number): number | null
+  /** Distance and design height from one spatial lookup. */
+  sampleAt?(x: number, z: number): { distance: number; height: number } | null
 }
 
 export interface RoadProximityIndex extends RoadDistanceSource {
@@ -33,6 +35,14 @@ export interface RoadProximityIndex extends RoadDistanceSource {
   cellSize: number
   /** 索引内存占用估算（字节）。 */
   memoryBytes: number
+  /** Whether any indexed segment can affect the supplied XZ rectangle. */
+  intersectsBounds(
+    minX: number,
+    minZ: number,
+    maxX: number,
+    maxZ: number,
+    range?: number,
+  ): boolean
 }
 
 export interface BuildRoadProximityIndexOptions {
@@ -160,12 +170,57 @@ export function buildRoadProximityIndex(
     cellSize,
     // 估算：单元索引项（Number）+ Map/数组开销 + 节点表引用。
     memoryBytes: cellEntries * 8 + cells.size * 40 + segmentCount * 24,
+    intersectsBounds(
+      minX: number,
+      minZ: number,
+      maxX: number,
+      maxZ: number,
+      requestedRange?: number,
+    ): boolean {
+      if (
+        !Number.isFinite(minX) || !Number.isFinite(minZ)
+        || !Number.isFinite(maxX) || !Number.isFinite(maxZ)
+        || minX > maxX || minZ > maxZ
+      ) {
+        return false
+      }
+      const range = Math.max(
+        0,
+        Math.min(maxDistance, requestedRange ?? maxDistance),
+      )
+      const cellX0 = Math.floor((minX - range) / cellSize)
+      const cellX1 = Math.floor((maxX + range) / cellSize)
+      const cellZ0 = Math.floor((minZ - range) / cellSize)
+      const cellZ1 = Math.floor((maxZ + range) / cellSize)
+      for (let cellX = cellX0; cellX <= cellX1; cellX += 1) {
+        for (let cellZ = cellZ0; cellZ <= cellZ1; cellZ += 1) {
+          const list = cells.get(cellKey(cellX, cellZ))
+          if (!list?.length) continue
+          for (const index of list) {
+            const from = nodes[index]!
+            const to = nodes[index + 1]!
+            if (
+              Math.max(from.x, to.x) + range >= minX
+              && Math.min(from.x, to.x) - range <= maxX
+              && Math.max(from.z, to.z) + range >= minZ
+              && Math.min(from.z, to.z) - range <= maxZ
+            ) {
+              return true
+            }
+          }
+        }
+      }
+      return false
+    },
     distanceAt(x: number, z: number): number {
       const closest = closestAt(x, z)
       return closest ? closest.distance : maxDistance
     },
     heightAt(x: number, z: number): number | null {
       return closestAt(x, z)?.height ?? null
+    },
+    sampleAt(x: number, z: number): { distance: number; height: number } | null {
+      return closestAt(x, z)
     },
   }
 }

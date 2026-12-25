@@ -26,6 +26,7 @@ import {
   type KinematicVehicleCollisionResult,
   type StepKinematicVehicleMotionResult,
   resolveKinematicVehicleFrontWheelSteeringAngle,
+  resolveKinematicVehicleSurfaceStepAllowance,
 } from './kinematicVehicleMotion'
 
 export type RefLike<T> = { value: T }
@@ -993,6 +994,9 @@ export class VehicleDriveController {
       object,
       vehicleProps,
     )
+    const surfaceStepAllowanceMeters = resolveKinematicVehicleSurfaceStepAllowance(
+      vehicleProps.wheels.map((wheel) => wheel.radius),
+    )
     const motionState = {
       position: this.transformDriveState.worldPosition,
       quaternion: this.transformDriveState.worldQuaternion,
@@ -1013,6 +1017,7 @@ export class VehicleDriveController {
       forwardHardCap: speedCaps.hardCap,
       reverseCap: speedCaps.reverseCap,
       dimensions: getVehicleApproxDimensions(object),
+      surfaceStepAllowanceMeters,
       collisionDimensions,
       maxSteerDegrees: vehicleProps.maxSteerDegrees,
       sampleSurface: this.deps.resolveSurfaceSample,

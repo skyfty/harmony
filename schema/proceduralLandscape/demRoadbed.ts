@@ -15,6 +15,8 @@ export interface DemRoadbedTargetOptions {
   /** Vertical offset of the rendered road band above the road design surface. */
   roadSurfaceLift?: number
   coarseClearance?: number
+  /** Maximum outer cut/fill slope as rise over run (2/3 = 1V:1.5H). */
+  maxSideSlope?: number
 }
 
 /**
@@ -34,6 +36,14 @@ export interface DemRoadbedTarget {
   distanceAt(x: number, z: number): number
   roadProximityAt(x: number, z: number): number
   heightAt(x: number, z: number): number
+  /**
+   * Integrated terrain profile at a flattened base-terrain height. The road
+   * carriageway resolves to the visible road-band elevation; outside the
+   * outer cut/fill toe this returns terrainY unchanged.
+   */
+  terrainHeightAboveSurfaceAt(x: number, z: number, terrainY: number): number
+  surfaceKindAt(x: number, z: number): 'road' | 'shoulder' | 'cut-fill-slope' | 'terrain'
+  intersectsBounds(minX: number, minZ: number, maxX: number, maxZ: number): boolean
   /** Height of the visible surface used by characters and vehicle wheels. */
   walkableHeightAt(x: number, z: number): number
   coarseHeightAt(x: number, z: number): number
@@ -52,6 +62,10 @@ export function createDemRoadbedTarget(options: DemRoadbedTargetOptions): DemRoa
   const roadDrop = Math.max(0, options.roadDrop ?? 0.05)
   const roadSurfaceLift = Math.max(0, options.roadSurfaceLift ?? 0)
   const coarseClearance = Math.max(0, options.coarseClearance ?? 0.1)
+  const maxSideSlope = Math.max(
+    0.1,
+    Number.isFinite(options.maxSideSlope) ? options.maxSideSlope! : 2 / 3,
+  )
   const rawAt = (x: number, z: number): number => options.rawHeightAt(x, z) ?? 0
 
   const heightAt = (x: number, z: number): number => {
@@ -69,6 +83,34 @@ export function createDemRoadbedTarget(options: DemRoadbedTargetOptions): DemRoa
     }
     const t = smoothstep(innerHalfWidth, outerHalfWidth, distance)
     return (designY - roadDrop) + (terrainY - (designY - roadDrop)) * t
+  }
+
+  const terrainHeightAboveSurfaceAt = (
+    x: number,
+    z: number,
+    terrainY: number,
+  ): number => {
+    const sampled = options.roadField.sampleAt?.(x, z)
+    const distance = sampled?.distance ?? options.roadField.distanceAt(x, z)
+    const designY = sampled ? sampled.height : options.roadField.heightAt(x, z)
+    if (designY == null || distance >= outerHalfWidth) {
+      return terrainY
+    }
+    if (distance <= halfWidth) {
+      // Keep the integrated ground just below the separately materialized
+      // road band. The final surface index selects the higher road triangles.
+      return designY + roadSurfaceLift - roadDrop
+    }
+    const shoulderY = designY - roadDrop
+    if (distance <= innerHalfWidth) {
+      return shoulderY
+    }
+    const t = smoothstep(innerHalfWidth, outerHalfWidth, distance)
+    const blended = shoulderY + (terrainY - shoulderY) * t
+    const maximumRise = Math.max(0, distance - innerHalfWidth) * maxSideSlope
+    return terrainY >= shoulderY
+      ? Math.min(blended, shoulderY + maximumRise)
+      : Math.max(blended, shoulderY - maximumRise)
   }
 
   const walkableHeightAt = (x: number, z: number): number => {
@@ -95,6 +137,19 @@ export function createDemRoadbedTarget(options: DemRoadbedTargetOptions): DemRoa
     distanceAt: (x, z) => options.roadField.distanceAt(x, z),
     roadProximityAt: (x, z) => options.roadField.distanceAt(x, z) - halfWidth,
     heightAt,
+    terrainHeightAboveSurfaceAt,
+    surfaceKindAt(x: number, z: number): 'road' | 'shoulder' | 'cut-fill-slope' | 'terrain' {
+      const distance = options.roadField.distanceAt(x, z)
+      if (distance <= halfWidth) return 'road'
+      if (distance <= innerHalfWidth) return 'shoulder'
+      if (distance < outerHalfWidth) return 'cut-fill-slope'
+      return 'terrain'
+    },
+    intersectsBounds(minX: number, minZ: number, maxX: number, maxZ: number): boolean {
+      return options.roadField.intersectsBounds
+        ? options.roadField.intersectsBounds(minX, minZ, maxX, maxZ, outerHalfWidth)
+        : true
+    },
     walkableHeightAt,
     coarseHeightAt(x: number, z: number): number {
       const distance = options.roadField.distanceAt(x, z)

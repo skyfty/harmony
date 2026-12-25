@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   resolveKinematicVehicleFrontWheelSteeringAngle,
+  resolveKinematicVehicleSurfaceStepAllowance,
   resolveSweptKinematicVehiclePose,
   stepKinematicVehicleMotion,
   type KinematicVehicleMotionState,
@@ -286,6 +287,59 @@ describe('kinematic vehicle motion', () => {
     expect(result.blockReason).toBeNull()
     expect(state.speed).toBeGreaterThan(0)
     expect(state.position.x).toBeGreaterThan(0)
+  })
+
+  it('scales the traversable seam allowance from configured wheel radius with safe bounds', () => {
+    expect(resolveKinematicVehicleSurfaceStepAllowance([])).toBe(0.25)
+    expect(resolveKinematicVehicleSurfaceStepAllowance([Number.NaN, -1])).toBe(0.25)
+    expect(resolveKinematicVehicleSurfaceStepAllowance([0.1])).toBe(0.25)
+    expect(resolveKinematicVehicleSurfaceStepAllowance([0.4572473708276176]))
+      .toBeCloseTo(0.34293552812, 10)
+    expect(resolveKinematicVehicleSurfaceStepAllowance([1.2])).toBe(0.5)
+  })
+
+  it('crosses the observed raised procedural-road lip on the plaza side', () => {
+    const state = createState()
+    const halfLength = Math.max(0.45, dimensions.length * 0.34)
+    const halfWidth = Math.max(0.35, dimensions.width * 0.32)
+    const plazaHeight = 40.1
+    const roadHeight = 40.38151961863041
+    const wheelRadius = 0.4572473708276176
+    const surfaceStepAllowanceMeters = resolveKinematicVehicleSurfaceStepAllowance([wheelRadius])
+    state.position.set(0, plazaHeight, 0)
+
+    expect(surfaceStepAllowanceMeters).toBeGreaterThan(roadHeight - plazaHeight)
+
+    const result = stepKinematicVehicleMotion({
+      state,
+      deltaSeconds: 1 / 60,
+      throttle: 1,
+      steering: 0,
+      brake: 0,
+      forwardSoftCap: 8,
+      forwardHardCap: 12,
+      reverseCap: 3,
+      dimensions,
+      surfaceStepAllowanceMeters,
+      sampleSurface: (x, z) => ({
+        point: new THREE.Vector3(
+          x,
+          x > halfLength + 0.01 && z < -halfWidth + 0.001
+            ? roadHeight
+            : plazaHeight,
+          z,
+        ),
+        normal: new THREE.Vector3(0, 1, 0),
+        kind: x > halfLength + 0.01 && z < -halfWidth + 0.001 ? 'road' : 'floor',
+        nodeId: x > halfLength + 0.01 && z < -halfWidth + 0.001 ? 'road-node' : 'plaza-node',
+      }),
+    })
+
+    expect(result.blocked).toBe(false)
+    expect(result.blockReason).toBeNull()
+    expect(state.speed).toBeGreaterThan(0)
+    expect(state.position.x).toBeGreaterThan(0)
+    expect(state.position.y).toBeCloseTo(roadHeight, 9)
   })
 
   it('slides a swept pose along a blocking surface without crossing it', () => {

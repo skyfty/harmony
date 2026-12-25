@@ -15,7 +15,6 @@ import {
   collectTerrainMeshSources,
 } from './terrainSampler'
 import {
-  createDemCoarseSurfaceHeightAt,
   createDemTerrainHeightGrid,
   createDemTerrainMeshBuilder,
   createTerrainDemRuntimeOrthoTexture,
@@ -96,7 +95,6 @@ import {
   markProceduralLandscapeDemTerrain,
   markProceduralLandscapeRoadBoundaryCollision,
   markProceduralLandscapeRoadBoundaryVisual,
-  markProceduralLandscapeRoadbedSurface,
   markProceduralLandscapeRoadCollision,
 } from './collisionMetadata'
 import { createTreeMeshManager, type TreeMeshManager } from './treeMeshes'
@@ -175,9 +173,13 @@ import {
 } from '../vehicleRoadRespawn'
 import {
   createDemRoadbedTarget,
-  createDemRoadbedTargetGeometry,
   type DemRoadbedTarget,
 } from './demRoadbed'
+import {
+  buildUnifiedDemTerrain,
+  createUnifiedTerrainSurfaceSampler,
+  type UnifiedTerrainSurfaceSampler,
+} from './unifiedDemSurface'
 import { resolveTreeLodBands } from './treeLod'
 import {
   clampProceduralLandscapeProps,
@@ -230,7 +232,6 @@ import {
 import {
   createDemTerrainFlatteningGeometry,
   createDemTerrainFlatteningTarget,
-  clipRoadbedGeometryInsideFloorFlattening,
   findNearestTerrainFlatteningRoadConnection,
   getLandscapeTerrainFlatteningSnapshot,
   isTerrainFlatteningPointCleared,
@@ -452,6 +453,13 @@ export interface ProceduralLandscapeRuntimeStats {
   roadbedOcclusionCount: number
   roadbedAuditSamples: number
   roadbedTriangleCount: number
+  /** Revision of the canonical triangle surface used by placement and collision. */
+  unifiedSurfaceRevision: number
+  unifiedSurfaceTriangleCount: number
+  unifiedSurfaceRoadCellCount: number
+  unifiedSurfaceFlatteningCellCount: number
+  unifiedSurfaceMaximumSlope: number
+  unifiedSurfaceOverlapSampleCount: number
   /** Rounded cut/fill caps emitted at the two ends of an open DEM road. */
   roadbedEndCapCount: number
   /** Maximum vertical mismatch where the rounded caps meet the side ribbons. */
@@ -1209,6 +1217,18 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
   let worldForestBuildMs = 0
   let worldForestBuildStartedAt = 0
   let demRoadbedTarget: DemRoadbedTarget | null = null
+  /**
+   * The single rendered DEM surface, including the integrated road
+   * cross-section and terrain flattening. Vegetation, anchors and collision
+   * query this triangle index instead of reconstructing heights separately.
+   */
+  let unifiedDemSurfaceSampler: UnifiedTerrainSurfaceSampler | null = null
+  let unifiedDemSurfaceGeometries: THREE.BufferGeometry[] = []
+  let unifiedDemSurfaceSignature = ''
+  let unifiedDemSurfaceRevision = 0
+  let unifiedDemSurfaceTriangleCount = 0
+  let unifiedDemSurfaceRoadCellCount = 0
+  let unifiedDemSurfaceFlatteningCellCount = 0
   let demRoadbedSideWidth = 0
   let demRoadbedCutProx = 0
   let demRoadbedMaxCutFill = 0
@@ -1400,6 +1420,12 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
     roadbedOcclusionCount: 0,
     roadbedAuditSamples: 0,
     roadbedTriangleCount: 0,
+    unifiedSurfaceRevision: 0,
+    unifiedSurfaceTriangleCount: 0,
+    unifiedSurfaceRoadCellCount: 0,
+    unifiedSurfaceFlatteningCellCount: 0,
+    unifiedSurfaceMaximumSlope: 0,
+    unifiedSurfaceOverlapSampleCount: 0,
     roadbedEndCapCount: 0,
     roadbedEndCapSeamGap: 0,
     waterEnabled: false,
@@ -1770,6 +1796,12 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
       demMeshes = []
     }
     demMeshBuilder = null
+    unifiedDemSurfaceSampler = null
+    unifiedDemSurfaceGeometries = []
+    unifiedDemSurfaceSignature = ''
+    unifiedDemSurfaceTriangleCount = 0
+    unifiedDemSurfaceRoadCellCount = 0
+    unifiedDemSurfaceFlatteningCellCount = 0
     demMeshTerrainFlatteningSignature = ''
     demMeshBuildTerrainFlatteningSignature = ''
     stats.terrainFlatteningMeshCount = 0
@@ -1972,6 +2004,144 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
       })
   }
 
+  function buildUnifiedDemMeshIfNeeded(): boolean {
+    if (!hostObject || !demGridData) return false
+    const hostWorld = new THREE.Vector3().setFromMatrixPosition(hostObject.matrixWorld)
+    const signature = jsonKey([
+      demSourceKey,
+      demGridSampleStep,
+      demRoadbedSignature,
+      terrainFlatteningSignature,
+      hostWorld.x,
+      hostWorld.y,
+      hostWorld.z,
+    ])
+    if (unifiedDemSurfaceSampler && unifiedDemSurfaceSignature === signature) {
+      dirty.demMesh = false
+      return true
+    }
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const built = buildUnifiedDemTerrain(demGridData, demGridSampleStep, {
+      roadbed: demRoadbedTarget,
+      flattenTargets: appliedTerrainFlatteningTargets,
+      worldOffset: { x: hostWorld.x, y: hostWorld.y, z: hostWorld.z },
+      refinementStep: 2,
+      maxSubdivision: 24,
+    })
+    const sampler = createUnifiedTerrainSurfaceSampler(
+      built.chunks.map((chunk) => chunk.geometry),
+      {
+        worldOffset: { x: hostWorld.x, y: hostWorld.y, z: hostWorld.z },
+        roadbed: demRoadbedTarget,
+        flattenTargets: appliedTerrainFlatteningTargets,
+      },
+    )
+    disposeDemMesh()
+    const material = new THREE.MeshLambertMaterial({ color: 0xffffff })
+    const root = new THREE.Group()
+    root.name = `slowroads-unified-dem-terrain-${hooks.nodeId}`
+    for (const chunk of built.chunks) {
+      const mesh = new THREE.Mesh(chunk.geometry, material)
+      mesh.name = `slowroads-unified-dem-terrain-${hooks.nodeId}-r${chunk.row}-c${chunk.column}`
+      markProceduralLandscapeDemTerrain(mesh, {
+        cellSize: Math.max(1, (demGridData.cellSizeX + demGridData.cellSizeZ) * 0.5 * demGridSampleStep),
+        sampleHeightAt: (worldX, worldZ) => (
+          sampler.sample(worldX, worldZ)?.height
+          ?? sampleDemTerrainCollisionHeightAt(
+            grid,
+            demRoadbedTarget,
+            worldX,
+            worldZ,
+            appliedTerrainFlatteningTargets,
+          )
+        ),
+      })
+      root.add(mesh)
+      demMeshes.push(mesh)
+    }
+    hostObject.add(root)
+    demMeshRoot = root
+    unifiedDemSurfaceGeometries = built.chunks.map((chunk) => chunk.geometry)
+    unifiedDemSurfaceSampler = sampler
+    unifiedDemSurfaceSignature = signature
+    demMeshRoadbedSignature = demRoadbedSignature
+    demMeshTerrainFlatteningSignature = terrainFlatteningSignature
+    unifiedDemSurfaceRevision += 1
+    unifiedDemSurfaceTriangleCount = built.triangleCount
+    unifiedDemSurfaceRoadCellCount = built.roadRefinedCellCount
+    unifiedDemSurfaceFlatteningCellCount = built.flatteningRefinedCellCount
+    demRoadbedTriangleCount = 0
+    demRoadbedEndCapCount = 0
+    demRoadbedEndCapSeamGap = 0
+    demRoadbedMaxOuterGap = 0
+    demRoadbedOcclusionCount = 0
+    stats.terrainFlatteningMeshCount = 0
+    stats.terrainFlatteningTriangleCount = 0
+    demBuildMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+    stats.demMeshBytes = built.chunks.reduce((total, chunk) => (
+      total
+      + (chunk.geometry.getAttribute('position')?.array?.byteLength ?? 0)
+      + (chunk.geometry.getAttribute('normal')?.array?.byteLength ?? 0)
+      + (chunk.geometry.getIndex()?.array?.byteLength ?? 0)
+    ), 0)
+    stats.demStatus = 'ready'
+    currentTerrainSourceSignature = `dem-unified:${demSourceKey}`
+    guideRouteSurfaceRevision += 1
+    dirty.demMesh = false
+    dirty.grid = false
+    dirty.world = false
+    installSurfaceInjection()
+    syncDemOrthoTextureBinding()
+    ensureDemOrthoTexture()
+
+    // Exercise the actual submitted mesh across the road cross-section. This
+    // catches duplicate visible triangles and also yields placement probes.
+    if (demRoadbedTarget && roadBandRows) {
+      demRoadbedAuditSamples = 0
+      demRoadbedMaxCutFill = 0
+      const rowStride = Math.max(1, Math.floor(roadBandRows.length / 512))
+      for (let rowIndex = 0; rowIndex < roadBandRows.length; rowIndex += rowStride) {
+        const row = roadBandRows[rowIndex]!
+        const normalX = -Math.sin(row.heading)
+        const normalZ = Math.cos(row.heading)
+        for (const fraction of [-0.9, -0.5, 0, 0.5, 0.9]) {
+          const lateral = fraction * demRoadbedTarget.outerHalfWidth
+          const x = row.x + normalX * lateral
+          const z = row.z + normalZ * lateral
+          if (!sampler.sample(x, z)) continue
+          demRoadbedAuditSamples += 1
+          const profileY = demRoadbedTarget.terrainHeightAboveSurfaceAt(
+            x,
+            z,
+            demRoadbedTarget.rawHeightAt(x, z),
+          )
+          demRoadbedMaxCutFill = Math.max(
+            demRoadbedMaxCutFill,
+            Math.abs(profileY - demRoadbedTarget.rawHeightAt(x, z)),
+          )
+        }
+      }
+    }
+    return true
+  }
+
+  function refreshUnifiedSurfaceWithRoadBand(): void {
+    if (!unifiedDemSurfaceGeometries.length) return
+    const hostWorld = hostObject
+      ? new THREE.Vector3().setFromMatrixPosition(hostObject.matrixWorld)
+      : new THREE.Vector3()
+    const geometries = roadBand && props.road.enabled
+      ? [...unifiedDemSurfaceGeometries, roadBand.mesh.geometry]
+      : unifiedDemSurfaceGeometries
+    unifiedDemSurfaceSampler = createUnifiedTerrainSurfaceSampler(geometries, {
+      worldOffset: { x: hostWorld.x, y: hostWorld.y, z: hostWorld.z },
+      roadbed: demRoadbedTarget,
+      flattenTargets: appliedTerrainFlatteningTargets,
+    })
+    unifiedDemSurfaceRevision += 1
+    stats.demStatus = 'ready'
+  }
+
   function stepDemBuild(): boolean {
     if (!hostObject) {
       return false
@@ -1998,6 +2168,17 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
       dirty.instances = false
       demWorldBuilt = true
       return false
+    }
+    // A unified surface is used whenever this DEM owns a road or authored
+    // terrain-flattening targets. The old builder remains only for untouched
+    // DEMs with neither feature.
+    if (
+      demRoadbedTarget
+      || appliedTerrainFlatteningTargets.length
+      || unifiedDemSurfaceSampler
+      || unifiedDemSurfaceSignature
+    ) {
+      return buildUnifiedDemMeshIfNeeded()
     }
     if (!demMeshBuilder) {
       const hostWorld = new THREE.Vector3().setFromMatrixPosition(hostObject.matrixWorld)
@@ -2291,6 +2472,9 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
     if (!usesDemTerrain()) {
       return grid.sampleHeight(x, z)
     }
+    if (unifiedDemSurfaceSampler) {
+      return unifiedDemSurfaceSampler.sample(x, z)?.height ?? null
+    }
     // Vegetation must use the same flattened/roadbed-aware surface as the
     // rendered DEM. Sampling the raw grid here leaves plants suspended over
     // the Floor flattening transition.
@@ -2310,6 +2494,10 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
     if (!usesDemTerrain()) {
       const normal = grid.sampleNormal(x, z)
       return normal ? { x: normal.x, y: normal.y, z: normal.z } : null
+    }
+    const unified = unifiedDemSurfaceSampler?.sample(x, z)
+    if (unified) {
+      return { x: unified.normal.x, y: unified.normal.y, z: unified.normal.z }
     }
     const normal = sampleVisibleDemSurfaceNormalAt(
       grid,
@@ -3202,148 +3390,58 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
         }
         yield
         if (usesDemTerrain() && hostObject && roadBandRows && roadProximity) {
+          const gradeStride = Math.max(1, Math.floor(roadBandRows.length / 512))
+          // Normal-road earthworks stay near 1V:1.5H. Widen only as much as
+          // the worst actual cut/fill across the candidate cross-section,
+          // instead of deriving an apron width from the coarse DEM cell size.
+          let sideWidth = 6
+          for (let pass = 0; pass < 3; pass += 1) {
+            let maximumGradeChange = 0
+            const outer = halfWidth + props.road.shoulderWidth + sideWidth
+            for (let rowIndex = 0; rowIndex < roadBandRows.length; rowIndex += gradeStride) {
+              const row = roadBandRows[rowIndex]!
+              const normalX = -Math.sin(row.heading)
+              const normalZ = Math.cos(row.heading)
+              for (const fraction of [-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1]) {
+                const x = row.x + normalX * outer * fraction
+                const z = row.z + normalZ * outer * fraction
+                maximumGradeChange = Math.max(
+                  maximumGradeChange,
+                  Math.abs(row.y - (sampledSurfaceHeightAt(x, z) ?? row.y)),
+                )
+              }
+            }
+            const nextWidth = Math.min(96, Math.max(6, maximumGradeChange * 1.5 + 2))
+            if (Math.abs(nextWidth - sideWidth) < 0.25 || nextWidth >= 96) {
+              sideWidth = nextWidth
+              break
+            }
+            sideWidth = nextWidth
+          }
           demRoadbedTarget = createDemRoadbedTarget({
             roadField: roadProximity,
             rawHeightAt: sampledSurfaceHeightAt,
             halfWidth,
             shoulderWidth: props.road.shoulderWidth,
             demCellSize: activeGrid.cellSize,
-            // A 45m swept side slope self-overlaps on the editor's tight
-            // hairpins and produces large faceted aprons. Keep the cut/fill
-            // transition local to the road and let the untouched DEM resume
-            // beyond it.
-            sideWidth: Math.max(15, activeGrid.cellSize * 0.8),
-            coverageWidth: Math.max(4, activeGrid.cellSize * 0.35),
+            sideWidth,
+            coverageWidth: 0,
             roadSurfaceLift: ROAD_BAND_LIFT,
-            // Coarse triangles interpolate across the roadbed design surface;
-            // a 4m safety drop keeps them below the high-resolution roadbed on
-            // steep bends without widening the raster cut.
-            coarseClearance: 4,
+            coarseClearance: 0,
           })
           yield
           demRoadbedSideWidth = demRoadbedTarget.sideWidth
           demRoadbedHalfWidth = demRoadbedTarget.meshHalfWidth
-          const roadbedWorldOffset = new THREE.Vector3().setFromMatrixPosition(hostObject.matrixWorld)
-          const coarseSurfaceHeightAt = demGridData
-            ? createDemCoarseSurfaceHeightAt(demGridData, demGridSampleStep, {
-                roadbed: demRoadbedTarget,
-                flattenTargets: appliedTerrainFlatteningTargets,
-                worldOffset: {
-                  x: roadbedWorldOffset.x,
-                  y: roadbedWorldOffset.y,
-                  z: roadbedWorldOffset.z,
-                },
-              })
-            : null
-          // Cut only the asphalt and shoulder with the raster distance field.
-          // The high-resolution roadbed is a swept ribbon; a wider raster cut
-          // disagrees with it on tight hairpins and exposes sky-coloured holes.
-          // Its side-slope occlusion is handled by the roadbed geometry itself.
+          // The shader mask keeps asphalt/shoulder material crisp; the actual
+          // cut/fill shape is already present in the unified terrain vertices.
           demRoadbedCutProx = Math.max(
             0,
             props.road.shoulderWidth + 0.25 + DEM_ROADBED_CUT_SAFETY_WIDTH,
           )
-          const roadbed = createDemRoadbedTargetGeometry(roadBandRows, demRoadbedTarget, {
-            lateralStep: 3,
-            maxVerticalError: 0.01,
-            lift: 0.01,
-            asphaltOverlap: 0.5,
-            capEnds: !roadResult.closed,
-            coarseSurfaceHeightAt,
-            burialDepth: 0.3,
-            edgeSkirtDepth: 0.5,
-            hostInverse,
-          })
+          // DEM cut/fill is written into the adaptive terrain mesh. Do not
+          // publish a covering roadbed ribbon or a second roadbed collision
+          // surface; the unified terrain sampler owns all of it.
           yield
-          if (roadbed) {
-            const clippedRoadbed = clipRoadbedGeometryInsideFloorFlattening(
-              roadbed.geometry,
-              hostObject.matrixWorld,
-              appliedTerrainFlatteningTargets,
-            )
-            if (clippedRoadbed.removedTriangleCount > 0) {
-              roadbed.geometry = clippedRoadbed.geometry
-              roadbed.triangleCount = clippedRoadbed.remainingTriangleCount
-            }
-            const mesh = new THREE.Mesh(
-              roadbed.geometry,
-              new THREE.MeshLambertMaterial({
-                color: 0xffffff,
-                side: THREE.DoubleSide,
-              }),
-            )
-            mesh.name = `slowroads-dem-roadbed-${hooks.nodeId}`
-            mesh.userData.proceduralLandscapeDemRoadbed = true
-            markProceduralLandscapeRoadbedSurface(mesh)
-            hostObject.add(mesh)
-            demRoadbedMesh = mesh
-            const collisionRoadbed = createDemRoadbedTargetGeometry(roadBandRows, demRoadbedTarget, {
-              lateralStep: 8,
-              rowSpacing: 8,
-              lift: 0.01,
-              asphaltOverlap: 0.5,
-              capEnds: !roadResult.closed,
-              coarseSurfaceHeightAt,
-              burialDepth: 0.3,
-              edgeSkirtDepth: 0.5,
-              hostInverse,
-            })
-            yield
-            if (collisionRoadbed) {
-              const clippedCollisionRoadbed = clipRoadbedGeometryInsideFloorFlattening(
-                collisionRoadbed.geometry,
-                hostObject.matrixWorld,
-                appliedTerrainFlatteningTargets,
-              )
-              if (clippedCollisionRoadbed.removedTriangleCount > 0) {
-                collisionRoadbed.geometry = clippedCollisionRoadbed.geometry
-                collisionRoadbed.triangleCount = clippedCollisionRoadbed.remainingTriangleCount
-              }
-              const collisionMaterial = new THREE.MeshBasicMaterial()
-              collisionMaterial.visible = false
-              const collisionMesh = new THREE.Mesh(collisionRoadbed.geometry, collisionMaterial)
-              collisionMesh.name = `slowroads-dem-roadbed-collision-${hooks.nodeId}`
-              markProceduralLandscapeRoadCollision(collisionMesh)
-              tagArtifact(collisionMesh)
-              hostObject.add(collisionMesh)
-              demRoadbedCollisionMesh = collisionMesh
-            }
-            demRoadbedMaxCutFill = roadbed.maxCutFill
-            demRoadbedMaxOuterGap = roadbed.maxOuterGap
-            demRoadbedTriangleCount = roadbed.triangleCount
-            demRoadbedEndCapCount = roadbed.endCapCount
-            demRoadbedEndCapSeamGap = roadbed.maxEndCapSeamGap
-            stats.roadbedOuterError = roadbed.outerError
-            const auditStride = Math.max(1, Math.floor(roadBandRows.length / 4096))
-            for (let rowIndex = 0; rowIndex < roadBandRows.length; rowIndex += auditStride) {
-              const row = roadBandRows[rowIndex]!
-              const normalX = -Math.sin(row.heading)
-              const normalZ = Math.cos(row.heading)
-              for (let sample = 0; sample < 17; sample += 1) {
-                const lateral = -demRoadbedTarget.meshHalfWidth
-                  + (sample / 16) * demRoadbedTarget.meshHalfWidth * 2
-                const x = row.x + normalX * lateral
-                const z = row.z + normalZ * lateral
-                const targetY = demRoadbedTarget.heightAt(x, z)
-                const coarseY = coarseSurfaceHeightAt?.(x, z)
-                  ?? demRoadbedTarget.coarseHeightAt(x, z)
-                const rawY = demRoadbedTarget.rawHeightAt(x, z)
-                demRoadbedMaxCutFill = Math.max(demRoadbedMaxCutFill, Math.abs(targetY - rawY))
-                demRoadbedAuditSamples += 1
-                const distance = demRoadbedTarget.distanceAt(x, z)
-                const cut = distance < demRoadbedCutProx
-                // The outer coverage ring is intentionally buried under the
-                // coarse DEM to hide the seam and is not a visible roadbed
-                // surface, so only audit the asphalt/shoulder/side-slope span.
-                const ownsVisibleSurface =
-                  distance <= demRoadbedTarget.outerHalfWidth + 1e-6
-                if (ownsVisibleSurface && !cut && coarseY > targetY + 1e-3) {
-                  demRoadbedOcclusionCount += 1
-                }
-              }
-            }
-            yield
-          }
         }
     }
     demRoadbedSignature = resolveDemRoadbedSignature(props, {
@@ -3895,6 +3993,7 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
     roadBand.setFresnel(appliedLighting.fresnel)
     tagArtifact(roadBand.mesh)
     hostObject.add(roadBand.mesh)
+    refreshUnifiedSurfaceWithRoadBand()
     const collisionGeometry = createRoadCollisionGeometry({
       rows: collisionRows,
       columnHeights: roadBandColumns,
@@ -4892,7 +4991,10 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
           return null
         }
         if (demMeshes.includes(mesh)) {
-          return resolveDemSurfaceOverrides('terrain', demRoadbedCutProx)
+          // The unified mesh owns the whole corridor. Discarding within
+          // roadbedCutProx was only needed when a separate roadbed ribbon
+          // covered this area and exposed the scene background here.
+          return resolveDemSurfaceOverrides('terrain', 0)
         }
         if (mesh === demRoadbedMesh) {
           return resolveDemSurfaceOverrides('roadbed', 0)
@@ -4903,6 +5005,9 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
     if (!surfacePatch.hasInjection && !surfaceWarningEmitted) {
       surfaceWarningEmitted = true
       warn('surface-injection-unavailable')
+    } else if (surfacePatch.hasInjection) {
+      surfaceWarningEmitted = false
+      unwarn('surface-injection-unavailable')
     }
   }
 
@@ -5103,6 +5208,12 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
     stats.roadbedTriangleCount = demRoadbedTriangleCount
     stats.roadbedEndCapCount = demRoadbedEndCapCount
     stats.roadbedEndCapSeamGap = demRoadbedEndCapSeamGap
+    stats.unifiedSurfaceRevision = unifiedDemSurfaceRevision
+    stats.unifiedSurfaceTriangleCount = unifiedDemSurfaceTriangleCount
+    stats.unifiedSurfaceRoadCellCount = unifiedDemSurfaceRoadCellCount
+    stats.unifiedSurfaceFlatteningCellCount = unifiedDemSurfaceFlatteningCellCount
+    stats.unifiedSurfaceMaximumSlope = unifiedDemSurfaceSampler?.stats.maximumSlope ?? 0
+    stats.unifiedSurfaceOverlapSampleCount = unifiedDemSurfaceSampler?.stats.overlapSampleCount ?? 0
     stats.waterEnabled = Boolean(waterPlane && waterPlane.mesh.visible)
     stats.waterLevel = grid ? resolveWaterLevel() : 0
     stats.waterLevelMode = props.water.levelMode
@@ -6178,6 +6289,9 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
       if (!grid) {
         return null
       }
+      if (usesDemTerrain() && unifiedDemSurfaceSampler) {
+        return unifiedDemSurfaceSampler.sample(worldX, worldZ)?.height ?? null
+      }
       return grid.sampleHeight(worldX, worldZ)
     },
     getPlacementSurface(): ProceduralLandscapePlacementSurface | null {
@@ -6201,13 +6315,14 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
         },
         sampleHeightAt: (worldX: number, worldZ: number) => (
           usesDemTerrain()
-            ? sampleVisibleDemSurfaceHeightAt(
-                activeGrid,
-                demRoadbedTarget,
-                worldX,
-                worldZ,
-                appliedTerrainFlatteningTargets,
-              )
+            ? unifiedDemSurfaceSampler?.sample(worldX, worldZ)?.height
+              ?? sampleVisibleDemSurfaceHeightAt(
+                  activeGrid,
+                  demRoadbedTarget,
+                  worldX,
+                  worldZ,
+                  appliedTerrainFlatteningTargets,
+                )
             : activeGrid.sampleHeight(worldX, worldZ)
         ),
       }
@@ -6262,13 +6377,14 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
       }
 
       const terrainY = usesDemTerrain()
-        ? sampleVisibleDemSurfaceHeightAt(
-            grid,
-            demRoadbedTarget,
-            worldX,
-            worldZ,
-            appliedTerrainFlatteningTargets,
-          )
+        ? unifiedDemSurfaceSampler?.sample(worldX, worldZ)?.height
+          ?? sampleVisibleDemSurfaceHeightAt(
+              grid,
+              demRoadbedTarget,
+              worldX,
+              worldZ,
+              appliedTerrainFlatteningTargets,
+            )
         : grid.sampleHeight(worldX, worldZ)
       if (terrainY == null) {
         return null
@@ -6300,14 +6416,15 @@ export function createProceduralLandscapeRuntime(hooks: ProceduralLandscapeRunti
       const delta = Math.max(0.5, grid.cellSize * 0.5)
       const normal = new THREE.Vector3()
       if (usesDemTerrain()) {
-        const visibleNormal = sampleVisibleDemSurfaceNormalAt(
-          grid,
-          demRoadbedTarget,
-          worldX,
-          worldZ,
-          delta,
-          appliedTerrainFlatteningTargets,
-        )
+        const visibleNormal = unifiedDemSurfaceSampler?.sample(worldX, worldZ)?.normal
+          ?? sampleVisibleDemSurfaceNormalAt(
+            grid,
+            demRoadbedTarget,
+            worldX,
+            worldZ,
+            delta,
+            appliedTerrainFlatteningTargets,
+          )
         if (visibleNormal) {
           normal.copy(visibleNormal)
         } else {
