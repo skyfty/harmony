@@ -5,6 +5,12 @@ import type { NodeHitResult } from '@/types/scene-viewport-node-hit-result'
 import { resolveInfiniteGroundChunkKeyFromInstanceId } from '@schema/groundMesh'
 import { findNodeIdForInstance } from '@schema/modelObjectCache'
 import { flush as flushInstancedBounds, hasPending as instancedBoundsHasPending } from '@schema/instancedBoundsTracker'
+import { resolveVisibleSurfaceNormal } from './quickPlacement'
+
+export type VisibleSceneSurfaceHit = NodeHitResult & {
+  normal: THREE.Vector3
+  distance: number
+}
 
 export function useScenePicking(
   canvasRef: Ref<HTMLCanvasElement | null>,
@@ -281,6 +287,56 @@ export function useScenePicking(
     return fallbackProxyHit
   }
 
+  function pickVisibleSurfaceAtPointer(
+    event: { clientX: number; clientY: number },
+    options?: { excludeNodeIds?: ReadonlySet<string> },
+  ): VisibleSceneSurfaceHit | null {
+    if (!canvasRef.value || !camera.value) {
+      return null
+    }
+
+    const rect = canvasRef.value.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0) {
+      return null
+    }
+
+    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
+    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+    raycaster.setFromCamera(pointer, camera.value)
+
+    for (const intersection of collectSceneIntersections()) {
+      const nodeId = resolveNodeIdFromIntersection(intersection)
+      if (!nodeId || options?.excludeNodeIds?.has(nodeId)) {
+        continue
+      }
+      const baseObject = objectMap.get(nodeId)
+      if (
+        !baseObject
+        || !sceneStore.isNodeVisible(nodeId)
+        || !isObjectWorldVisible(baseObject)
+        || isEditorOnlyObject(intersection.object as THREE.Object3D)
+        || isPickProxyObject(intersection.object as THREE.Object3D)
+      ) {
+        continue
+      }
+
+      const surface = resolveVisibleSurfaceNormal(intersection, raycaster.ray.direction)
+      if (!surface) {
+        continue
+      }
+      return {
+        nodeId,
+        object: baseObject,
+        point: surface.point,
+        normal: surface.normal,
+        distance: intersection.distance,
+        roadSegmentIndex: resolveRoadSegmentIndexFromIntersection(intersection),
+        groundChunkKey: resolveGroundChunkKeyFromIntersection(intersection),
+      }
+    }
+    return null
+  }
+
   function projectPointerToPlane(event: PointerEvent, plane: THREE.Plane): THREE.Vector3 | null {
     if (!camera.value || !canvasRef.value) {
       return null
@@ -308,6 +364,7 @@ export function useScenePicking(
     collectSceneIntersections,
     isObjectWorldVisible,
     pickNodeAtPointer,
+    pickVisibleSurfaceAtPointer,
     projectPointerToPlane
   }
 }

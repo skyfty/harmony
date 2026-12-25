@@ -86,6 +86,7 @@ import type {
   RegionDynamicMesh,
 } from '@schema/core'
 import type { LandformBuildShape } from '@/types/landform-build-shape'
+import type { QuickPlacementCommitResult } from '@/types/quick-placement'
 import { normalizeNodeComponents } from './normalizeNodeComponentsUtils'
 import { stripRetiredSceneComponents } from '@schema/sceneComponentCompatibility'
 import { stableSerialize } from '@schema/stableSerialize'
@@ -11999,6 +12000,131 @@ export const useSceneStore = defineStore('scene', {
         refreshDisplayBoardGeometry(updatedNode)
       }
       commitSceneSnapshot(this, { autoSaveMode: options.autoSaveMode })
+    },
+    /**
+     * Applies the world-space translation produced by quick placement while
+     * preserving the node's local rotation, scale and hierarchy membership.
+     * This is the sole write path for the viewport interaction so revision
+     * checks, transform history and runtime patches stay identical to normal
+     * transform editing.
+     */
+    commitQuickPlacement(payload: {
+      nodeId: string
+      worldDelta: Vector3Like
+      expectedSceneId: string
+      expectedRevision: number
+    }): QuickPlacementCommitResult {
+      if (payload.expectedSceneId !== this.currentSceneId) {
+        return {
+          ok: false,
+          code: 'scene-changed',
+          message: '场景已经切换，请重新进入快速移动。',
+        }
+      }
+      if (payload.expectedRevision !== this.sceneRevision) {
+        return {
+          ok: false,
+          code: 'revision-changed',
+          message: '场景已发生变化，请重新点击目标表面。',
+        }
+      }
+
+      const nodeId = typeof payload.nodeId === 'string' ? payload.nodeId.trim() : ''
+      const target = nodeId ? findNodeById(this.nodes, nodeId) : null
+      if (!target) {
+        return {
+          ok: false,
+          code: 'node-missing',
+          message: '当前选中的节点已不存在。',
+        }
+      }
+      if (this.isNodeSelectionLocked(nodeId)) {
+        return {
+          ok: false,
+          code: 'selection-locked',
+          message: '当前节点已锁定，无法快速移动。',
+        }
+      }
+
+      const worldDelta = new Vector3(
+        Number(payload.worldDelta?.x),
+        Number(payload.worldDelta?.y),
+        Number(payload.worldDelta?.z),
+      )
+      if (
+        !Number.isFinite(worldDelta.x)
+        || !Number.isFinite(worldDelta.y)
+        || !Number.isFinite(worldDelta.z)
+      ) {
+        return {
+          ok: false,
+          code: 'invalid-delta',
+          message: '无法计算有效的落位位置。',
+        }
+      }
+
+      const parentMap = buildParentMap(this.nodes)
+      const parentId = parentMap.get(nodeId) ?? null
+      const parentWorldMatrix = parentId
+        ? computeWorldMatrixForNode(this.nodes, parentId)
+        : new Matrix4()
+      if (!parentWorldMatrix) {
+        return {
+          ok: false,
+          code: 'node-missing',
+          message: '当前节点所属的父级已不存在。',
+        }
+      }
+
+      let inverseParent: Matrix4
+      try {
+        inverseParent = parentWorldMatrix.clone().invert()
+      } catch {
+        return {
+          ok: false,
+          code: 'invalid-geometry',
+          message: '父级变换无效，无法快速移动。',
+        }
+      }
+      const inverseElements = inverseParent.elements
+      if (!inverseElements.every((value) => Number.isFinite(value))) {
+        return {
+          ok: false,
+          code: 'invalid-geometry',
+          message: '父级变换无效，无法快速移动。',
+        }
+      }
+
+      const localDelta = worldDelta.clone().applyMatrix3(
+        new THREE.Matrix3().setFromMatrix4(inverseParent),
+      )
+      const nextPosition = {
+        x: Number(target.position?.x ?? 0) + localDelta.x,
+        y: Number(target.position?.y ?? 0) + localDelta.y,
+        z: Number(target.position?.z ?? 0) + localDelta.z,
+      }
+      if (
+        !Number.isFinite(nextPosition.x)
+        || !Number.isFinite(nextPosition.y)
+        || !Number.isFinite(nextPosition.z)
+      ) {
+        return {
+          ok: false,
+          code: 'invalid-delta',
+          message: '计算出的位置无效，场景未修改。',
+        }
+      }
+
+      const unchanged = vectorsEqual(target.position, nextPosition)
+      this.updateNodeProperties({
+        id: nodeId,
+        position: nextPosition,
+      })
+      return {
+        ok: true,
+        sceneRevision: this.sceneRevision,
+        unchanged,
+      }
     },
     updateNodeUserData(nodeId: string, userData: Record<string, unknown> | null) {
       const target = findNodeById(this.nodes, nodeId)

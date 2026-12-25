@@ -558,6 +558,8 @@ import { createEffectPlaybackManager } from './effectPlaybackManager'
 import { usePlaceholderOverlayController } from './placeholderOverlayController'
 import { useToolbarPositioning } from './useToolbarPositioning'
 import { useScenePicking } from './useScenePicking'
+import { resolveQuickPlacementGeometry } from './quickPlacement'
+import type { QuickPlacementFailureCode } from '@/types/quick-placement'
 import { useSnapController, type VertexSnapResult, type PlacementSnapResult } from '@/components/editor/useSnapController'
 import { createPickProxyManager } from './PickProxyManager'
 import { createInstancedOutlineManager } from './InstancedOutlineManager'
@@ -2663,6 +2665,7 @@ const {
   collectSceneIntersections,
   projectPointerToPlane,
   pickNodeAtPointer,
+  pickVisibleSurfaceAtPointer,
   isObjectWorldVisible
 } = useScenePicking(
   canvasRef,
@@ -2676,6 +2679,190 @@ const {
     getInstancedPickTargets: collectInstancedPickTargets,
   }
 )
+
+const QUICK_PLACEMENT_CLICK_TOLERANCE_PX = 4
+const quickPlacementActive = ref(false)
+const quickPlacementNotice = ref<{ text: string; tone: 'info' | 'success' | 'error' } | null>(null)
+let quickPlacementNoticeTimer: number | null = null
+let quickPlacementPointerDown: {
+  pointerId: number
+  clientX: number
+  clientY: number
+} | null = null
+
+function clearQuickPlacementNotice(): void {
+  if (quickPlacementNoticeTimer !== null) {
+    window.clearTimeout(quickPlacementNoticeTimer)
+    quickPlacementNoticeTimer = null
+  }
+  quickPlacementNotice.value = null
+}
+
+function showQuickPlacementNotice(
+  text: string,
+  tone: 'info' | 'success' | 'error' = 'info',
+  duration = 3200,
+): void {
+  clearQuickPlacementNotice()
+  quickPlacementNotice.value = { text, tone }
+  if (duration > 0) {
+    quickPlacementNoticeTimer = window.setTimeout(() => {
+      quickPlacementNotice.value = null
+      quickPlacementNoticeTimer = null
+    }, duration)
+  }
+}
+
+function restoreTransformSelectionAfterQuickPlacement(): void {
+  attachSelection(sceneStore.selectedNodeId ?? props.selectedNodeId, props.activeTool)
+  transformControls?.getHelper().updateMatrixWorld(true)
+}
+
+function cancelQuickPlacement(options: { showCancelled?: boolean } = {}): void {
+  quickPlacementPointerDown = null
+  const wasActive = quickPlacementActive.value
+  quickPlacementActive.value = false
+  if (wasActive) {
+    restoreTransformSelectionAfterQuickPlacement()
+  }
+  if (wasActive && options.showCancelled) {
+    showQuickPlacementNotice('已退出快速移动。', 'info', 1800)
+  }
+}
+
+function activateQuickPlacement(): void {
+  if (props.activeTool !== 'translate' || props.previewActive) {
+    return
+  }
+  if (rigidbodyColliderEditActive.value || activeBuildTool.value) {
+    showQuickPlacementNotice('请先退出当前建造或编辑模式，再启动快速移动。', 'error')
+    return
+  }
+  quickPlacementPointerDown = null
+  clearQuickPlacementNotice()
+  quickPlacementActive.value = true
+  attachSelection(sceneStore.selectedNodeId ?? props.selectedNodeId, 'translate')
+  showQuickPlacementNotice('点击一个可见模型表面放置当前主节点。', 'info', 0)
+}
+
+function collectQuickPlacementSubtreeIds(nodeId: string): Set<string> {
+  const ids = new Set<string>()
+  const root = sceneStore.getNodeById(nodeId)
+  if (!root) {
+    ids.add(nodeId)
+    return ids
+  }
+  const visit = (node: SceneNode) => {
+    if (typeof node.id !== 'string' || !node.id) return
+    ids.add(node.id)
+    node.children?.forEach(visit)
+  }
+  visit(root)
+  return ids
+}
+
+function failQuickPlacement(
+  code: QuickPlacementFailureCode,
+  fallback: string,
+): void {
+  showQuickPlacementNotice(quickPlacementFailureMessage(code, fallback), 'error')
+}
+
+function quickPlacementFailureMessage(code: QuickPlacementFailureCode, fallback: string): string {
+  switch (code) {
+    case 'no-selection':
+      return '请先选择一个要移动的节点。'
+    case 'selection-locked':
+      return '当前节点已锁定，无法快速移动。'
+    case 'node-missing':
+      return '当前选中的节点已不存在。'
+    case 'source-not-ready':
+      return '当前节点尚未完成加载，请稍后重试。'
+    case 'source-has-no-surface':
+      return '当前节点没有可用于落位的可见模型表面。'
+    case 'target-not-found':
+      return '这里没有可落位的可见模型表面（不能放在当前节点自身上）。'
+    case 'scene-changed':
+      return '场景已经切换，请重新启动快速移动。'
+    case 'revision-changed':
+      return '场景已发生变化，请重新点击目标表面。'
+    default:
+      return fallback
+  }
+}
+
+function attemptQuickPlacementAtPointer(event: PointerEvent): void {
+  if (!quickPlacementActive.value) {
+    return
+  }
+
+  const nodeId = sceneStore.selectedNodeId ?? props.selectedNodeId ?? null
+  if (!nodeId) {
+    failQuickPlacement('no-selection', '请先选择一个要移动的节点。')
+    return
+  }
+  if (sceneStore.isNodeSelectionLocked(nodeId)) {
+    failQuickPlacement('selection-locked', '当前节点已锁定，无法快速移动。')
+    return
+  }
+
+  try {
+    flushPendingScenePatchesForInteraction()
+    const source = objectMap.get(nodeId) ?? null
+    if (!source || !sceneStore.getNodeById(nodeId)) {
+      failQuickPlacement('source-not-ready', '当前节点尚未完成加载，请稍后重试。')
+      return
+    }
+
+    const target = pickVisibleSurfaceAtPointer(event, {
+      excludeNodeIds: collectQuickPlacementSubtreeIds(nodeId),
+    })
+    if (!target) {
+      failQuickPlacement('target-not-found', '这里没有可落位的可见模型表面。')
+      return
+    }
+
+    const placement = resolveQuickPlacementGeometry(
+      source,
+      target.point,
+      target.normal,
+    )
+    if (!placement.ok) {
+      failQuickPlacement(placement.code, placement.message)
+      return
+    }
+
+    const expectedRevision = sceneStore.sceneRevision
+    const expectedSceneId = sceneStore.currentSceneId
+    if (!expectedSceneId) {
+      failQuickPlacement('scene-changed', '当前场景尚未准备就绪。')
+      return
+    }
+    const result = sceneStore.commitQuickPlacement({
+      nodeId,
+      worldDelta: {
+        x: placement.worldDelta.x,
+        y: placement.worldDelta.y,
+        z: placement.worldDelta.z,
+      },
+      expectedSceneId,
+      expectedRevision,
+    })
+    if (!result.ok) {
+      failQuickPlacement(result.code, result.message)
+      return
+    }
+
+    const nodeName = sceneStore.getNodeById(nodeId)?.name?.trim() || '当前节点'
+    quickPlacementPointerDown = null
+    quickPlacementActive.value = false
+    restoreTransformSelectionAfterQuickPlacement()
+    showQuickPlacementNotice(`已将“${nodeName}”放置到目标表面。`, 'success', 2400)
+  } catch (error) {
+    console.warn('[SceneViewport] Quick placement failed:', error)
+    showQuickPlacementNotice('快速移动失败，场景未修改。', 'error')
+  }
+}
 
 const snapController = useSnapController({
   canvasRef,
@@ -18819,6 +19006,9 @@ function animate() {
 }
 
 function disposeScene() {
+  quickPlacementPointerDown = null
+  quickPlacementActive.value = false
+  clearQuickPlacementNotice()
   disposeStats()
   if (stopInstancedMeshSubscription) {
     stopInstancedMeshSubscription()
@@ -20706,6 +20896,21 @@ async function handlePointerDown(event: PointerEvent) {
     return
   }
 
+  if (
+    quickPlacementActive.value
+    && event.button === 0
+    && event.pointerType === 'mouse'
+  ) {
+    // Keep camera gestures working: a stationary primary click places, while
+    // a drag is left for the existing camera interaction to consume.
+    quickPlacementPointerDown = {
+      pointerId: event.pointerId,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    }
+    return
+  }
+
   const applyPointerDownResult = (result: PointerDownResult) => {
     if (result.clearPointerTrackingState) {
       pointerTrackingState = null
@@ -22485,6 +22690,22 @@ async function handlePointerUp(event: PointerEvent) {
   // surface snap pointer updates removed (alignment hint disabled)
   try {
     mapControls?.flushPendingCameraGesture(event.pointerId)
+    if (quickPlacementPointerDown?.pointerId === event.pointerId) {
+      const pendingPlacement = quickPlacementPointerDown
+      quickPlacementPointerDown = null
+      const distance = Math.hypot(
+        event.clientX - pendingPlacement.clientX,
+        event.clientY - pendingPlacement.clientY,
+      )
+      if (
+        event.button === 0
+        && distance <= QUICK_PLACEMENT_CLICK_TOLERANCE_PX
+        && quickPlacementActive.value
+      ) {
+        attemptQuickPlacementAtPointer(event)
+      }
+      return
+    }
     const isPointerUpOnCanvas = isStrictPointOnCanvas(event.clientX, event.clientY)
     const isPointerEventFromOverlayUi = isEventFromViewportOverlayUi(event)
     if (finishHouseRigHandleDrag(event)) {
@@ -23391,6 +23612,9 @@ async function handlePointerUp(event: PointerEvent) {
 function handlePointerCancel(event: PointerEvent) {
   if (rigidbodyColliderEditActive.value) {
     return
+  }
+  if (quickPlacementPointerDown?.pointerId === event.pointerId) {
+    quickPlacementPointerDown = null
   }
   clearWallLengthHud()
   clearFloorSizeHud()
@@ -29687,6 +29911,11 @@ function attachSelection(nodeId: string | null, tool: EditorTool = props.activeT
   syncLandformEditorVisibility()
   updateOutlineSelectionTargets()
 
+  if (quickPlacementActive.value) {
+    transformControls?.detach()
+    return
+  }
+
   if (!primaryId || locked || !target) {
     updateGridHighlight(null)
   } else {
@@ -29922,10 +30151,20 @@ function handleViewportShortcut(event: KeyboardEvent) {
     }
     return
   }
+  if (
+    quickPlacementActive.value
+    && event.code === 'Escape'
+    && !isEditableKeyboardTarget(event.target)
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    cancelQuickPlacement({ showCancelled: true })
+    return
+  }
   if (!shouldHandleViewportShortcut(event)) return
   let handled = false
 
-  if (!coordinateEditorOpen.value && event.code === 'Enter' && coordinateEditorTarget.value) {
+  if (!handled && !coordinateEditorOpen.value && event.code === 'Enter' && coordinateEditorTarget.value) {
     handled = openCoordinateEditor()
   }
 
@@ -30013,6 +30252,9 @@ function handleViewportShortcut(event: KeyboardEvent) {
           if (isTransformToolBlockedByLandform(tool)) {
             handled = true
             break
+          }
+          if (tool === 'translate' && quickPlacementActive.value) {
+            cancelQuickPlacement()
           }
           emit('changeTool', tool)
           handled = true
@@ -30528,8 +30770,53 @@ watch(
 )
 
 watch(
+  () => sceneStore.selectedNodeId ?? props.selectedNodeId ?? null,
+  (nodeId, previousNodeId) => {
+    if (quickPlacementActive.value && nodeId !== previousNodeId) {
+      cancelQuickPlacement()
+    }
+  },
+)
+
+watch(
+  () => sceneStore.currentSceneId,
+  () => {
+    if (quickPlacementActive.value) {
+      cancelQuickPlacement()
+    }
+  },
+)
+
+watch(
+  () => props.previewActive,
+  (active) => {
+    if (active && quickPlacementActive.value) {
+      cancelQuickPlacement()
+    }
+  },
+)
+
+watch(
+  () => uiStore.activeSelectionContext,
+  (context) => {
+    if (context && quickPlacementActive.value) {
+      cancelQuickPlacement()
+    }
+  },
+)
+
+watch(rigidbodyColliderEditActive, (active) => {
+  if (active && quickPlacementActive.value) {
+    cancelQuickPlacement()
+  }
+})
+
+watch(
   () => props.activeTool,
   (tool) => {
+    if (tool !== 'translate' && quickPlacementActive.value) {
+      cancelQuickPlacement()
+    }
     updateToolMode(tool)
     if (tool !== 'translate') {
       // disable snap/align hint behavior
@@ -30564,6 +30851,9 @@ watch(
 )
 
 watch(activeBuildTool, (tool, previous) => {
+  if (tool && quickPlacementActive.value) {
+    cancelQuickPlacement()
+  }
   handleGroundEditorBuildToolChange(tool)
   clearBuildToolVertexSnap()
 
@@ -30731,8 +31021,44 @@ defineExpose({
       <TransformToolbar
         :active-tool="props.activeTool"
         :disabled="rigidbodyColliderEditActive"
+        :quick-placement-active="quickPlacementActive"
         @change-tool="emit('changeTool', $event)"
+        @activate-quick-placement="activateQuickPlacement"
+        @cancel-quick-placement="cancelQuickPlacement()"
       />
+    </div>
+    <div
+      v-if="quickPlacementActive || quickPlacementNotice"
+      class="quick-placement-hud"
+      :class="quickPlacementNotice ? `quick-placement-hud--${quickPlacementNotice.tone}` : 'quick-placement-hud--info'"
+      role="status"
+      aria-live="polite"
+    >
+      <v-icon
+        class="quick-placement-hud__icon"
+        size="20"
+        :icon="quickPlacementNotice?.tone === 'error'
+          ? 'mdi-alert-circle-outline'
+          : quickPlacementNotice?.tone === 'success'
+            ? 'mdi-check-circle-outline'
+            : 'mdi-crosshairs-gps'"
+      />
+      <div class="quick-placement-hud__copy">
+        <strong class="quick-placement-hud__title">
+          {{ quickPlacementNotice?.tone === 'success'
+            ? '快速移动完成'
+            : quickPlacementNotice?.tone === 'error'
+              ? '无法快速移动'
+              : '快速移动已启动' }}
+        </strong>
+        <span class="quick-placement-hud__message">
+          {{ quickPlacementNotice?.text || '点击一个可见模型表面放置当前主节点' }}
+          <template v-if="quickPlacementActive">
+            <span class="quick-placement-hud__separator">·</span>
+            {{ quickPlacementNotice?.tone === 'error' ? '请重试，或按 Esc 取消' : 'Esc 取消' }}
+          </template>
+        </span>
+      </div>
     </div>
     <GuideRouteConnectionToolbar
       v-if="activeBuildTool === 'guideRoute'"
@@ -31975,6 +32301,69 @@ defineExpose({
 
 .vertex-coordinate-editor__note {
   color: rgba(134, 218, 255, 0.92);
+}
+
+.quick-placement-hud {
+  --quick-placement-accent: #80deea;
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  z-index: 32;
+  display: flex;
+  width: max-content;
+  max-width: min(560px, calc(100% - 180px));
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  border: 1px solid color-mix(in srgb, var(--quick-placement-accent) 58%, transparent);
+  border-radius: 12px;
+  background: rgba(14, 20, 27, 0.9);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: rgba(242, 248, 252, 0.96);
+  pointer-events: none;
+  transform: translateX(-50%);
+  backdrop-filter: blur(12px);
+}
+
+.quick-placement-hud--success {
+  --quick-placement-accent: #8bd9a5;
+}
+
+.quick-placement-hud--error {
+  --quick-placement-accent: #ff9b8e;
+}
+
+.quick-placement-hud__icon {
+  flex: 0 0 auto;
+  color: var(--quick-placement-accent);
+}
+
+.quick-placement-hud__copy {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  line-height: 1.35;
+}
+
+.quick-placement-hud__title {
+  color: var(--quick-placement-accent);
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.quick-placement-hud__message {
+  font-size: 0.78rem;
+  color: rgba(227, 237, 245, 0.94);
+}
+
+.quick-placement-hud__separator {
+  margin: 0 3px;
+  color: rgba(164, 184, 201, 0.72);
 }
 
 </style>
