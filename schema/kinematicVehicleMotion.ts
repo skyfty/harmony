@@ -7,7 +7,10 @@ const MIN_SPEED_METERS_PER_SECOND = 0.03
 const MAX_RIDE_HEIGHT_METERS = 3
 const MAX_SUPPORT_SLOPE = 0.72
 const MAX_CONTINUOUS_SLOPE_RATIO = 0.72
-const MIN_SURFACE_STEP_ALLOWANCE_METERS = 0.08
+// Small authored curbs and floor seams are traversable on a road vehicle.
+// Keep this below a visible wheel radius while still rejecting broken-surface
+// drops and walls.
+const MIN_SURFACE_STEP_ALLOWANCE_METERS = 0.25
 
 export type KinematicVehicleMotionState = {
   position: THREE.Vector3
@@ -25,7 +28,10 @@ export type KinematicVehicleSurfaceSampler = (
   z: number,
   preferredHeight?: number | null,
   facingYaw?: number,
-) => Pick<VehicleSurfaceSample, 'point' | 'normal'> | null
+) => (
+  Pick<VehicleSurfaceSample, 'point' | 'normal'>
+  & Partial<Pick<VehicleSurfaceSample, 'kind' | 'nodeId'>>
+) | null
 
 export type KinematicVehicleCollisionRequest = {
   fromPosition: THREE.Vector3
@@ -35,6 +41,9 @@ export type KinematicVehicleCollisionRequest = {
   width: number
   height: number
   length: number
+  /** Oriented footprint fitted to the visible vehicle. */
+  capsuleRadius?: number
+  capsuleHalfSegmentLength?: number
 }
 
 export type KinematicVehicleCollisionResult = {
@@ -56,14 +65,68 @@ export type StepKinematicVehicleMotionOptions = {
   forwardHardCap: number
   reverseCap: number
   dimensions: { width: number; height: number; length: number }
+  /** Local visual width/length used only for the solid collision footprint. */
+  collisionDimensions?: { width: number; height: number; length: number }
+  maxSteerDegrees?: number
   sampleSurface?: KinematicVehicleSurfaceSampler
   resolveCollision?: KinematicVehicleCollisionResolver
+}
+
+export function resolveKinematicVehicleFrontWheelSteeringAngle(options: {
+  steering: number
+  speed: number
+  forwardHardCap: number
+  maxSteerDegrees?: number
+}): number {
+  const maximumSteerDegrees = Number.isFinite(options.maxSteerDegrees)
+    ? THREE.MathUtils.clamp(options.maxSteerDegrees ?? 26, 1, 60)
+    : 26
+  const speedRatio = THREE.MathUtils.clamp(
+    Math.abs(options.speed) / Math.max(0.1, options.forwardHardCap),
+    0,
+    1,
+  )
+  return THREE.MathUtils.degToRad(maximumSteerDegrees)
+    * THREE.MathUtils.lerp(1, 0.3, speedRatio)
+    * THREE.MathUtils.clamp(options.steering, -1, 1)
+}
+
+const VEHICLE_COLLISION_SKIN_METERS = 0.04
+const MIN_VEHICLE_CAPSULE_RADIUS_METERS = 0.35
+
+export function resolveKinematicVehicleCapsule(
+  dimensions: { width: number; length: number },
+  skinMeters = VEHICLE_COLLISION_SKIN_METERS,
+): { radius: number; halfSegmentLength: number } {
+  const skin = Math.max(0, Number.isFinite(skinMeters) ? skinMeters : 0)
+  const radius = Math.max(
+    MIN_VEHICLE_CAPSULE_RADIUS_METERS,
+    Math.max(0, dimensions.width) * 0.5 + skin,
+  )
+  const halfSegmentLength = Math.max(
+    0,
+    Math.max(0, dimensions.length) * 0.5 + skin - radius,
+  )
+  return { radius, halfSegmentLength }
 }
 
 export type StepKinematicVehicleMotionResult = {
   supported: boolean
   blocked: boolean
   slopeFactor: number
+  blockReason: 'unsupported-surface' | 'height-discontinuity' | 'collision' | null
+  blockDetails?: {
+    supportHeightDelta?: number
+    maximumContinuousDelta?: number
+    horizontalTravel?: number
+    supportProbeCount?: number
+    supportSamples?: Array<{
+      kind: string | null
+      nodeId: string | null
+      height: number | null
+      normalY: number | null
+    }>
+  }
 }
 
 const forwardScratch = new THREE.Vector3()
@@ -123,6 +186,8 @@ function computeSupportPose(options: {
   normal: THREE.Vector3
   supportY: number
   rideHeight: number
+  supportProbeCount: number
+  supportSamples: NonNullable<StepKinematicVehicleMotionResult['blockDetails']>['supportSamples']
 } {
   const halfLength = Math.max(0.45, options.dimensions.length * 0.34)
   const halfWidth = Math.max(0.35, options.dimensions.width * 0.32)
@@ -141,11 +206,16 @@ function computeSupportPose(options: {
       normal: new THREE.Vector3(0, 1, 0),
       supportY: options.position.y - (options.state.rideHeight ?? 0),
       rideHeight: options.state.rideHeight ?? 0,
+      supportProbeCount: 0,
+      supportSamples: [],
     }
   }
 
   let supportedCount = 0
   let maximumHeight = Number.NEGATIVE_INFINITY
+  const supportSamples: NonNullable<
+    NonNullable<StepKinematicVehicleMotionResult['blockDetails']>['supportSamples']
+  > = []
   for (let index = 0; index < supportOffsets.length; index += 1) {
     const offset = supportOffsets[index]!
     const sample = options.sampleSurface(
@@ -155,11 +225,23 @@ function computeSupportPose(options: {
       options.yaw,
     )
     if (!sample || !Number.isFinite(sample.point.y) || !Number.isFinite(sample.normal.y)) {
+      supportSamples.push({
+        kind: sample?.kind ?? null,
+        nodeId: sample?.nodeId ?? null,
+        height: sample && Number.isFinite(sample.point.y) ? sample.point.y : null,
+        normalY: sample && Number.isFinite(sample.normal.y) ? sample.normal.y : null,
+      })
       continue
     }
     supportedCount += 1
     supportHeights[index] = sample.point.y
     maximumHeight = Math.max(maximumHeight, sample.point.y)
+    supportSamples.push({
+      kind: sample.kind ?? null,
+      nodeId: sample.nodeId ?? null,
+      height: sample.point.y,
+      normalY: sample.normal.y,
+    })
   }
 
   if (supportedCount !== supportOffsets.length) {
@@ -169,7 +251,60 @@ function computeSupportPose(options: {
       normal: new THREE.Vector3(0, 1, 0),
       supportY: options.position.y,
       rideHeight: options.state.rideHeight ?? 0,
+      supportProbeCount: supportedCount,
+      supportSamples,
     }
+  }
+
+  // A single procedural collision probe can occasionally land on a raw DEM
+  // spike beside a flattened plaza/road. Do not let one isolated sample veto
+  // the other three valid contacts. Find the largest height cluster that fits
+  // the vehicle's physical slope envelope and replace lone outliers with its
+  // median before deriving the support plane.
+  const sortedHeights = supportHeights.slice().sort((left, right) => left - right)
+  const supportSpread = (halfLength + halfWidth) * 2
+  const supportHeightClusterTolerance = Math.max(
+    0.75,
+    supportSpread * MAX_SUPPORT_SLOPE,
+  )
+  let clusterStart = 0
+  let clusterEnd = 0
+  let clusterMean = Number.POSITIVE_INFINITY
+  for (let start = 0; start < sortedHeights.length; start += 1) {
+    let end = start
+    while (
+      end + 1 < sortedHeights.length
+      && sortedHeights[end + 1]! - sortedHeights[start]! <= supportHeightClusterTolerance
+    ) {
+      end += 1
+    }
+    const count = end - start + 1
+    let mean = 0
+    for (let index = start; index <= end; index += 1) {
+      mean += sortedHeights[index]!
+    }
+    mean /= count
+    if (
+      count > clusterEnd - clusterStart + 1
+      || (count === clusterEnd - clusterStart + 1 && mean < clusterMean)
+    ) {
+      clusterStart = start
+      clusterEnd = end
+      clusterMean = mean
+    }
+  }
+  const clusterCount = clusterEnd - clusterStart + 1
+  if (clusterCount >= 3) {
+    const clusterHeights = sortedHeights.slice(clusterStart, clusterEnd + 1)
+    const clusterMedian = clusterHeights.length % 2 === 1
+      ? clusterHeights[(clusterHeights.length - 1) / 2]!
+      : (clusterHeights[clusterHeights.length / 2 - 1]! + clusterHeights[clusterHeights.length / 2]!) * 0.5
+    for (let index = 0; index < supportHeights.length; index += 1) {
+      if (Math.abs(supportHeights[index]! - clusterMedian) > supportHeightClusterTolerance) {
+        supportHeights[index] = clusterMedian
+      }
+    }
+    maximumHeight = Math.max(...supportHeights)
   }
 
   // Derive the contact plane from the four support heights. Per-sample
@@ -200,6 +335,8 @@ function computeSupportPose(options: {
       normal: averageNormalScratch.clone(),
       supportY: maximumHeight,
       rideHeight: options.state.rideHeight ?? 0,
+      supportProbeCount: supportedCount,
+      supportSamples,
     }
   }
 
@@ -224,6 +361,8 @@ function computeSupportPose(options: {
     normal: averageNormalScratch.clone(),
     supportY: maximumHeight,
     rideHeight,
+    supportProbeCount: supportedCount,
+    supportSamples,
   }
 }
 
@@ -238,7 +377,12 @@ export function stepKinematicVehicleMotion(
     length: positiveFinite(options.dimensions.length, 4.2),
   }
   if (dt <= 0) {
-    return { supported: state.grounded, blocked: false, slopeFactor: 1 }
+    return {
+      supported: state.grounded,
+      blocked: false,
+      slopeFactor: 1,
+      blockReason: null,
+    }
   }
 
   horizontalForwardFromYaw(state.yaw, forwardScratch)
@@ -292,11 +436,12 @@ export function stepKinematicVehicleMotion(
     state.steering = 0
   }
 
-  const speedRatio = THREE.MathUtils.clamp(Math.abs(state.speed) / forwardHardCap, 0, 1)
-  const maximumSteerAngle = THREE.MathUtils.degToRad(26)
-  const effectiveSteerAngle = maximumSteerAngle
-    * THREE.MathUtils.lerp(1, 0.3, speedRatio)
-    * state.steering
+  const effectiveSteerAngle = resolveKinematicVehicleFrontWheelSteeringAngle({
+    steering: state.steering,
+    speed: state.speed,
+    forwardHardCap,
+    maxSteerDegrees: options.maxSteerDegrees,
+  })
   const wheelbase = Math.max(1.6, dimensions.length * 0.62)
   const yawRate = Math.abs(state.speed) > MIN_SPEED_METERS_PER_SECOND
     ? (state.speed / wheelbase) * Math.tan(effectiveSteerAngle)
@@ -316,7 +461,16 @@ export function stepKinematicVehicleMotion(
     state.speed = 0
     state.velocityWorld.set(0, 0, 0)
     state.grounded = false
-    return { supported: false, blocked: true, slopeFactor: uphillSpeedFactor(uphillSlope) }
+    return {
+      supported: false,
+      blocked: true,
+      slopeFactor: uphillSpeedFactor(uphillSlope),
+      blockReason: 'unsupported-surface',
+      blockDetails: {
+        supportProbeCount: proposedSupport.supportProbeCount,
+        supportSamples: proposedSupport.supportSamples,
+      },
+    }
   }
 
   // A floor, road and the adjacent terrain can have different heights at an
@@ -342,6 +496,12 @@ export function stepKinematicVehicleMotion(
         supported: true,
         blocked: true,
         slopeFactor: uphillSpeedFactor(uphillSlope),
+        blockReason: 'height-discontinuity',
+        blockDetails: {
+          supportHeightDelta,
+          maximumContinuousDelta,
+          horizontalTravel,
+        },
       }
     }
   }
@@ -349,12 +509,16 @@ export function stepKinematicVehicleMotion(
   proposedPositionScratch.y = proposedSupport.supportY + proposedSupport.rideHeight
   let collisionBlocked = false
   if (options.resolveCollision) {
+    const collisionDimensions = options.collisionDimensions ?? dimensions
+    const collisionCapsule = resolveKinematicVehicleCapsule(collisionDimensions)
     const resolved = options.resolveCollision({
       fromPosition: state.position,
       toPosition: proposedPositionScratch,
       fromQuaternion: state.quaternion,
       toQuaternion: proposedSupport.quaternion,
-      ...dimensions,
+      ...collisionDimensions,
+      capsuleRadius: collisionCapsule.radius,
+      capsuleHalfSegmentLength: collisionCapsule.halfSegmentLength,
     })
     proposedPositionScratch.copy(resolved.position)
     collisionBlocked = resolved.blocked
@@ -373,7 +537,16 @@ export function stepKinematicVehicleMotion(
     state.speed = 0
     state.velocityWorld.set(0, 0, 0)
     state.grounded = false
-    return { supported: false, blocked: true, slopeFactor: uphillSpeedFactor(uphillSlope) }
+    return {
+      supported: false,
+      blocked: true,
+      slopeFactor: uphillSpeedFactor(uphillSlope),
+      blockReason: 'unsupported-surface',
+      blockDetails: {
+        supportProbeCount: finalSupport.supportProbeCount,
+        supportSamples: finalSupport.supportSamples,
+      },
+    }
   }
 
   proposedPositionScratch.y = finalSupport.supportY + finalSupport.rideHeight
@@ -391,6 +564,7 @@ export function stepKinematicVehicleMotion(
     supported: true,
     blocked: collisionBlocked,
     slopeFactor: uphillSpeedFactor(uphillSlope),
+    blockReason: collisionBlocked ? 'collision' : null,
   }
 }
 

@@ -179,6 +179,7 @@ import type {
 	HarmonyPreviewRuntimeState,
 	HarmonyPreviewScreenshotResult,
 	HarmonyPreviewTestInput,
+	HarmonyPreviewTestVehicleInput,
 } from '@schema/editorAgentProtocol'
 import type { SceneExportOptions } from '@/types/scene-export'
 import type { StoredSceneDocument } from '@/types/stored-scene-document'
@@ -277,7 +278,10 @@ import {
 	sampleProceduralLandscapeGuideRouteSurface,
 	setProceduralLandscapeEnvironment,
 } from '@schema/proceduralLandscape/runtime'
-import { isProceduralLandscapeRoadBoundaryVisual } from '@schema/proceduralLandscape/collisionMetadata'
+import {
+	indexProceduralLandscapeRoadBoundaryCollisionMeshes,
+	isProceduralLandscapeRoadBoundaryVisual,
+} from '@schema/proceduralLandscape/collisionMetadata'
 import { setProceduralLandscapeDemOrthoResolver } from '@schema/proceduralLandscape/demOrthoResolver'
 import { collectActiveProceduralLandscapeNodeIds } from '@schema/proceduralLandscape/preload'
 import {
@@ -470,7 +474,10 @@ import {
 	resolveSweptKinematicVehiclePose,
 	type KinematicVehicleCollisionRequest,
 } from '@schema/kinematicVehicleMotion'
-import { createVehicleSurfaceSampler } from '@schema/vehicleSurfaceSampler'
+import {
+	createVehicleSurfaceSampler,
+	shouldOverlayProceduralVehicleSurface,
+} from '@schema/vehicleSurfaceSampler'
 import {
 	createColliderCollisionMeshProxyForNode,
 	isCollidableRenderMesh,
@@ -518,6 +525,7 @@ import {
 import type { InstancedLodBoundsSnapshot } from '@schema/core'
 import {
 	DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
+	DEFAULT_VEHICLE_FOLLOW_COMFORT_FREQUENCY_HZ,
 	applyCameraPoseTransition,
 	beginCameraPoseTransition,
 	createAutoTourFollowCameraTuning,
@@ -659,6 +667,7 @@ import {
 } from '@schema/components/definitions/couponComponent'
 import { setBoundingBoxFromObject } from '@/components/editor/sceneUtils'
 import {
+	resolveAckermannWheelSteeringAngle,
 	resolveVehicleVisualForwardWorld,
 	resolveVehicleSteeringInputFromHeadingChange,
 	resolveVehicleVisualMotionPose,
@@ -2891,6 +2900,10 @@ const VEHICLE_FOLLOW_CAMERA_TUNING = createBackFollowCameraTuning({
 })
 const VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED = 8
 const VEHICLE_FOLLOW_CAMERA_STEERING_LOOK_SCALE = 0
+const VEHICLE_FOLLOW_COMFORT_POLICY = Object.freeze({
+	enabled: true,
+	naturalFrequencyHz: DEFAULT_VEHICLE_FOLLOW_COMFORT_FREQUENCY_HZ,
+})
 const AUTO_TOUR_VEHICLE_FOLLOW_CAMERA_TUNING = createBackFollowCameraTuning({
 	...VEHICLE_FOLLOW_CAMERA_TUNING,
 	// Auto-tour anchors come from sampled visual terrain rather than a physics body.
@@ -3927,6 +3940,7 @@ const nonPhysicsBoundaryWallCollisionProxies = new Map<string, BoundaryWallColli
 const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>()
 const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>()
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>()
+const nonPhysicsLandscapeCollisionMeshes = new Map<string, THREE.Mesh[]>()
 const kinematicCharacterPhysicsCollisionSuppressedNodeIds = new Set<string>()
 let lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
 let lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY
@@ -3987,6 +4001,7 @@ type VehicleWheelBinding = {
 	instancedTargets: THREE.Object3D[]
 	radius: number
 	axleAxis: THREE.Vector3
+	steeringLateralOffsetMeters: number
 	isFrontWheel: boolean
 	wheelIndex: number
 	spinAngle: number
@@ -4010,6 +4025,8 @@ type VehicleInstance = {
 	axisRightIndex: 0 | 1 | 2
 	axisUpIndex: 0 | 1 | 2
 	axisForwardIndex: 0 | 1 | 2
+	wheelbaseMeters: number
+	trackWidthMeters: number
 	lastWheelMotionPosition: THREE.Vector3
 	hasWheelMotionSample: boolean
 	wheelMotionSource: 'physics' | 'visual' | null
@@ -5047,6 +5064,23 @@ const kinematicVehicleCollisionCapsule = {
 	segment: kinematicVehicleCollisionSegment,
 	radius: 0.5,
 }
+const lastKinematicVehicleCollisionDiagnostics = {
+	sequence: 0,
+	timeMs: Number.NEGATIVE_INFINITY,
+	blocked: false,
+	capsuleRadius: 0,
+	capsuleHalfSegmentLength: 0,
+	fromPosition: new THREE.Vector3(),
+	proposedPosition: new THREE.Vector3(),
+	resolvedPosition: new THREE.Vector3(),
+	hits: [] as Array<{
+		meshName: string
+		meshUuid: string
+		path: string[]
+		normal: THREE.Vector3
+		depth: number
+	}>,
+}
 
 function resolveKinematicVehicleSurfaceSample(
 	x: number,
@@ -5114,11 +5148,15 @@ function resolveKinematicVehicleSurfaceSample(
 				}
 			}
 		}
-		// Ground Collision Source owns terrain height. Generated road ribbons
-		// stay authoritative on the road itself, while authored floors and
-		// dynamic roads win when they are physically above the landscape.
-		if (!best || sample.point.y >= best.point.y) {
-			best = sample
+		// Authored floors are the traversable surface even when the raw DEM
+		// (or a flattened terrain blend edge) pokes through them invisibly.
+		// Otherwise the procedural road/terrain surface may override ground.
+		if (shouldOverlayProceduralVehicleSurface(best, sample)) {
+			best = {
+				...sample,
+				nodeId: `procedural-landscape:${nodeId}`,
+				distance: sample.distanceToRoad ?? best?.distance ?? 0,
+			}
 		}
 	}
 	if (
@@ -5139,20 +5177,29 @@ function resolveKinematicVehicleCollision(
 	request: KinematicVehicleCollisionRequest,
 ) {
 	const vehicleObject = nodeObjectMap.get(nodeId) ?? null
-	const radius = Math.max(0.35, Math.min(request.width, request.height) * 0.38)
-	const halfLength = Math.max(0.5, request.length * 0.35)
+	const radius = request.capsuleRadius
+		?? Math.max(0.35, Math.min(request.width, request.height) * 0.38)
+	const halfLength = request.capsuleHalfSegmentLength
+		?? Math.max(0.5, request.length * 0.35)
+	const diagnostics = lastKinematicVehicleCollisionDiagnostics
+	diagnostics.blocked = false
+	diagnostics.capsuleRadius = radius
+	diagnostics.capsuleHalfSegmentLength = halfLength
+	diagnostics.fromPosition.copy(request.fromPosition)
+	diagnostics.proposedPosition.copy(request.toPosition)
+	diagnostics.hits.length = 0
 	kinematicVehicleCollisionCapsule.radius = radius
 	kinematicVehicleCollisionSegment.set(
 		new THREE.Vector3(-halfLength, Math.max(radius, request.height * 0.48), 0),
 		new THREE.Vector3(halfLength, Math.max(radius, request.height * 0.48), 0),
 	)
-	return resolveSweptKinematicVehiclePose({
+	const resolved = resolveSweptKinematicVehiclePose({
 		request,
 		queryPenetrations: (position, quaternion) => {
 			kinematicVehicleCollisionObject.position.copy(position)
 			kinematicVehicleCollisionObject.quaternion.copy(quaternion)
 			kinematicVehicleCollisionObject.updateMatrixWorld(true)
-			return nonPhysicsCollisionWorld.resolveCapsule(
+			const externalHits = nonPhysicsCollisionWorld.resolveCapsule(
 				kinematicVehicleCollisionObject,
 				kinematicVehicleCollisionCapsule,
 			).filter((hit) => {
@@ -5164,9 +5211,33 @@ function resolveKinematicVehicleCollision(
 					owner = owner.parent
 				}
 				return true
-			}).map((hit) => ({ normal: hit.normal, depth: hit.depth }))
+			})
+			if (externalHits.length) {
+				diagnostics.hits = externalHits.map((hit) => {
+					const path: string[] = []
+					let owner: THREE.Object3D | null = hit.mesh
+					while (owner && path.length < 8) {
+						path.push(owner.name || owner.type)
+						owner = owner.parent
+					}
+					path.reverse()
+					return {
+						meshName: hit.mesh.name || hit.mesh.type,
+						meshUuid: hit.mesh.uuid,
+						path,
+						normal: hit.normal.clone(),
+						depth: hit.depth,
+					}
+				})
+				diagnostics.sequence += 1
+				diagnostics.timeMs = performance.now()
+			}
+			return externalHits.map((hit) => ({ normal: hit.normal, depth: hit.depth }))
 		},
 	})
+	diagnostics.blocked = resolved.blocked
+	diagnostics.resolvedPosition.copy(resolved.position)
+	return resolved
 }
 
 const vehicleDriveController = new VehicleDriveController(
@@ -5205,6 +5276,7 @@ const vehicleDriveController = new VehicleDriveController(
 		followCameraVelocityLerpSpeed: () => VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
 		followCameraSteeringLookScale: () => VEHICLE_FOLLOW_CAMERA_STEERING_LOOK_SCALE,
 		followCameraTuning: () => VEHICLE_FOLLOW_CAMERA_TUNING,
+		followCameraComfortPolicy: () => VEHICLE_FOLLOW_COMFORT_POLICY,
 		onVehicleObjectTransformUpdated: (_nodeId, object) => {
 			syncInstancedTransform(object)
 		},
@@ -14140,6 +14212,19 @@ async function handleExitSceneEvent(): Promise<void> {
 type DriveControlAction = keyof VehicleDriveControlFlags
 type CharacterControlAction = 'forward' | 'backward' | 'left' | 'right' | 'jump' | 'run' | 'crouch' | 'interact'
 
+const previewTestVehicleInput: HarmonyPreviewTestVehicleInput & {
+	active: boolean
+	expiresAtMs: number
+	appliedActions: DriveControlAction[]
+} = reactive({
+	active: false,
+	expiresAtMs: 0,
+	appliedActions: [],
+	throttle: 0,
+	steering: 0,
+	brake: 0,
+})
+
 const vehicleDriveKeyboardMap: Record<string, DriveControlAction> = {
 	KeyW: 'forward',
 	KeyS: 'backward',
@@ -14203,6 +14288,64 @@ function setVehicleDriveControlFlag(action: DriveControlAction, pressed: boolean
 	}
 	vehicleDriveController.setControlFlag(action, pressed)
 	updateVehicleDriveInputFromFlags()
+}
+
+function clearPreviewTestVehicleInput(): void {
+	for (const action of previewTestVehicleInput.appliedActions) {
+		if (vehicleDriveInputFlags[action]) {
+			setVehicleDriveControlFlag(action, false)
+		}
+	}
+	previewTestVehicleInput.active = false
+	previewTestVehicleInput.expiresAtMs = 0
+	previewTestVehicleInput.appliedActions = []
+	previewTestVehicleInput.throttle = 0
+	previewTestVehicleInput.steering = 0
+	previewTestVehicleInput.brake = 0
+}
+
+function setPreviewTestVehicleInput(
+	input: Partial<HarmonyPreviewTestVehicleInput> | undefined,
+	durationMs: number,
+): boolean {
+	if (!vehicleDriveState.active) {
+		return false
+	}
+	clearPreviewTestVehicleInput()
+	const throttle = THREE.MathUtils.clamp(Number(input?.throttle) || 0, -1, 1)
+	const steering = THREE.MathUtils.clamp(Number(input?.steering) || 0, -1, 1)
+	const brake = THREE.MathUtils.clamp(Number(input?.brake) || 0, 0, 1)
+	const actions: DriveControlAction[] = []
+	if (throttle > 0) actions.push('forward')
+	if (throttle < 0) actions.push('backward')
+	if (steering < 0) actions.push('left')
+	if (steering > 0) actions.push('right')
+	if (brake > 0.5) actions.push('brake')
+	for (const action of actions) {
+		if (vehicleDriveInputFlags[action]) continue
+		setVehicleDriveControlFlag(action, true)
+		if (vehicleDriveInputFlags[action]) {
+			previewTestVehicleInput.appliedActions.push(action)
+		}
+	}
+	previewTestVehicleInput.active = previewTestVehicleInput.appliedActions.length > 0
+	previewTestVehicleInput.expiresAtMs = previewTestVehicleInput.active
+		? Date.now() + THREE.MathUtils.clamp(durationMs, 100, 60000)
+		: 0
+	previewTestVehicleInput.throttle = throttle
+	previewTestVehicleInput.steering = steering
+	previewTestVehicleInput.brake = brake
+	return previewTestVehicleInput.active
+}
+
+function expirePreviewTestVehicleInputIfNeeded(): void {
+	if (
+		previewTestVehicleInput.active
+		&& previewTestVehicleInput.expiresAtMs > 0
+		&& Date.now() >= previewTestVehicleInput.expiresAtMs
+	) {
+		clearPreviewTestVehicleInput()
+	}
 }
 
 function handleVehicleDriveControlPointer(
@@ -16631,6 +16774,7 @@ function updateAutoTourCameraForFrame(
 		immediate: false,
 		...(localOffsetOverride ? { localOffsetOverride } : {}),
 		tuning: AUTO_TOUR_VEHICLE_FOLLOW_CAMERA_TUNING,
+		comfortPolicy: VEHICLE_FOLLOW_COMFORT_POLICY,
 		distanceScale: DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
 		velocityLerpSpeed: VEHICLE_FOLLOW_CAMERA_VELOCITY_LERP_SPEED,
 		smoothTargetForProgrammaticFollow: true,
@@ -16648,10 +16792,8 @@ function updateVehicleCameraForFrame(
 	delta: number,
 	followCameraActive: boolean,
 	activeCamera: THREE.PerspectiveCamera,
-	immediate = false,
 ): void {
 	const cameraUpdated = updateVehicleDriveCamera(delta, {
-		immediate,
 		applyOrbitTween: followCameraActive,
 	})
 	if (followCameraActive && cameraUpdated && mapControls) {
@@ -16834,6 +16976,7 @@ function startAnimationLoop() {
 		tickInstancedBounds(delta)
 
 		// 1) Input / camera controls
+		expirePreviewTestVehicleInputIfNeeded()
 		syncGameplayInputBlockState()
 		updateSteeringAutoCenter(delta)
 		syncAutoTourCameraInputPolicyForFrame(delta)
@@ -16846,13 +16989,12 @@ function startAnimationLoop() {
 		const autoTourFollowCameraActive = !watchCameraLocked && Boolean(autoTourFollowNodeId.value) && !vehicleDriveState.active
 		const followCameraActive = !isCameraShotCameraPoseLocked()
 			&& (vehicleFollowCameraActive || characterFollowCameraActive || autoTourFollowCameraActive)
-		let vehicleTransformDriveUpdated = false
 		updateCameraControlsForFrame(delta, activeCamera, followCameraActive)
 
 		// 2) Simulation (only when playing)
 		if (isPlaying.value) {
 			const simulationStartedAt = performance.now()
-			vehicleTransformDriveUpdated = updatePlaybackSystemsForFrame(delta)
+			updatePlaybackSystemsForFrame(delta)
 			previewPerformanceMonitor.setPhase('simulation', performance.now() - simulationStartedAt)
 		} else {
 			previewPerformanceMonitor.setPhase('simulation', 0)
@@ -16868,7 +17010,6 @@ function startAnimationLoop() {
 		activatePendingDefaultCharacterControlIfNeeded()
 		if (!isPlaying.value && vehicleDriveState.active && !physicsEnvironmentEnabled.value) {
 			applyVehicleDriveForces(delta)
-			vehicleTransformDriveUpdated = true
 		}
 		waterRuntime.update(delta, {
 			renderer: currentRenderer,
@@ -16878,7 +17019,7 @@ function startAnimationLoop() {
 
 		// 3) Vehicle camera and camera-dependent systems
 		updateAutoTourCameraForFrame(delta, activeCamera)
-		updateVehicleCameraForFrame(delta, vehicleFollowCameraActive, activeCamera, vehicleTransformDriveUpdated)
+		updateVehicleCameraForFrame(delta, vehicleFollowCameraActive, activeCamera)
 		applyVehicleDriveCameraHandoff(delta)
 		if (!watchCameraLocked && characterFollowCameraActive && !autoTourFollowCameraActive) {
 			updateCharacterFollowCamera(delta, activeCamera, false)
@@ -19499,6 +19640,22 @@ function createBridgeVehicleInstance(
 			? [0, 1].filter((index) => index < wheelEntries.length)
 			: Array.from({ length: wheelEntries.length }, (_unused, index) => index)
 	}
+	const wheelForwardPositions = wheelEntries.map(({ config }) => (
+		config.chassisConnectionPointLocal
+			? config.chassisConnectionPointLocal.x * axisForwardVector.x
+				+ config.chassisConnectionPointLocal.y * axisForwardVector.y
+				+ config.chassisConnectionPointLocal.z * axisForwardVector.z
+			: 0
+	))
+	const wheelRightPositions = wheelEntries.map(({ config }) => (
+		config.chassisConnectionPointLocal
+			? config.chassisConnectionPointLocal.x * axisRightVector.x
+				+ config.chassisConnectionPointLocal.y * axisRightVector.y
+				+ config.chassisConnectionPointLocal.z * axisRightVector.z
+			: 0
+	))
+	const wheelbaseMeters = Math.max(...wheelForwardPositions) - Math.min(...wheelForwardPositions)
+	const trackWidthMeters = Math.max(...wheelRightPositions) - Math.min(...wheelRightPositions)
 	object.updateMatrixWorld(true)
 	object.getWorldPosition(physicsBridgeSyncPositionHelper)
 	object.getWorldQuaternion(physicsBridgeSyncQuaternionHelper).normalize()
@@ -19519,6 +19676,7 @@ function createBridgeVehicleInstance(
 			object: wheelObject,
 			radius: Math.max(config.radius, VEHICLE_WHEEL_MIN_RADIUS),
 			axleAxis: axis,
+			steeringLateralOffsetMeters: wheelRightPositions[index] ?? 0,
 			isFrontWheel: config.isFrontWheel === true,
 			wheelIndex: index,
 			spinAngle: 0,
@@ -19544,6 +19702,8 @@ function createBridgeVehicleInstance(
 		axisRightIndex: rightAxis,
 		axisUpIndex: upAxis,
 		axisForwardIndex: forwardAxis,
+		wheelbaseMeters: Math.max(worldProps.wheelbaseMeters, wheelbaseMeters),
+		trackWidthMeters,
 		lastWheelMotionPosition: physicsBridgeSyncPositionHelper.clone(),
 		hasWheelMotionSample: false,
 		wheelMotionSource: null,
@@ -19673,6 +19833,7 @@ function clearNonPhysicsCollisionProxies(): void {
 	nonPhysicsBoundaryWallCollisionProxies.clear()
 	nonPhysicsImportedModelCollisionProxies.forEach(disposeImportedModelCollisionMeshProxy)
 	nonPhysicsImportedModelCollisionProxies.clear()
+	nonPhysicsLandscapeCollisionMeshes.clear()
 }
 
 function reportNonPhysicsCollisionProxyDiagnostic(
@@ -19927,12 +20088,24 @@ function syncNonPhysicsLandscapeCollisionWorld(): void {
 	if (now - lastNonPhysicsLandscapeCollisionCheckAt < 250) return
 	lastNonPhysicsLandscapeCollisionCheckAt = now
 	let changed = false
-	nodeObjectMap.forEach((_root, nodeId) => {
+	nodeObjectMap.forEach((root, nodeId) => {
 		const stats = getProceduralLandscapeStats(nodeId)
 		if (!stats) return
 		const previous = nonPhysicsLandscapeCollisionRevisions.get(nodeId)
 		if (previous === stats.roadBoundaryCollisionRevision) return
 		nonPhysicsLandscapeCollisionRevisions.set(nodeId, stats.roadBoundaryCollisionRevision)
+		for (const mesh of nonPhysicsLandscapeCollisionMeshes.get(nodeId) ?? []) {
+			nonPhysicsCollisionWorld.removeMesh(mesh)
+		}
+		const indexedMeshes = indexProceduralLandscapeRoadBoundaryCollisionMeshes(
+			root,
+			nonPhysicsCollisionWorld,
+		)
+		if (indexedMeshes.length) {
+			nonPhysicsLandscapeCollisionMeshes.set(nodeId, indexedMeshes)
+		} else {
+			nonPhysicsLandscapeCollisionMeshes.delete(nodeId)
+		}
 		changed = true
 	})
 	if (changed) {
@@ -20356,6 +20529,7 @@ function updateVehicleWheelVisuals(delta: number): void {
 		const vehicleObject = nodeId ? nodeObjectMap.get(nodeId) ?? null : null
 		const motionSource = resolveVehicleVisualMotionPose({
 			tourActive: visualMotionActive,
+			useVisualObject: visualMotionActive || (manualActive && !physicsEnvironmentEnabled.value),
 			object: vehicleObject,
 			chassisPosition: chassisBody.position,
 			chassisQuaternion: chassisBody.quaternion,
@@ -20452,12 +20626,24 @@ function updateVehicleWheelVisuals(delta: number): void {
 			if (binding.isFrontWheel) {
 				const info = wheelInfos?.[binding.wheelIndex]
 				const raw = info?.steering
-				if (typeof raw === 'number' && Number.isFinite(raw)) {
+				const manualAngle = vehicleDriveState.active && vehicleDriveState.nodeId === nodeId
+					? vehicleDriveController.getCurrentFrontWheelSteeringAngle()
+					: null
+				if (typeof raw === 'number' && Number.isFinite(raw) && Math.abs(raw) > 1e-5) {
 					steeringAngle = raw
-				} else if (vehicleDriveState.active && vehicleDriveState.vehicle === vehicle) {
-					// Fallback: approximate from current input (matches controller's typical max steer).
-					steeringAngle = THREE.MathUtils.clamp(vehicleDriveInput.steering, -1, 1) * THREE.MathUtils.degToRad(26)
+				} else if (manualAngle !== null) {
+					// Non-physics bridge proxies always expose steering=0. Use the
+					// exact damped, speed-adjusted angle consumed by the integrator.
+					steeringAngle = manualAngle
 				}
+			}
+			if (binding.isFrontWheel && steeringAngle !== 0) {
+				steeringAngle = resolveAckermannWheelSteeringAngle({
+					centerSteeringAngle: steeringAngle,
+					wheelbaseMeters: instance.wheelbaseMeters,
+					trackWidthMeters: instance.trackWidthMeters,
+					lateralOffsetMeters: binding.steeringLateralOffsetMeters,
+				})
 			}
 			binding.lastSteeringAngle = steeringAngle
 
@@ -22049,6 +22235,108 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 	}
 	const collisionStats = nonPhysicsCollisionWorld.getStats()
 	const physicsState = buildPreviewPhysicsRuntimeState()
+	let vehicleCameraFollow: HarmonyPreviewRuntimeState['vehicleCameraFollow'] = null
+	const vehicleComfortSource = vehicleDriveState.active
+		? {
+				mode: 'manual-drive' as const,
+				nodeId: vehicleDriveState.nodeId ?? null,
+				state: vehicleDriveController.getFollowCameraComfortState(),
+			}
+		: autoTourFollowNodeId.value
+			? {
+					mode: 'auto-tour' as const,
+					nodeId: autoTourFollowNodeId.value,
+					state: autoTourVehicleFollowCamera.comfortState,
+				}
+			: null
+	if (vehicleComfortSource) {
+		const state = vehicleComfortSource.state
+		vehicleCameraFollow = {
+			mode: vehicleComfortSource.mode,
+			nodeId: vehicleComfortSource.nodeId,
+			comfortEnabled: state.enabled,
+			initialized: state.initialized,
+			rawAnchorWorld: {
+				x: state.rawAnchorWorld.x,
+				y: state.rawAnchorWorld.y,
+				z: state.rawAnchorWorld.z,
+			},
+			rawForwardWorld: {
+				x: state.rawForwardWorld.x,
+				y: state.rawForwardWorld.y,
+				z: state.rawForwardWorld.z,
+			},
+			comfortAnchorWorld: {
+				x: state.anchorWorld.x,
+				y: state.anchorWorld.y,
+				z: state.anchorWorld.z,
+			},
+			comfortForwardWorld: {
+				x: state.forwardWorld.x,
+				y: state.forwardWorld.y,
+				z: state.forwardWorld.z,
+			},
+			rawPitchRadians: state.rawPitchRadians,
+			comfortPitchRadians: state.pitchRadians,
+			verticalRateMps: state.verticalRateMps,
+			pitchRateRadPerSec: state.pitchRateRadPerSec,
+			altitudeSnapCount: state.altitudeSnapCount,
+			pitchSnapCount: state.pitchSnapCount,
+		}
+	}
+	const collisionDiagnostics = lastKinematicVehicleCollisionDiagnostics
+	const vehicleCollision: HarmonyPreviewRuntimeState['vehicleCollision'] =
+		collisionDiagnostics.sequence > 0
+			? {
+					sequence: collisionDiagnostics.sequence,
+					ageMs: Math.max(0, performance.now() - collisionDiagnostics.timeMs),
+					blocked: collisionDiagnostics.blocked,
+					capsuleRadius: collisionDiagnostics.capsuleRadius,
+					capsuleHalfSegmentLength: collisionDiagnostics.capsuleHalfSegmentLength,
+					fromPosition: {
+						x: collisionDiagnostics.fromPosition.x,
+						y: collisionDiagnostics.fromPosition.y,
+						z: collisionDiagnostics.fromPosition.z,
+					},
+					proposedPosition: {
+						x: collisionDiagnostics.proposedPosition.x,
+						y: collisionDiagnostics.proposedPosition.y,
+						z: collisionDiagnostics.proposedPosition.z,
+					},
+					resolvedPosition: {
+						x: collisionDiagnostics.resolvedPosition.x,
+						y: collisionDiagnostics.resolvedPosition.y,
+						z: collisionDiagnostics.resolvedPosition.z,
+					},
+					hits: collisionDiagnostics.hits.map((hit) => ({
+						meshName: hit.meshName,
+						meshUuid: hit.meshUuid,
+						path: hit.path.slice(),
+						normal: { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z },
+						depth: hit.depth,
+					})),
+				}
+			: null
+	const kinematicBlock = vehicleDriveController.getLastKinematicMotionBlock()
+	const vehicleKinematicBlock: HarmonyPreviewRuntimeState['vehicleKinematicBlock'] =
+		kinematicBlock
+			? {
+					supported: kinematicBlock.supported,
+					blocked: kinematicBlock.blocked,
+					slopeFactor: kinematicBlock.slopeFactor,
+					reason: kinematicBlock.blockReason,
+					supportHeightDelta: kinematicBlock.blockDetails?.supportHeightDelta ?? null,
+					maximumContinuousDelta: kinematicBlock.blockDetails?.maximumContinuousDelta ?? null,
+					horizontalTravel: kinematicBlock.blockDetails?.horizontalTravel ?? null,
+					supportProbeCount: kinematicBlock.blockDetails?.supportProbeCount ?? null,
+					supportSamples: (kinematicBlock.blockDetails?.supportSamples ?? []).map((sample) => ({
+						kind: sample.kind,
+						nodeId: sample.nodeId,
+						height: sample.height,
+						normalY: sample.normalY,
+					})),
+				}
+			: null
 
 	return {
 		available: Boolean(renderer && rootGroup),
@@ -22086,6 +22374,9 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 		},
 		animation: characterAnimationState,
 		camera: cameraState,
+		vehicleCameraFollow,
+		vehicleCollision,
+		vehicleKinematicBlock,
 		cameraDebugLog: cameraDebugLog.map((entry) => ({
 			...entry,
 			data: { ...entry.data },
@@ -22129,6 +22420,8 @@ function handlePreviewControlRequest(
 		'pause',
 		'set_input',
 		'clear_input',
+		'set_vehicle_input',
+		'clear_vehicle_input',
 		'set_debug',
 		'capture_trace',
 	].includes(request.action)) {
@@ -22160,6 +22453,12 @@ function handlePreviewControlRequest(
 		}
 		case 'clear_input':
 			clearPreviewTestInput()
+			break
+		case 'set_vehicle_input':
+			setPreviewTestVehicleInput(request.vehicleInput, durationMs)
+			break
+		case 'clear_vehicle_input':
+			clearPreviewTestVehicleInput()
 			break
 		case 'capture_trace':
 			nonPhysicsCollisionTrace.reset()
@@ -22196,7 +22495,9 @@ function handlePreviewControlRequest(
 			|| JSON.stringify(beforeDebug) !== JSON.stringify(buildPreviewDebugState())
 			|| request.action === 'capture_trace'
 			|| request.action === 'set_input'
-			|| request.action === 'clear_input',
+			|| request.action === 'clear_input'
+			|| request.action === 'set_vehicle_input'
+			|| request.action === 'clear_vehicle_input',
 		action: request.action,
 		playing: isPlaying.value,
 		debug: buildPreviewDebugState(),

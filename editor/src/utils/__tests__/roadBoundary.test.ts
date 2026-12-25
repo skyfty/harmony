@@ -3,6 +3,14 @@ import * as THREE from 'three'
 
 import type { RoadBandRow } from '@schema/proceduralLandscape/roadBandRows'
 import { createCapsuleCollisionWorld } from '@schema/capsuleCollision'
+import { resolveKinematicVehicleCapsule } from '@schema/kinematicVehicleMotion'
+import { getVehicleCollisionDimensions } from '@schema/VehicleDriveController'
+import { clampVehicleComponentProps } from '@schema/components'
+import {
+  indexProceduralLandscapeRoadBoundaryCollisionMeshes,
+  markProceduralLandscapeRoadBoundaryCollision,
+  markProceduralLandscapeRoadBoundaryVisual,
+} from '@schema/proceduralLandscape/collisionMetadata'
 import type { LandscapeExclusionCircle } from '@schema/proceduralLandscape/exclusion'
 import {
   createRoadBoundaryCollisionGeometry,
@@ -40,6 +48,90 @@ function makeCircle(
 }
 
 describe('road boundary geometry', () => {
+  it('fits the vehicle capsule to the visible width and length', () => {
+    const capsule = resolveKinematicVehicleCapsule({ width: 2.6, length: 4.8 })
+
+    expect(capsule.radius * 2).toBeCloseTo(2.68, 6)
+    expect((capsule.halfSegmentLength + capsule.radius) * 2).toBeCloseTo(4.88, 6)
+    expect(capsule.halfSegmentLength).toBeGreaterThan(0)
+
+    const shortWide = resolveKinematicVehicleCapsule({ width: 2.8, length: 2.2 })
+    expect(shortWide.radius * 2).toBeGreaterThanOrEqual(2.8)
+    expect(shortWide.halfSegmentLength).toBe(0)
+  })
+
+  it('measures the visible vehicle in local axes instead of a yaw-dependent world box', () => {
+    const vehicle = new THREE.Group()
+    vehicle.name = 'rotated-vehicle'
+    vehicle.scale.setScalar(0.6561)
+    vehicle.rotation.y = Math.PI / 4
+    vehicle.add(new THREE.Mesh(
+      new THREE.BoxGeometry(4.8, 1.6, 2.6),
+      new THREE.MeshBasicMaterial(),
+    ))
+    vehicle.updateMatrixWorld(true)
+    const dimensions = getVehicleCollisionDimensions(
+      vehicle,
+      clampVehicleComponentProps(null),
+    )
+
+    expect(dimensions.length).toBeCloseTo(4.8 * 0.6561, 5)
+    expect(dimensions.width).toBeCloseTo(2.6 * 0.6561, 5)
+    expect(dimensions.height).toBeCloseTo(1.6 * 0.6561, 5)
+    vehicle.traverse((child) => {
+      const mesh = child as THREE.Mesh
+      mesh.geometry?.dispose()
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((material) => material.dispose())
+      } else {
+        mesh.material?.dispose()
+      }
+    })
+  })
+
+  it('indexes the hidden boundary prism for preview capsule collisions exactly once', () => {
+    const rows = makeRows()
+    const collision = createRoadBoundaryCollisionGeometry({
+      rows,
+      halfWidth: 4,
+      closed: true,
+      rowSpacing: 4,
+    })
+    expect(collision).not.toBeNull()
+    const root = new THREE.Group()
+    const visual = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    markProceduralLandscapeRoadBoundaryVisual(visual)
+    root.add(visual)
+    const prism = new THREE.Mesh(
+      collision!.geometry,
+      new THREE.MeshBasicMaterial({ visible: false }),
+    )
+    markProceduralLandscapeRoadBoundaryCollision(prism, collision!.colliderBoxes)
+    root.add(prism)
+    root.updateMatrixWorld(true)
+    const world = createCapsuleCollisionWorld()
+
+    expect(indexProceduralLandscapeRoadBoundaryCollisionMeshes(root, world))
+      .toEqual([prism])
+    expect(world.meshCount()).toBe(1)
+    const hits = world.resolveCapsule(new THREE.Group(), {
+      segment: new THREE.Line3(
+        new THREE.Vector3(5, 15.5, 3.8),
+        new THREE.Vector3(5, 17, 3.8),
+      ),
+      radius: 0.5,
+    })
+    expect(hits.length).toBeGreaterThan(0)
+    expect(hits[0]!.mesh).toBe(prism)
+    visual.geometry.dispose()
+    ;(visual.material as THREE.Material).dispose()
+    prism.material.dispose()
+    collision!.geometry.dispose()
+  })
+
   it('builds two continuous side prisms and caps both non-loop ends', () => {
     const rows = makeRows()
     const columns = rows.map((row) => [row.y - 0.25, row.y, row.y + 0.25])

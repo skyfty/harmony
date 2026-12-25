@@ -587,7 +587,16 @@ async function main() {
       title: 'Control Harmony Preview test runtime',
       description: 'Play or pause Preview, set temporary character test input, capture collision trace frames, or toggle Preview debug overlays. These actions never modify the scene revision.',
       inputSchema: z.object({
-        action: z.enum(['play', 'pause', 'set_input', 'clear_input', 'set_debug', 'capture_trace']),
+        action: z.enum([
+          'play',
+          'pause',
+          'set_input',
+          'clear_input',
+          'set_vehicle_input',
+          'clear_vehicle_input',
+          'set_debug',
+          'capture_trace',
+        ]),
         input: z.object({
           moveX: z.number().min(-1).max(1).optional(),
           moveZ: z.number().min(-1).max(1).optional(),
@@ -596,6 +605,11 @@ async function main() {
           run: z.boolean().optional(),
           crouch: z.boolean().optional(),
           interact: z.boolean().optional(),
+        }).optional(),
+        vehicleInput: z.object({
+          throttle: z.number().min(-1).max(1).optional(),
+          steering: z.number().min(-1).max(1).optional(),
+          brake: z.number().min(0).max(1).optional(),
         }).optional(),
         durationMs: z.number().int().min(100).max(60000).optional(),
         traceDurationMs: z.number().int().min(250).max(60000).optional(),

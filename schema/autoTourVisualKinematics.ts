@@ -8,15 +8,49 @@ type QuatLike = { x: number; y: number; z: number; w: number }
 const vehicleWorldQuaternionHelper = new THREE.Quaternion()
 const signedTravelForwardHelper = new THREE.Vector3()
 
+export function resolveAckermannWheelSteeringAngle(params: {
+  centerSteeringAngle: number
+  wheelbaseMeters: number
+  trackWidthMeters: number
+  /** Signed lateral wheel position: positive toward vehicle right, negative toward left. */
+  lateralOffsetMeters: number
+}): number {
+  const angle = params.centerSteeringAngle
+  const wheelbase = params.wheelbaseMeters
+  const track = params.trackWidthMeters
+  if (
+    !Number.isFinite(angle)
+    || !Number.isFinite(wheelbase)
+    || !Number.isFinite(track)
+    || wheelbase <= 0.1
+    || track <= 0.1
+    || Math.abs(angle) < 1e-5
+  ) {
+    return Number.isFinite(angle) ? angle : 0
+  }
+  const tangent = Math.tan(THREE.MathUtils.clamp(angle, -Math.PI * 0.48, Math.PI * 0.48))
+  if (Math.abs(tangent) < 1e-6) {
+    return 0
+  }
+  const turnRadius = wheelbase / tangent
+  const signedDenominator = turnRadius + params.lateralOffsetMeters
+  if (Math.abs(signedDenominator) < 1e-4) {
+    return angle
+  }
+  return Math.atan(wheelbase / signedDenominator)
+}
+
 export function resolveVehicleVisualMotionPose(params: {
   tourActive: boolean
+  /** Force object pose for non-physics manual driving, whose bridge proxy is static. */
+  useVisualObject?: boolean
   object: THREE.Object3D | null
   chassisPosition: Vec3Like
   chassisQuaternion: QuatLike
   positionOut: THREE.Vector3
   quaternionOut: THREE.Quaternion
 }): VehicleVisualMotionSource {
-  if (params.tourActive && params.object) {
+  if ((params.useVisualObject ?? params.tourActive) && params.object) {
     params.object.getWorldPosition(params.positionOut)
     params.object.getWorldQuaternion(params.quaternionOut).normalize()
     return 'visual'

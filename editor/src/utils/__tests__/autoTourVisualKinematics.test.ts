@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 
 import {
+  resolveAckermannWheelSteeringAngle,
   resolveVehicleSteeringInputFromHeadingChange,
   resolveVehicleVisualForwardWorld,
   resolveVehicleVisualMotionPose,
@@ -11,6 +12,32 @@ import {
 } from '@schema/autoTourVisualKinematics'
 
 describe('autoTourVisualKinematics', () => {
+  it('turns the inner front wheel more and the outer front wheel less', () => {
+    const center = THREE.MathUtils.degToRad(28)
+    const inner = resolveAckermannWheelSteeringAngle({
+      centerSteeringAngle: center,
+      wheelbaseMeters: 3,
+      trackWidthMeters: 1.8,
+      lateralOffsetMeters: -0.9,
+    })
+    const outer = resolveAckermannWheelSteeringAngle({
+      centerSteeringAngle: center,
+      wheelbaseMeters: 3,
+      trackWidthMeters: 1.8,
+      lateralOffsetMeters: 0.9,
+    })
+
+    expect(inner).toBeGreaterThan(center)
+    expect(outer).toBeLessThan(center)
+    expect(outer).toBeGreaterThan(0)
+    expect(resolveAckermannWheelSteeringAngle({
+      centerSteeringAngle: 0,
+      wheelbaseMeters: 3,
+      trackWidthMeters: 1.8,
+      lateralOffsetMeters: -0.9,
+    })).toBe(0)
+  })
+
   it('uses the moving visual object instead of a stale physics chassis during auto tour', () => {
     const object = new THREE.Object3D()
     object.position.set(8, 12, 4)
@@ -31,6 +58,29 @@ describe('autoTourVisualKinematics', () => {
     expect(source).toBe('visual')
     expect(position.toArray()).toEqual([8, 12, 4])
     expect(Math.abs(quaternion.y)).toBeCloseTo(Math.SQRT1_2)
+  })
+
+  it('uses the live vehicle object for manual non-physics wheel motion', () => {
+    const object = new THREE.Object3D()
+    object.position.set(14, 9, -3)
+    object.rotation.y = -0.4
+    object.updateMatrixWorld(true)
+    const position = new THREE.Vector3()
+    const quaternion = new THREE.Quaternion()
+
+    const source = resolveVehicleVisualMotionPose({
+      tourActive: false,
+      useVisualObject: true,
+      object,
+      chassisPosition: { x: 0, y: 0, z: 0 },
+      chassisQuaternion: { x: 0, y: 0, z: 0, w: 1 },
+      positionOut: position,
+      quaternionOut: quaternion,
+    })
+
+    expect(source).toBe('visual')
+    expect(position.toArray()).toEqual([14, 9, -3])
+    expect(quaternion.y).toBeCloseTo(Math.sin(-0.2), 6)
   })
 
   it('keeps a Tanke200 axle aligned with its local right axis around vehicle turns', () => {
@@ -99,6 +149,11 @@ describe('autoTourVisualKinematics', () => {
       radius: 0.5,
       frozen: true,
     })).toBe(0)
+    expect(resolveVehicleWheelRollDelta({
+      signedTravel: -1.5,
+      radius: 0.5,
+      frozen: false,
+    })).toBeCloseTo(3)
   })
 
   it('derives cinematic camera heading from the visual object quaternion', () => {

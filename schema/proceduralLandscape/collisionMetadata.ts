@@ -1,4 +1,5 @@
-import type { Object3D } from 'three'
+import { Mesh, type Object3D } from 'three'
+import type { CapsuleCollisionWorld } from '../capsuleCollision'
 import type { StaticBoxCollisionProxy } from '../groundCollisionRuntimeBridge'
 
 /**
@@ -136,6 +137,29 @@ export function resolveProceduralLandscapeRoadBoundaryColliders(
     })
   }
   return colliders
+}
+
+/**
+ * Preview's non-physics collision world only indexes ordinary render meshes.
+ * The road boundary is deliberately represented by a hidden collision-only
+ * mesh, so it must be indexed explicitly through the same capsule world used
+ * by characters and kinematic vehicles.
+ */
+export function indexProceduralLandscapeRoadBoundaryCollisionMeshes(
+  root: Object3D,
+  world: Pick<CapsuleCollisionWorld, 'addMesh' | 'meshCount'>,
+): Mesh[] {
+  const indexed: Mesh[] = []
+  root.traverse((child) => {
+    if (!(child instanceof Mesh)) return
+    if (!isProceduralLandscapeRoadBoundaryCollision(child)) return
+    const before = world.meshCount()
+    world.addMesh(child)
+    if (world.meshCount() > before) {
+      indexed.push(child)
+    }
+  })
+  return indexed
 }
 
 /**

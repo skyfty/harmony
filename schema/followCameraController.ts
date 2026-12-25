@@ -182,6 +182,31 @@ export type CameraFollowOptions = {
   smoothTargetForProgrammaticFollow?: boolean
 }
 
+export type VehicleFollowCameraComfortPolicy = {
+  enabled: boolean
+  /**
+   * Decay rate of the critically damped altitude/pitch observer, expressed as
+   * the equivalent first-order frequency in hertz. Lower values absorb longer
+   * road undulations; constant grades remain unbiased.
+   */
+  naturalFrequencyHz?: number
+}
+
+export type VehicleFollowCameraComfortState = {
+  enabled: boolean
+  initialized: boolean
+  rawAnchorWorld: THREE.Vector3
+  rawForwardWorld: THREE.Vector3
+  anchorWorld: THREE.Vector3
+  forwardWorld: THREE.Vector3
+  rawPitchRadians: number
+  pitchRadians: number
+  verticalRateMps: number
+  pitchRateRadPerSec: number
+  altitudeSnapCount: number
+  pitchSnapCount: number
+}
+
 export type VehicleFollowCameraRigUpdateOptions = {
   placement: CameraFollowPlacement
   anchorWorld: THREE.Vector3
@@ -201,6 +226,8 @@ export type VehicleFollowCameraRigUpdateOptions = {
   steeringLookScale?: number
   smoothTargetForProgrammaticFollow?: boolean
   poseConstraint?: CameraFollowPoseConstraint
+  /** Optional vehicle-only grade/altitude comfort filter. Disabled by default. */
+  comfortPolicy?: VehicleFollowCameraComfortPolicy
 }
 
 export type CameraFollowContext = {
@@ -303,6 +330,9 @@ export const DEFAULT_CAMERA_FOLLOW_TUNING: CameraFollowTuning = {
 
 export const DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE = 1.5
 export const DEFAULT_FOLLOW_FORWARD_PITCH_LIMIT = Math.PI / 4
+export const DEFAULT_VEHICLE_FOLLOW_COMFORT_FREQUENCY_HZ = 0.3
+const VEHICLE_FOLLOW_COMFORT_ALTITUDE_DISCONTINUITY_METERS = 3
+const VEHICLE_FOLLOW_COMFORT_PITCH_DISCONTINUITY_RADIANS = THREE.MathUtils.degToRad(30)
 const DEFAULT_FOLLOW_CAMERA_WORLD_UP = new THREE.Vector3(0, 1, 0)
 
 const VEHICLE_FOLLOW_STEER_LOOK_MAX = THREE.MathUtils.degToRad(14)
@@ -1070,7 +1100,6 @@ export class FollowCameraController {
     } else {
       headingUp.copy(worldUp)
     }
-
     // 根据速度与阈值，计算前瞻（lookahead）混合量：越接近高速，前瞻越明显。
     const lookaheadBlendRange = Math.max(1e-3, Math.sqrt(tuning.lookaheadMinSpeedSq) - tuning.lookaheadBlendStart)
     const lookaheadBlend = planarSpeed > tuning.lookaheadBlendStart
@@ -1246,22 +1275,114 @@ export class FollowCameraController {
   }
 }
 
+type CriticallyDampedTrendTracker = {
+  initialized: boolean
+  value: number
+  intermediate: number
+  rate: number
+  snapCount: number
+}
+
+function createCriticallyDampedTrendTracker(): CriticallyDampedTrendTracker {
+  return {
+    initialized: false,
+    value: 0,
+    intermediate: 0,
+    rate: 0,
+    snapCount: 0,
+  }
+}
+
+function resetCriticallyDampedTrendTracker(tracker: CriticallyDampedTrendTracker): void {
+  tracker.initialized = false
+  tracker.value = 0
+  tracker.intermediate = 0
+  tracker.rate = 0
+}
+
+function snapCriticallyDampedTrendTracker(
+  tracker: CriticallyDampedTrendTracker,
+  measurement: number,
+): void {
+  tracker.initialized = true
+  tracker.value = measurement
+  tracker.intermediate = measurement
+  tracker.rate = 0
+  tracker.snapCount += 1
+}
+
+/**
+ * Two cascaded first-order stages form a critically damped second-order
+ * low-pass. The rate output is diagnostic; sustained grades are compensated by
+ * the caller's signed longitudinal-speed feed-forward.
+ */
+function updateCriticallyDampedTrendTracker(
+  tracker: CriticallyDampedTrendTracker,
+  measurement: number,
+  deltaSeconds: number,
+  naturalFrequencyHz: number,
+): void {
+  if (!Number.isFinite(measurement)) {
+    return
+  }
+  if (!tracker.initialized) {
+    snapCriticallyDampedTrendTracker(tracker, measurement)
+    return
+  }
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) {
+    return
+  }
+  const dt = Math.min(0.25, Math.max(1e-4, deltaSeconds))
+  const omega = Math.PI * 2 * naturalFrequencyHz
+  const alpha = 1 - Math.exp(-omega * dt)
+  const previous = tracker.value
+  tracker.intermediate += alpha * (measurement - tracker.intermediate)
+  tracker.value += alpha * (tracker.intermediate - tracker.value)
+  tracker.rate = (tracker.value - previous) / dt
+}
+
 export class VehicleFollowCameraRig {
   readonly follow: CameraFollowState
+  readonly comfortState: VehicleFollowCameraComfortState = {
+    enabled: false,
+    initialized: false,
+    rawAnchorWorld: new THREE.Vector3(),
+    rawForwardWorld: new THREE.Vector3(0, 0, 1),
+    anchorWorld: new THREE.Vector3(),
+    forwardWorld: new THREE.Vector3(0, 0, 1),
+    rawPitchRadians: 0,
+    pitchRadians: 0,
+    verticalRateMps: 0,
+    pitchRateRadPerSec: 0,
+    altitudeSnapCount: 0,
+    pitchSnapCount: 0,
+  }
 
   private readonly controller = new FollowCameraController()
   private readonly motion = createFollowCameraMotionState()
   private readonly desiredFollowForward = new THREE.Vector3()
+  private readonly comfortAnchor = new THREE.Vector3()
+  private readonly comfortForward = new THREE.Vector3(0, 0, 1)
+  private readonly comfortHorizontalForward = new THREE.Vector3(0, 0, 1)
+  private readonly comfortLastRawAnchor = new THREE.Vector3()
+  private readonly comfortAltitude = createCriticallyDampedTrendTracker()
+  private readonly comfortPitch = createCriticallyDampedTrendTracker()
+  private comfortSignedPlanarSpeed = 0
+  private comfortLastRawPitch = 0
+  private hasComfortRawAnchor = false
   private steerLookAngle = 0
 
   constructor(follow: CameraFollowState = createCameraFollowState()) {
     this.follow = follow
+    this.comfortState.anchorWorld = this.comfortAnchor
+    this.comfortState.forwardWorld = this.comfortForward
   }
 
   reset(): void {
     resetCameraFollowState(this.follow)
     this.resetMotion()
     this.resetLocalOffset()
+    this.resetComfortPose()
   }
 
   resetMotion(): void {
@@ -1275,14 +1396,162 @@ export class VehicleFollowCameraRig {
     this.follow.hasLocalOffset = false
   }
 
+  resetComfortPose(): void {
+    resetCriticallyDampedTrendTracker(this.comfortAltitude)
+    resetCriticallyDampedTrendTracker(this.comfortPitch)
+    this.comfortHorizontalForward.set(0, 0, 1)
+    this.comfortForward.set(0, 0, 1)
+    this.comfortState.rawAnchorWorld.set(0, 0, 0)
+    this.comfortState.rawForwardWorld.set(0, 0, 1)
+    this.comfortAnchor.set(0, 0, 0)
+    this.comfortLastRawAnchor.set(0, 0, 0)
+    this.comfortSignedPlanarSpeed = 0
+    this.comfortLastRawPitch = 0
+    this.hasComfortRawAnchor = false
+    this.comfortState.enabled = false
+    this.comfortState.initialized = false
+    this.comfortState.rawPitchRadians = 0
+    this.comfortState.pitchRadians = 0
+    this.comfortState.verticalRateMps = 0
+    this.comfortState.pitchRateRadPerSec = 0
+  }
+
+  private updateComfortPose(
+    anchorWorld: THREE.Vector3,
+    vehicleForwardWorld: THREE.Vector3,
+    deltaSeconds: number,
+    immediate: boolean,
+    policy: VehicleFollowCameraComfortPolicy,
+  ): void {
+    const rawFrequency = policy.naturalFrequencyHz
+    const naturalFrequencyHz = typeof rawFrequency === 'number' && Number.isFinite(rawFrequency)
+      ? THREE.MathUtils.clamp(rawFrequency, 0.1, 4)
+      : DEFAULT_VEHICLE_FOLLOW_COMFORT_FREQUENCY_HZ
+    const horizontalLength = Math.hypot(vehicleForwardWorld.x, vehicleForwardWorld.z)
+    if (
+      Number.isFinite(horizontalLength)
+      && horizontalLength > 1e-5
+      && Number.isFinite(vehicleForwardWorld.x)
+      && Number.isFinite(vehicleForwardWorld.z)
+    ) {
+      this.comfortHorizontalForward.set(
+        vehicleForwardWorld.x / horizontalLength,
+        0,
+        vehicleForwardWorld.z / horizontalLength,
+      )
+    } else if (this.comfortHorizontalForward.lengthSq() < 1e-8) {
+      this.comfortHorizontalForward.set(0, 0, 1)
+    }
+    const rawPitch = Number.isFinite(vehicleForwardWorld.y) && horizontalLength > 1e-5
+      ? THREE.MathUtils.clamp(
+          Math.atan2(vehicleForwardWorld.y, horizontalLength),
+          -DEFAULT_FOLLOW_FORWARD_PITCH_LIMIT,
+          DEFAULT_FOLLOW_FORWARD_PITCH_LIMIT,
+        )
+      : this.comfortPitch.initialized
+        ? this.comfortPitch.value
+        : 0
+    const rawAltitude = anchorWorld.y
+    const dt = Math.min(0.25, Math.max(1e-4, Number.isFinite(deltaSeconds) ? deltaSeconds : 1e-4))
+    const omega = Math.PI * 2 * naturalFrequencyHz
+    let planarTeleport = false
+    if (immediate || !this.hasComfortRawAnchor) {
+      this.comfortSignedPlanarSpeed = 0
+    } else {
+      const dx = anchorWorld.x - this.comfortLastRawAnchor.x
+      const dz = anchorWorld.z - this.comfortLastRawAnchor.z
+      if (Math.hypot(dx, dz) > Math.max(2, 20 * dt)) {
+        planarTeleport = true
+        this.comfortSignedPlanarSpeed = 0
+      } else {
+        const rawSignedSpeed = (
+          dx * this.comfortHorizontalForward.x
+          + dz * this.comfortHorizontalForward.z
+        ) / dt
+        const speedAlpha = 1 - Math.exp(-Math.PI * 2 * 2 * dt)
+        this.comfortSignedPlanarSpeed += speedAlpha * (rawSignedSpeed - this.comfortSignedPlanarSpeed)
+      }
+    }
+    const rawAltitudeJump = this.hasComfortRawAnchor
+      && Math.abs(rawAltitude - this.comfortLastRawAnchor.y)
+        > Math.max(VEHICLE_FOLLOW_COMFORT_ALTITUDE_DISCONTINUITY_METERS, 30 * dt)
+    let rawPitchDelta = Math.abs(rawPitch - this.comfortLastRawPitch)
+    rawPitchDelta = Math.min(rawPitchDelta, Math.PI * 2 - rawPitchDelta)
+    const rawPitchJump = this.hasComfortRawAnchor
+      && rawPitchDelta > VEHICLE_FOLLOW_COMFORT_PITCH_DISCONTINUITY_RADIANS
+    const discontinuous = planarTeleport || rawAltitudeJump || rawPitchJump
+    this.comfortLastRawAnchor.copy(anchorWorld)
+    this.comfortLastRawPitch = rawPitch
+    this.hasComfortRawAnchor = true
+    const snap = immediate
+      || discontinuous
+      || !this.comfortAltitude.initialized
+      || !this.comfortPitch.initialized
+    if (snap) {
+      snapCriticallyDampedTrendTracker(this.comfortPitch, rawPitch)
+      this.comfortSignedPlanarSpeed = 0
+      snapCriticallyDampedTrendTracker(this.comfortAltitude, rawAltitude)
+    } else {
+      updateCriticallyDampedTrendTracker(
+        this.comfortPitch,
+        rawPitch,
+        deltaSeconds,
+        naturalFrequencyHz,
+      )
+      const gradeFeedForward = (
+        this.comfortSignedPlanarSpeed
+        * Math.tan(this.comfortPitch.value)
+        * (2 / omega)
+      )
+      updateCriticallyDampedTrendTracker(
+        this.comfortAltitude,
+        rawAltitude + gradeFeedForward,
+        deltaSeconds,
+        naturalFrequencyHz,
+      )
+    }
+    this.comfortState.rawAnchorWorld.copy(anchorWorld)
+    this.comfortState.rawForwardWorld.copy(vehicleForwardWorld)
+    this.comfortState.rawPitchRadians = rawPitch
+    this.comfortAnchor.set(anchorWorld.x, this.comfortAltitude.value, anchorWorld.z)
+    const cosPitch = Math.cos(this.comfortPitch.value)
+    this.comfortForward.copy(this.comfortHorizontalForward).multiplyScalar(cosPitch)
+    this.comfortForward.y = Math.sin(this.comfortPitch.value)
+    this.comfortForward.normalize()
+    this.comfortState.enabled = true
+    this.comfortState.initialized = true
+    this.comfortState.pitchRadians = this.comfortPitch.value
+    this.comfortState.verticalRateMps = this.comfortAltitude.rate
+    this.comfortState.pitchRateRadPerSec = this.comfortPitch.rate
+    this.comfortState.altitudeSnapCount = this.comfortAltitude.snapCount
+    this.comfortState.pitchSnapCount = this.comfortPitch.snapCount
+  }
+
   update(options: VehicleFollowCameraRigUpdateOptions): boolean {
     const { follow, motion, desiredFollowForward } = this
     if (!options.ctx.camera) {
       return false
     }
 
+    let anchorWorld = options.anchorWorld
+    let vehicleForwardWorld = options.vehicleForwardWorld
+    const comfortPolicy = options.comfortPolicy
+    if (comfortPolicy?.enabled) {
+      this.updateComfortPose(
+        anchorWorld,
+        vehicleForwardWorld,
+        options.deltaSeconds,
+        Boolean(options.immediate),
+        comfortPolicy,
+      )
+      anchorWorld = this.comfortAnchor
+      vehicleForwardWorld = this.comfortForward
+    } else if (this.comfortState.enabled) {
+      this.resetComfortPose()
+    }
+
     resolveFollowForwardPitch(
-      options.vehicleForwardWorld,
+      vehicleForwardWorld,
       follow.heading,
       desiredFollowForward,
     )
@@ -1332,7 +1601,7 @@ export class VehicleFollowCameraRig {
       motion,
       follow,
       placement: options.placement,
-      anchorWorld: options.anchorWorld,
+      anchorWorld,
       desiredForwardWorld: desiredFollowForward,
       velocityWorld: options.velocityWorld,
       deltaSeconds: options.deltaSeconds,

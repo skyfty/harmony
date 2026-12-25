@@ -7,6 +7,7 @@ import {
   type CameraFollowPlacement,
   type CameraFollowState,
   type CameraFollowTuning,
+  type VehicleFollowCameraComfortPolicy,
   resolveBackFollowCameraLocalOffset,
 } from './followCameraController'
 // Local structural types to avoid tight coupling with component module exports
@@ -23,6 +24,8 @@ import {
   stepKinematicVehicleMotion,
   type KinematicVehicleCollisionRequest,
   type KinematicVehicleCollisionResult,
+  type StepKinematicVehicleMotionResult,
+  resolveKinematicVehicleFrontWheelSteeringAngle,
 } from './kinematicVehicleMotion'
 
 export type RefLike<T> = { value: T }
@@ -180,6 +183,7 @@ export type VehicleDriveControllerDeps = {
   followCameraVelocityLerpSpeed?: number | (() => number)
   followCameraSteeringLookScale?: number | (() => number)
   followCameraTuning?: Partial<CameraFollowTuning> | (() => Partial<CameraFollowTuning>)
+  followCameraComfortPolicy?: VehicleFollowCameraComfortPolicy | (() => VehicleFollowCameraComfortPolicy)
   resolveCurrentSpeedMps?: (nodeId: string, chassisBody: VehicleDriveChassisBody | null) => number | null
 
   resolveSurfaceSample?: (x: number, z: number, preferredHeight?: number | null, facingYaw?: number) => VehicleSurfaceSample | null
@@ -277,10 +281,79 @@ function getVehicleApproxDimensions(object: THREE.Object3D | null): { width: num
   }
 }
 
+const vehicleCollisionDimensionsCache = new WeakMap<THREE.Object3D, {
+  axisKey: string
+  dimensions: { width: number; height: number; length: number }
+}>()
+
+/**
+ * Measure the visible vehicle in its own axes. A world-axis Box3 changes size
+ * with yaw and can make a long, narrow vehicle look square at a diagonal.
+ */
+export function getVehicleCollisionDimensions(
+  object: THREE.Object3D,
+  props: VehicleComponentProps,
+): { width: number; height: number; length: number } {
+  const axisKey = `${props.indexRightAxis}:${props.indexUpAxis}:${props.indexForwardAxis}`
+  const cached = vehicleCollisionDimensionsCache.get(object)
+  if (cached?.axisKey === axisKey) {
+    return cached.dimensions
+  }
+  object.updateMatrixWorld(true)
+  const inverseRoot = new THREE.Matrix4().copy(object.matrixWorld).invert()
+  const meshToRoot = new THREE.Matrix4()
+  const localBounds = new THREE.Box3()
+  const corner = new THREE.Vector3()
+  const meshBounds = new THREE.Box3()
+  object.traverse((child) => {
+    const mesh = child as THREE.Mesh
+    if (!mesh.isMesh || !mesh.visible || !mesh.geometry) {
+      return
+    }
+    if (!mesh.geometry.boundingBox) {
+      mesh.geometry.computeBoundingBox()
+    }
+    if (!mesh.geometry.boundingBox || mesh.geometry.boundingBox.isEmpty()) {
+      return
+    }
+    meshToRoot.multiplyMatrices(inverseRoot, mesh.matrixWorld)
+    meshBounds.copy(mesh.geometry.boundingBox)
+    for (let index = 0; index < 8; index += 1) {
+      corner.set(
+        index & 1 ? meshBounds.max.x : meshBounds.min.x,
+        index & 2 ? meshBounds.max.y : meshBounds.min.y,
+        index & 4 ? meshBounds.max.z : meshBounds.min.z,
+      ).applyMatrix4(meshToRoot)
+      if (Number.isFinite(corner.x) && Number.isFinite(corner.y) && Number.isFinite(corner.z)) {
+        localBounds.expandByPoint(corner)
+      }
+    }
+  })
+  let dimensions = { ...VEHICLE_SIZE_FALLBACK }
+  if (!localBounds.isEmpty()) {
+    const size = localBounds.getSize(new THREE.Vector3())
+    const worldScale = object.getWorldScale(new THREE.Vector3())
+    const sizes = [
+      Math.abs(size.x * worldScale.x),
+      Math.abs(size.y * worldScale.y),
+      Math.abs(size.z * worldScale.z),
+    ] as const
+    dimensions = {
+      width: Math.max(sizes[props.indexRightAxis], 0.35),
+      height: Math.max(sizes[props.indexUpAxis], 0.35),
+      length: Math.max(sizes[props.indexForwardAxis], 0.7),
+    }
+    vehicleCollisionDimensionsCache.set(object, { axisKey, dimensions })
+  }
+  return dimensions
+}
+
 export class VehicleDriveController {
   private readonly deps: VehicleDriveControllerDeps
   private readonly bindings: VehicleDriveControllerBindings
   private readonly followCameraRig: VehicleFollowCameraRig
+  private lastKinematicMotionBlock: StepKinematicVehicleMotionResult | null = null
+  private lastFrontWheelSteeringAngle = 0
   private readonly followCameraPlacementCache = {
     nodeId: null as string | null,
     objectUuid: null as string | null,
@@ -372,6 +445,18 @@ export class VehicleDriveController {
     this.resetVehicleFollowLocalOffset()
   }
 
+  getFollowCameraComfortState() {
+    return this.followCameraRig.comfortState
+  }
+
+  getLastKinematicMotionBlock() {
+    return this.lastKinematicMotionBlock
+  }
+
+  getCurrentFrontWheelSteeringAngle(): number {
+    return this.state.active ? this.lastFrontWheelSteeringAngle : 0
+  }
+
   private getFollowDistanceScale(): number {
     const raw = this.deps.followCameraDistanceScale
     const resolved = typeof raw === 'function' ? raw() : raw
@@ -402,6 +487,15 @@ export class VehicleDriveController {
 
   private getFollowCameraTuning(): Partial<CameraFollowTuning> | undefined {
     const raw = this.deps.followCameraTuning
+    const resolved = typeof raw === 'function' ? raw() : raw
+    if (!resolved || typeof resolved !== 'object') {
+      return undefined
+    }
+    return resolved
+  }
+
+  private getFollowCameraComfortPolicy(): VehicleFollowCameraComfortPolicy | undefined {
+    const raw = this.deps.followCameraComfortPolicy
     const resolved = typeof raw === 'function' ? raw() : raw
     if (!resolved || typeof resolved !== 'object') {
       return undefined
@@ -849,6 +943,7 @@ export class VehicleDriveController {
     this.transformDriveState.speed = 0
     this.transformDriveState.steering = 0
     this.transformDriveState.velocityWorld.set(0, 0, 0)
+    this.lastFrontWheelSteeringAngle = 0
   }
 
   applyForces(deltaSeconds: number): void {
@@ -890,6 +985,14 @@ export class VehicleDriveController {
     object.getWorldPosition(this.transformDriveState.worldPosition)
     object.getWorldQuaternion(this.transformDriveState.worldQuaternion)
     const speedCaps = this.resolveManualDriveSpeedCaps(nodeId)
+    const vehicleNode = this.deps.resolveNodeById(nodeId)
+    const vehicleProps = clampVehicleComponentProps(
+      this.deps.resolveVehicleComponent(vehicleNode)?.props ?? null,
+    )
+    const collisionDimensions = getVehicleCollisionDimensions(
+      object,
+      vehicleProps,
+    )
     const motionState = {
       position: this.transformDriveState.worldPosition,
       quaternion: this.transformDriveState.worldQuaternion,
@@ -910,14 +1013,28 @@ export class VehicleDriveController {
       forwardHardCap: speedCaps.hardCap,
       reverseCap: speedCaps.reverseCap,
       dimensions: getVehicleApproxDimensions(object),
+      collisionDimensions,
+      maxSteerDegrees: vehicleProps.maxSteerDegrees,
       sampleSurface: this.deps.resolveSurfaceSample,
       resolveCollision: this.deps.resolveKinematicVehicleCollision
         ? (request) => this.deps.resolveKinematicVehicleCollision!(nodeId, request)
         : undefined,
     })
+    this.lastKinematicMotionBlock = result.blocked
+      ? {
+          ...result,
+          blockDetails: result.blockDetails ? { ...result.blockDetails } : undefined,
+        }
+      : null
     this.transformDriveState.yaw = motionState.yaw
     this.transformDriveState.speed = motionState.speed
     this.transformDriveState.steering = motionState.steering
+    this.lastFrontWheelSteeringAngle = resolveKinematicVehicleFrontWheelSteeringAngle({
+      steering: motionState.steering,
+      speed: motionState.speed,
+      forwardHardCap: speedCaps.hardCap,
+      maxSteerDegrees: vehicleProps.maxSteerDegrees,
+    })
     this.transformDriveState.grounded = motionState.grounded
     this.transformDriveState.rideHeight = motionState.rideHeight
 
@@ -1071,8 +1188,22 @@ export class VehicleDriveController {
     const placement = this.resolveFollowCameraPlacement(vehicleObject, instance)
     this.computeVehicleFollowAnchor(vehicleObject, instance, temp.seatPosition, temp.followTarget)
     const immediateCameraInput = Boolean(options.immediate) || !this.bindings.cameraFollowState.initialized
-    this.filterStableCameraAnchor(temp.followTarget, deltaSeconds, immediateCameraInput, temp.followAnchor)
-    this.filterStableCameraForward(temp.seatForward, deltaSeconds, immediateCameraInput, temp.cameraForward)
+    const comfortPolicy = this.getFollowCameraComfortPolicy()
+    const comfortEnabled = Boolean(comfortPolicy?.enabled)
+    this.filterStableCameraAnchor(
+      temp.followTarget,
+      deltaSeconds,
+      immediateCameraInput,
+      temp.followAnchor,
+      comfortEnabled,
+    )
+    this.filterStableCameraForward(
+      temp.seatForward,
+      deltaSeconds,
+      immediateCameraInput,
+      temp.cameraForward,
+      comfortEnabled,
+    )
     const stableSteeringInput = this.filterStableCameraSteering(deltaSeconds, immediateCameraInput)
 
     let velocityWorld: THREE.Vector3 | null = null
@@ -1104,6 +1235,7 @@ export class VehicleDriveController {
       velocityLerpSpeed: this.getFollowCameraVelocityLerpSpeed(),
       steeringLookScale: this.getFollowCameraSteeringLookScale(),
       poseConstraint: options.poseConstraint,
+      comfortPolicy: comfortEnabled ? comfortPolicy : undefined,
     })
   }
 
@@ -1168,6 +1300,7 @@ export class VehicleDriveController {
     deltaSeconds: number,
     immediate: boolean,
     target: THREE.Vector3,
+    deferVerticalSmoothing = false,
   ): void {
     if (immediate || !this.cameraAnchorInitialized || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0) {
       this.cameraStableAnchor.copy(rawAnchor)
@@ -1179,7 +1312,9 @@ export class VehicleDriveController {
     const verticalAlpha = 1 - Math.exp(-3.6 * Math.min(0.25, deltaSeconds))
     this.cameraStableAnchor.x = THREE.MathUtils.lerp(this.cameraStableAnchor.x, rawAnchor.x, horizontalAlpha)
     this.cameraStableAnchor.z = THREE.MathUtils.lerp(this.cameraStableAnchor.z, rawAnchor.z, horizontalAlpha)
-    this.cameraStableAnchor.y = THREE.MathUtils.lerp(this.cameraStableAnchor.y, rawAnchor.y, verticalAlpha)
+    this.cameraStableAnchor.y = deferVerticalSmoothing
+      ? rawAnchor.y
+      : THREE.MathUtils.lerp(this.cameraStableAnchor.y, rawAnchor.y, verticalAlpha)
     target.copy(this.cameraStableAnchor)
   }
 
@@ -1188,6 +1323,7 @@ export class VehicleDriveController {
     deltaSeconds: number,
     immediate: boolean,
     target: THREE.Vector3,
+    deferPitchSmoothing = false,
   ): void {
     const source = this.temp.tempVector.copy(sourceForward)
     if (!Number.isFinite(source.x) || !Number.isFinite(source.y) || !Number.isFinite(source.z)) {
@@ -1206,6 +1342,8 @@ export class VehicleDriveController {
         )
       : this.cameraSmoothedPitch
     if (immediate || !this.cameraHeadingInitialized || deltaSeconds <= 0) {
+      this.cameraSmoothedPitch = rawPitch
+    } else if (deferPitchSmoothing) {
       this.cameraSmoothedPitch = rawPitch
     } else {
       const pitchAlpha = 1 - Math.exp(-3.6 * Math.min(0.25, deltaSeconds))

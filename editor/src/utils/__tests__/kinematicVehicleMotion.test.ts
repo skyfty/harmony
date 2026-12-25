@@ -2,10 +2,12 @@ import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 
 import {
+  resolveKinematicVehicleFrontWheelSteeringAngle,
   resolveSweptKinematicVehiclePose,
   stepKinematicVehicleMotion,
   type KinematicVehicleMotionState,
 } from '@schema/kinematicVehicleMotion'
+import { shouldOverlayProceduralVehicleSurface } from '@schema/vehicleSurfaceSampler'
 
 const dimensions = { width: 2.4, height: 1.4, length: 4.2 }
 
@@ -30,6 +32,31 @@ function flatSurface() {
 }
 
 describe('kinematic vehicle motion', () => {
+  it('exposes a signed, damped speed-aware front-wheel steering angle for rendering', () => {
+    const parkedLeft = resolveKinematicVehicleFrontWheelSteeringAngle({
+      steering: 1,
+      speed: 0,
+      forwardHardCap: 12,
+      maxSteerDegrees: 28,
+    })
+    const fastLeft = resolveKinematicVehicleFrontWheelSteeringAngle({
+      steering: 1,
+      speed: 12,
+      forwardHardCap: 12,
+      maxSteerDegrees: 28,
+    })
+    const parkedRight = resolveKinematicVehicleFrontWheelSteeringAngle({
+      steering: -1,
+      speed: 0,
+      forwardHardCap: 12,
+      maxSteerDegrees: 28,
+    })
+
+    expect(parkedLeft).toBeCloseTo(THREE.MathUtils.degToRad(28), 6)
+    expect(fastLeft).toBeCloseTo(THREE.MathUtils.degToRad(28) * 0.3, 6)
+    expect(parkedRight).toBeCloseTo(-parkedLeft, 6)
+  })
+
   it('accelerates, coasts, brakes, and reverses without a physics body', () => {
     const state = createState()
     const options = {
@@ -130,6 +157,61 @@ describe('kinematic vehicle motion', () => {
     expect(forward.y).toBeGreaterThan(0.15)
   })
 
+  it('ignores one isolated terrain spike beside three consistent support points', () => {
+    const state = createState()
+    const halfLength = Math.max(0.45, dimensions.length * 0.34)
+    state.position.set(0, 40.3, 0)
+    const result = stepKinematicVehicleMotion({
+      state,
+      deltaSeconds: 1 / 60,
+      throttle: 1,
+      steering: 0,
+      brake: 0,
+      forwardSoftCap: 8,
+      forwardHardCap: 12,
+      reverseCap: 3,
+      dimensions,
+      sampleSurface: (x, z) => ({
+        point: new THREE.Vector3(
+          x,
+          x >= halfLength - 0.05 && x <= halfLength + 0.15 && z < 0 ? 46.38 : 40.3,
+          z,
+        ),
+        normal: new THREE.Vector3(0, 1, 0),
+      }),
+    })
+
+    expect(result.blocked).toBe(false)
+    expect(result.blockReason).toBeNull()
+    expect(state.speed).toBeGreaterThan(0)
+    expect(state.position.y).toBeCloseTo(40.3, 5)
+    expect(state.grounded).toBe(true)
+  })
+
+  it('keeps an authored traversable floor over a higher procedural terrain spike', () => {
+    const floor = {
+      kind: 'floor' as const,
+      nodeId: 'plaza',
+      point: new THREE.Vector3(0, 40.3, 0),
+      normal: new THREE.Vector3(0, 1, 0),
+      distance: 0,
+    }
+    const terrain = {
+      kind: 'terrain' as const,
+      nodeId: 'landscape',
+      point: new THREE.Vector3(0, 46.38, 0),
+      normal: new THREE.Vector3(0, 1, 0),
+      distance: 0,
+    }
+
+    expect(shouldOverlayProceduralVehicleSurface(floor, terrain)).toBe(false)
+    expect(shouldOverlayProceduralVehicleSurface(null, terrain)).toBe(true)
+    expect(shouldOverlayProceduralVehicleSurface(
+      { ...floor, kind: 'ground' },
+      terrain,
+    )).toBe(true)
+  })
+
   it('stops before unsupported ground instead of falling', () => {
     const state = createState()
     const options = {
@@ -178,6 +260,32 @@ describe('kinematic vehicle motion', () => {
     expect(state.position.x).toBeLessThan(3.1)
     expect(state.position.y).toBeGreaterThan(7.9)
     expect(state.speed).toBe(0)
+  })
+
+  it('crosses a small curb-height seam at low speed instead of treating it as a broken surface', () => {
+    const state = createState()
+    const halfLength = Math.max(0.45, dimensions.length * 0.34)
+    state.position.set(0, 1, 0)
+    const result = stepKinematicVehicleMotion({
+      state,
+      deltaSeconds: 1 / 320,
+      throttle: 1,
+      steering: 0,
+      brake: 0,
+      forwardSoftCap: 8,
+      forwardHardCap: 12,
+      reverseCap: 3,
+      dimensions,
+      sampleSurface: (x) => ({
+        point: new THREE.Vector3(x, x > halfLength + 0.01 ? 1.08152 : 1, 0),
+        normal: new THREE.Vector3(0, 1, 0),
+      }),
+    })
+
+    expect(result.blocked).toBe(false)
+    expect(result.blockReason).toBeNull()
+    expect(state.speed).toBeGreaterThan(0)
+    expect(state.position.x).toBeGreaterThan(0)
   })
 
   it('slides a swept pose along a blocking surface without crossing it', () => {

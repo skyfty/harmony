@@ -7,6 +7,7 @@ import {
   createCameraFollowState,
   createCameraPoseTransitionState,
   computeFollowPlacement,
+  DEFAULT_VEHICLE_FOLLOW_COMFORT_FREQUENCY_HZ,
   FollowCameraController,
   getApproxDimensions,
   resolveGroundAlignedFollowForward,
@@ -689,6 +690,172 @@ describe('shared vehicle follow camera trajectory', () => {
     expect(transition.active).toBe(false)
     expect(camera.position.distanceTo(endPosition)).toBeLessThan(1e-6)
     expect(controls.target.distanceTo(endTarget)).toBeLessThan(1e-6)
+  })
+})
+
+describe('vehicle follow camera grade trend comfort', () => {
+  const placement = computeFollowPlacement({ width: 2.4, height: 1.4, length: 4.2 })
+  const localOffset = new THREE.Vector3(0, CAMERA_FOLLOW_HEIGHT, -CAMERA_FOLLOW_DISTANCE)
+  const comfortPolicy = {
+    enabled: true,
+    naturalFrequencyHz: DEFAULT_VEHICLE_FOLLOW_COMFORT_FREQUENCY_HZ,
+  }
+
+  function updateRig(
+    rig: VehicleFollowCameraRig,
+    camera: THREE.PerspectiveCamera,
+    anchorWorld: THREE.Vector3,
+    vehicleForwardWorld: THREE.Vector3,
+    deltaSeconds: number,
+    immediate = false,
+    comfort = false,
+  ): void {
+    expect(rig.update({
+      placement,
+      anchorWorld,
+      vehicleForwardWorld,
+      steeringInput: 0,
+      deltaSeconds,
+      ctx: { camera },
+      immediate,
+      localOffsetOverride: localOffset,
+      distanceScale: 1,
+      tuning: createBackFollowCameraTuning(),
+      ...(comfort ? { comfortPolicy } : {}),
+    })).toBe(true)
+  }
+
+  it('keeps the pitch linked to the vehicle while tracking a sustained grade without steady lag', () => {
+    const rig = new VehicleFollowCameraRig()
+    const camera = new THREE.PerspectiveCamera()
+    const speed = 5
+    const grade = 0.1
+    const slope = Math.atan(grade)
+    const forward = new THREE.Vector3(Math.cos(slope), Math.sin(slope), 0)
+    updateRig(
+      rig,
+      camera,
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(1, 0, 0),
+      0,
+      true,
+      true,
+    )
+    const initialCameraPitch = Math.asin(camera.getWorldDirection(new THREE.Vector3()).y)
+
+    let time = 0
+    for (let frame = 0; frame < 600; frame += 1) {
+      time += 1 / 60
+      updateRig(
+        rig,
+        camera,
+        new THREE.Vector3(speed * time, speed * time * grade, 0),
+        forward,
+        1 / 60,
+        false,
+        true,
+      )
+    }
+
+    const rawAltitude = speed * time * grade
+    expect(rig.comfortState.enabled).toBe(true)
+    expect(rig.comfortState.initialized).toBe(true)
+    expect(Math.abs(rig.comfortState.anchorWorld.y - rawAltitude)).toBeLessThan(0.04)
+    expect(rig.comfortState.verticalRateMps).toBeCloseTo(speed * grade, 2)
+    expect(rig.comfortState.pitchRadians).toBeCloseTo(slope, 3)
+    const cameraForward = camera.getWorldDirection(new THREE.Vector3())
+    expect(THREE.MathUtils.radToDeg(Math.abs(Math.asin(cameraForward.y)))).toBeGreaterThan(1)
+    const cameraOffset = camera.position.clone().sub(rig.comfortState.anchorWorld)
+    const pitchedUp = new THREE.Vector3(-Math.sin(slope), Math.cos(slope), 0)
+    expect(cameraOffset.dot(forward)).toBeCloseTo(-CAMERA_FOLLOW_DISTANCE, 1)
+    expect(cameraOffset.dot(pitchedUp)).toBeCloseTo(CAMERA_FOLLOW_HEIGHT, 1)
+    expect(Math.asin(cameraForward.y)).toBeGreaterThan(initialCameraPitch + THREE.MathUtils.degToRad(1))
+    expect(rig.comfortState.altitudeSnapCount).toBe(1)
+    expect(rig.comfortState.pitchSnapCount).toBe(1)
+  })
+
+  it('absorbs continuous road undulation without changing vertical bob into camera motion', () => {
+    const run = (comfort: boolean): {
+      heightRange: number
+      pitchRange: number
+      altitudeSnapCount: number
+      pitchSnapCount: number
+    } => {
+      const rig = new VehicleFollowCameraRig()
+      const camera = new THREE.PerspectiveCamera()
+      const delta = 1 / 120
+      updateRig(
+        rig,
+        camera,
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(1, 0, 0),
+        0,
+        true,
+        comfort,
+      )
+      const heights: number[] = []
+      const pitches: number[] = []
+      for (let frame = 1; frame <= 1800; frame += 1) {
+        const time = frame * delta
+        const phase = Math.PI * 2 * time
+        const vertical = 0.5 * Math.sin(phase)
+        const pitch = THREE.MathUtils.degToRad(5) * Math.sin(phase)
+        updateRig(
+          rig,
+          camera,
+          new THREE.Vector3(time * 5, vertical, 0),
+          new THREE.Vector3(Math.cos(pitch), Math.sin(pitch), 0),
+          delta,
+          false,
+          comfort,
+        )
+        if (time >= 5) {
+          heights.push(camera.position.y)
+          pitches.push(Math.asin(camera.getWorldDirection(new THREE.Vector3()).y))
+        }
+      }
+      return {
+        heightRange: Math.max(...heights) - Math.min(...heights),
+        pitchRange: Math.max(...pitches) - Math.min(...pitches),
+        altitudeSnapCount: rig.comfortState.altitudeSnapCount,
+        pitchSnapCount: rig.comfortState.pitchSnapCount,
+      }
+    }
+
+    const legacy = run(false)
+    const comfortable = run(true)
+    expect(comfortable.heightRange).toBeLessThan(legacy.heightRange * 0.3)
+    expect(comfortable.pitchRange).toBeLessThan(legacy.pitchRange * 0.3)
+    expect(comfortable.altitudeSnapCount).toBe(1)
+    expect(comfortable.pitchSnapCount).toBe(1)
+  })
+
+  it('snaps the comfortable pose on teleport instead of interpolating across the world', () => {
+    const rig = new VehicleFollowCameraRig()
+    const camera = new THREE.PerspectiveCamera()
+    updateRig(
+      rig,
+      camera,
+      new THREE.Vector3(4, 10, 8),
+      new THREE.Vector3(1, 0, 0),
+      0,
+      true,
+      true,
+    )
+    const altitudeSnaps = rig.comfortState.altitudeSnapCount
+    updateRig(
+      rig,
+      camera,
+      new THREE.Vector3(104, 110, 8),
+      new THREE.Vector3(Math.cos(0.3), Math.sin(0.3), 0),
+      1 / 60,
+      false,
+      true,
+    )
+
+    expect(rig.comfortState.anchorWorld.y).toBeCloseTo(110, 6)
+    expect(rig.comfortState.pitchRadians).toBeCloseTo(0.3, 6)
+    expect(rig.comfortState.altitudeSnapCount).toBe(altitudeSnaps + 1)
   })
 })
 

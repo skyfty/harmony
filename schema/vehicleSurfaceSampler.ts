@@ -4,7 +4,7 @@ import { sampleGroundNormal, sampleGroundTriangleHeight } from './groundMesh'
 import { isPointInsideRegionXZ } from './regionUtils'
 import { createSegmentHeightSampler, resolveRoadLocalHeightSampler } from './roadMesh'
 
-export type VehicleSurfaceKind = 'ground' | 'road' | 'floor'
+export type VehicleSurfaceKind = 'ground' | 'road' | 'floor' | 'terrain'
 
 export type VehicleSurfaceSample = {
   kind: VehicleSurfaceKind
@@ -16,6 +16,19 @@ export type VehicleSurfaceSample = {
 
 export type VehicleSurfaceSampler = {
   sampleSurfaceAtWorld: (x: number, z: number, preferredHeight?: number | null, edgeMargin?: number | null) => VehicleSurfaceSample | null
+}
+
+export function shouldOverlayProceduralVehicleSurface(
+  current: ({ kind: string; point: { y: number } }) | null,
+  procedural: { kind: string; point: { y: number } },
+): boolean {
+  if (!current) {
+    return true
+  }
+  if (current.kind === 'floor' && procedural.kind === 'terrain') {
+    return false
+  }
+  return procedural.point.y >= current.point.y
 }
 
 type FloorSurfaceEntry = {

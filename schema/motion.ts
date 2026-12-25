@@ -50,6 +50,7 @@ export {
   VehicleFollowCameraRig,
   DEFAULT_BACK_FOLLOW_CAMERA_DISTANCE_SCALE,
   DEFAULT_BACK_FOLLOW_CAMERA_TUNING,
+  DEFAULT_VEHICLE_FOLLOW_COMFORT_FREQUENCY_HZ,
   createAutoTourFollowCameraTuning,
   createBackFollowCameraTuning,
   createCameraPoseTransitionState,
@@ -73,6 +74,8 @@ export type {
   CameraFollowPoseConstraint,
   CameraPoseTransitionState,
   FollowCameraMotionState,
+  VehicleFollowCameraComfortPolicy,
+  VehicleFollowCameraComfortState,
 } from './followCameraController'
 export type { VehicleFollowCameraRigUpdateOptions } from './followCameraController'
 export {

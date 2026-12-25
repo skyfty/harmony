@@ -939,7 +939,10 @@ import {
   resolveSweptKinematicVehiclePose,
   type KinematicVehicleCollisionRequest,
 } from '@harmony/schema/kinematicVehicleMotion';
-import { createVehicleSurfaceSampler } from '@harmony/schema/vehicleSurfaceSampler';
+import {
+  createVehicleSurfaceSampler,
+  shouldOverlayProceduralVehicleSurface,
+} from '@harmony/schema/vehicleSurfaceSampler';
 import {
   createColliderCollisionMeshProxyForNode,
   isCollidableRenderMesh,
@@ -972,7 +975,10 @@ import {
   collectKinematicCharacterOwnedNodeIds,
   resolveCharacterMotionAuthority,
 } from '@harmony/schema/kinematicCharacterAuthority';
-import { isProceduralLandscapeRoadBoundaryVisual } from '@harmony/schema/proceduralLandscape/collisionMetadata';
+import {
+  indexProceduralLandscapeRoadBoundaryCollisionMeshes,
+  isProceduralLandscapeRoadBoundaryVisual,
+} from '@harmony/schema/proceduralLandscape/collisionMetadata';
 import { FAST_KTX2_TRANSCODER_PATH, getSharedKtx2Loader, resetSharedKtx2Loader } from '@harmony/schema/ktx2Loader'
 
 import { getStoredProjectById } from '../common/stores/projectStore';
@@ -1745,6 +1751,7 @@ import {
 } from '@harmony/schema/motion';
 import { createBridgePhysicsBodyProxy } from '@harmony/schema/bridgePhysicsBodyProxy';
 import {
+  resolveAckermannWheelSteeringAngle,
   resolveSignedVehicleTravel,
   resolveVehicleSteeringInputFromHeadingChange,
   resolveVehicleVisualForwardWorld,
@@ -4142,6 +4149,7 @@ const nonPhysicsBoundaryWallCollisionProxies = new Map<string, BoundaryWallColli
 const nonPhysicsImportedModelCollisionProxies = new Map<string, ImportedModelCollisionMeshProxy>();
 const nonPhysicsCollisionProxyDiagnosticKeys = new Set<string>();
 const nonPhysicsLandscapeCollisionRevisions = new Map<string, number>();
+const nonPhysicsLandscapeCollisionMeshes = new Map<string, THREE.Mesh[]>();
 const kinematicCharacterPhysicsCollisionSuppressedNodeIds = new Set<string>();
 let lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY;
 let lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY;
@@ -4451,6 +4459,7 @@ type VehicleWheelBinding = {
   instancedTargets: THREE.Object3D[];
   radius: number;
   axleAxis: THREE.Vector3;
+  steeringLateralOffsetMeters: number;
   steeringAxis: THREE.Vector3;
   spinAxis: THREE.Vector3;
   isFrontWheel: boolean;
@@ -4471,6 +4480,8 @@ type VehicleInstanceWithWheels = VehicleInstance & {
   lastWheelMotionPosition: THREE.Vector3;
   hasWheelMotionSample: boolean;
   wheelMotionSource: 'physics' | 'visual' | null;
+  wheelbaseMeters: number;
+  trackWidthMeters: number;
   bridgeBodyId?: number | null;
   vehicleId?: number | null;
   hasBridgeFrameSample?: boolean;
@@ -6542,8 +6553,12 @@ function resolveKinematicVehicleSurfaceSample(
         };
       }
     }
-    if (!best || sample.point.y >= best.point.y) {
-      best = sample;
+    if (shouldOverlayProceduralVehicleSurface(best, sample)) {
+      best = {
+        ...sample,
+        nodeId: `procedural-landscape:${nodeId}`,
+        distance: sample.distanceToRoad ?? best?.distance ?? 0,
+      };
     }
   }
   if (
@@ -6561,8 +6576,10 @@ function resolveKinematicVehicleCollision(
   request: KinematicVehicleCollisionRequest,
 ) {
   const vehicleObject = nodeObjectMap.get(nodeId) ?? null;
-  const radius = Math.max(0.35, Math.min(request.width, request.height) * 0.38);
-  const halfLength = Math.max(0.5, request.length * 0.35);
+  const radius = request.capsuleRadius
+    ?? Math.max(0.35, Math.min(request.width, request.height) * 0.38);
+  const halfLength = request.capsuleHalfSegmentLength
+    ?? Math.max(0.5, request.length * 0.35);
   kinematicVehicleCollisionCapsule.radius = radius;
   kinematicVehicleCollisionSegment.set(
     new THREE.Vector3(-halfLength, Math.max(radius, request.height * 0.48), 0),
@@ -16019,6 +16036,22 @@ function createBridgeVehicleInstance(
       ? [0, 1].filter((index) => index < wheelEntries.length)
       : Array.from({ length: wheelEntries.length }, (_unused, index) => index);
   }
+  const wheelForwardPositions = wheelEntries.map(({ config }) => (
+    config.chassisConnectionPointLocal
+      ? config.chassisConnectionPointLocal.x * axisForwardVector.x
+        + config.chassisConnectionPointLocal.y * axisForwardVector.y
+        + config.chassisConnectionPointLocal.z * axisForwardVector.z
+      : 0
+  ));
+  const wheelRightPositions = wheelEntries.map(({ config }) => (
+    config.chassisConnectionPointLocal
+      ? config.chassisConnectionPointLocal.x * axisRightVector.x
+        + config.chassisConnectionPointLocal.y * axisRightVector.y
+        + config.chassisConnectionPointLocal.z * axisRightVector.z
+      : 0
+  ));
+  const wheelbaseMeters = Math.max(...wheelForwardPositions) - Math.min(...wheelForwardPositions);
+  const trackWidthMeters = Math.max(...wheelRightPositions) - Math.min(...wheelRightPositions);
   object.updateWorldMatrix(true, false);
   object.getWorldPosition(physicsBridgeSyncPositionHelper);
   object.getWorldQuaternion(physicsBridgeSyncQuaternionHelper).normalize();
@@ -16040,6 +16073,7 @@ function createBridgeVehicleInstance(
       instancedTargets: wheelObject ? collectInstancedTransformTargets(wheelObject) : [],
       radius: Math.max(config.radius, VEHICLE_WHEEL_MIN_RADIUS),
       axleAxis: axis,
+      steeringLateralOffsetMeters: wheelRightPositions[index] ?? 0,
       steeringAxis: axis.clone(),
       spinAxis: axis.clone(),
       isFrontWheel: config.isFrontWheel === true,
@@ -16066,6 +16100,8 @@ function createBridgeVehicleInstance(
     axisRight: axisRightVector,
     axisUp: axisUpVector,
     axisForward: axisForwardVector,
+    wheelbaseMeters: Math.max(worldProps.wheelbaseMeters, wheelbaseMeters),
+    trackWidthMeters,
     lastWheelMotionPosition: physicsBridgeSyncPositionHelper.clone(),
     hasWheelMotionSample: false,
     wheelMotionSource: null,
@@ -16197,6 +16233,7 @@ function clearNonPhysicsCollisionProxies(): void {
   nonPhysicsBoundaryWallCollisionProxies.clear();
   nonPhysicsImportedModelCollisionProxies.forEach(disposeImportedModelCollisionMeshProxy);
   nonPhysicsImportedModelCollisionProxies.clear();
+  nonPhysicsLandscapeCollisionMeshes.clear();
 }
 
 function reportNonPhysicsCollisionProxyDiagnostic(
@@ -16476,7 +16513,7 @@ function syncNonPhysicsLandscapeCollisionWorld(): void {
   }
   lastNonPhysicsLandscapeCollisionCheckAt = now;
   let changed = false;
-  nodeObjectMap.forEach((_root, nodeId) => {
+  nodeObjectMap.forEach((root, nodeId) => {
     const stats = getProceduralLandscapeStats(nodeId);
     if (!stats) {
       return;
@@ -16486,6 +16523,18 @@ function syncNonPhysicsLandscapeCollisionWorld(): void {
       return;
     }
     nonPhysicsLandscapeCollisionRevisions.set(nodeId, stats.roadBoundaryCollisionRevision);
+    for (const mesh of nonPhysicsLandscapeCollisionMeshes.get(nodeId) ?? []) {
+      nonPhysicsCollisionWorld.removeMesh(mesh);
+    }
+    const indexedMeshes = indexProceduralLandscapeRoadBoundaryCollisionMeshes(
+      root,
+      nonPhysicsCollisionWorld,
+    );
+    if (indexedMeshes.length > 0) {
+      nonPhysicsLandscapeCollisionMeshes.set(nodeId, indexedMeshes);
+    } else {
+      nonPhysicsLandscapeCollisionMeshes.delete(nodeId);
+    }
     changed = true;
   });
   if (changed) {
@@ -16834,7 +16883,7 @@ function updateVehicleWheelVisuals(delta: number): void {
     const nodeId = instance.nodeId ?? null;
     // 手动驾驶和自动导览都可能驱动车辆，但并不是每一帧都值得更新轮子外观。
     // 这里交给 perf 门禁做节流，减少无意义的轮子旋转和矩阵同步开销。
-    const manualActive = vehicleDriveActive.value && vehicleDriveVehicle === instance.vehicle;
+    const manualActive = vehicleDriveActive.value && vehicleDriveNodeId.value === nodeId;
     const tourActive = Boolean(nodeId) && activeAutoTourNodeIds.has(nodeId);
     const tourPaused = tourActive && autoTourPaused.value;
     const targetStopHeld = Boolean(nodeId) && targetStopHeldVehicleNodeId.value === nodeId;
@@ -16854,6 +16903,7 @@ function updateVehicleWheelVisuals(delta: number): void {
     resolveInterpolatedBodyPosition(chassisBody as PhysicsBodyLike, wheelChassisPositionHelper);
     const motionSource = resolveVehicleVisualMotionPose({
       tourActive: visualMotionActive,
+      useVisualObject: visualMotionActive || (manualActive && !physicsEnvironmentEnabled.value),
       object: vehicleObject,
       chassisPosition: wheelChassisPositionHelper,
       chassisQuaternion: chassisBody.quaternion,
@@ -16953,12 +17003,24 @@ function updateVehicleWheelVisuals(delta: number): void {
       if (binding.isFrontWheel) {
         const info = wheelInfos?.[binding.wheelIndex];
         const raw = info?.steering;
-        if (typeof raw === 'number' && Number.isFinite(raw)) {
+        const manualAngle = vehicleDriveActive.value && vehicleDriveNodeId.value === nodeId
+          ? vehicleDriveController.getCurrentFrontWheelSteeringAngle()
+          : null;
+        if (typeof raw === 'number' && Number.isFinite(raw) && Math.abs(raw) > 1e-5) {
           steeringAngle = raw;
-        // 如果物理引擎暂时没有提供单轮转向角，手动驾驶时退回使用当前方向盘输入做视觉兜底。
-        } else if (vehicleDriveActive.value && vehicleDriveVehicle === instance.vehicle) {
-          steeringAngle = THREE.MathUtils.clamp(vehicleDriveInput.steering, -1, 1) * THREE.MathUtils.degToRad(26);
+        // 非物理桥接车轮的 steering 恒为 0；直接使用运动积分器实际采用的
+        // 阻尼后、随速度衰减的前轮转角，避免视觉与车辆转弯轨迹不一致。
+        } else if (manualAngle !== null) {
+          steeringAngle = manualAngle;
         }
+      }
+      if (binding.isFrontWheel && steeringAngle !== 0) {
+        steeringAngle = resolveAckermannWheelSteeringAngle({
+          centerSteeringAngle: steeringAngle,
+          wheelbaseMeters: instance.wheelbaseMeters,
+          trackWidthMeters: instance.trackWidthMeters,
+          lateralOffsetMeters: binding.steeringLateralOffsetMeters,
+        });
       }
       binding.lastSteeringAngle = steeringAngle;
 

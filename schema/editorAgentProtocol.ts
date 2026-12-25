@@ -752,17 +752,26 @@ export interface HarmonyPreviewTestInput {
   interact: boolean
 }
 
+export interface HarmonyPreviewTestVehicleInput {
+  throttle: number
+  steering: number
+  brake: number
+}
+
 export type HarmonyPreviewControlAction =
   | 'play'
   | 'pause'
   | 'set_input'
   | 'clear_input'
+  | 'set_vehicle_input'
+  | 'clear_vehicle_input'
   | 'set_debug'
   | 'capture_trace'
 
 export interface HarmonyPreviewControlRequest {
   action: HarmonyPreviewControlAction
   input?: Partial<HarmonyPreviewTestInput>
+  vehicleInput?: Partial<HarmonyPreviewTestVehicleInput>
   durationMs?: number
   traceDurationMs?: number
   debug?: Partial<Pick<
@@ -857,6 +866,9 @@ export interface HarmonyPreviewRuntimeState {
     near: number
     far: number
   } | null
+  vehicleCameraFollow: HarmonyPreviewVehicleCameraFollowState | null
+  vehicleCollision: HarmonyPreviewVehicleCollisionDiagnostics | null
+  vehicleKinematicBlock: HarmonyPreviewVehicleKinematicBlockState | null
   cameraDebugLog: HarmonyPreviewCameraDebugEntry[]
   collision: {
     kinematicMeshCount: number
@@ -869,6 +881,60 @@ export interface HarmonyPreviewRuntimeState {
     traceRevision: number
     characterTrace: HarmonyPreviewCollisionTraceEntry[]
   }
+}
+
+export interface HarmonyPreviewVehicleCollisionHit {
+  meshName: string
+  meshUuid: string
+  path: string[]
+  normal: Vector3Like
+  depth: number
+}
+
+export interface HarmonyPreviewVehicleCollisionDiagnostics {
+  sequence: number
+  ageMs: number
+  blocked: boolean
+  capsuleRadius: number
+  capsuleHalfSegmentLength: number
+  fromPosition: Vector3Like
+  proposedPosition: Vector3Like
+  resolvedPosition: Vector3Like
+  hits: HarmonyPreviewVehicleCollisionHit[]
+}
+
+export interface HarmonyPreviewVehicleKinematicBlockState {
+  supported: boolean
+  blocked: boolean
+  slopeFactor: number
+  reason: 'unsupported-surface' | 'height-discontinuity' | 'collision' | null
+  supportHeightDelta: number | null
+  maximumContinuousDelta: number | null
+  horizontalTravel: number | null
+  supportProbeCount: number | null
+  supportSamples: Array<{
+    kind: string | null
+    nodeId: string | null
+    height: number | null
+    normalY: number | null
+  }>
+}
+
+export interface HarmonyPreviewVehicleCameraFollowState {
+  mode: 'manual-drive' | 'auto-tour'
+  nodeId: string | null
+  comfortEnabled: boolean
+  initialized: boolean
+  rawAnchorWorld: Vector3Like
+  rawForwardWorld: Vector3Like
+  comfortAnchorWorld: Vector3Like
+  comfortForwardWorld: Vector3Like
+  rawPitchRadians: number
+  comfortPitchRadians: number
+  verticalRateMps: number
+  pitchRateRadPerSec: number
+  altitudeSnapCount: number
+  pitchSnapCount: number
 }
 
 export interface HarmonyPreviewCameraDebugEntry {
