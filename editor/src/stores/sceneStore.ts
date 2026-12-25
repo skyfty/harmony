@@ -508,6 +508,7 @@ import {
   insertGuideRoutePathStop,
   moveGuideRoutePathAnchor,
   moveGuideRouteStop,
+  pointsEqual,
   prependGuideRoutePathExtension,
   removeGuideRoutePathAnchor,
   removeGuideRouteStop,
@@ -20777,6 +20778,137 @@ export const useSceneStore = defineStore('scene', {
         this.clearSelectedGuideRouteWaypoint()
       }
       return created
+    },
+
+    createGuideRouteBranchFromRoute(options: {
+      parentRouteNodeId: string
+      legId: string
+      anchor: Vector3Like
+      anchorIndex: number | null
+      points: Vector3Like[]
+      name?: string
+    }): SceneNode | null {
+      const isFinitePoint = (point: Vector3Like | null | undefined) => (
+        Boolean(point)
+        && Number.isFinite(point!.x)
+        && Number.isFinite(point!.y)
+        && Number.isFinite(point!.z)
+      )
+      if (
+        !isFinitePoint(options.anchor)
+        || !Array.isArray(options.points)
+        || options.points.length < 2
+        || options.points.some((point) => !isFinitePoint(point))
+      ) {
+        return null
+      }
+      const parent = findNodeById(this.nodes, options.parentRouteNodeId)
+      const parentComponent = parent?.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
+        | SceneNodeComponentState<GuideRouteComponentProps>
+        | undefined
+      if (!parent || !parentComponent?.id || parentComponent.enabled === false) {
+        return null
+      }
+      const originalProps = clampGuideRouteComponentProps(parentComponent.props)
+      const sourceLeg = originalProps.legs.find((leg) => leg.id === options.legId)
+      if (!sourceLeg) {
+        return null
+      }
+      if (
+        sourceLeg.kind === 'path'
+        && (
+          typeof options.anchorIndex !== 'number'
+          || !Number.isFinite(options.anchorIndex)
+        )
+      ) {
+        return null
+      }
+      if (!buildGuideRouteDynamicMeshFromWorldPoints(options.points)) {
+        return null
+      }
+
+      this.captureHistorySnapshot()
+      this.beginHistoryCaptureSuppression()
+      let parentProps = originalProps
+      let parentChanged = false
+      try {
+        let sourceStop = parentProps.stops.find((stop) => (
+          stop.legId === sourceLeg.id
+          && pointsEqual(stop.anchor, options.anchor)
+        )) ?? null
+        if (!sourceStop) {
+          const prepared = sourceLeg.kind === 'path'
+            ? insertGuideRoutePathStop(parentProps, {
+                legId: sourceLeg.id,
+                anchorIndex: options.anchorIndex!,
+                anchor: options.anchor,
+              })
+            : (() => {
+                const added = addGuideRouteStop(parentProps, {
+                  legId: sourceLeg.id,
+                  anchor: options.anchor,
+                })
+                return added
+                  ? { props: added.props, stopId: added.stopId }
+                  : null
+              })()
+          if (!prepared) {
+            return null
+          }
+          parentProps = prepared.props
+          sourceStop = parentProps.stops.find((stop) => stop.id === prepared.stopId) ?? null
+          if (!sourceStop) {
+            return null
+          }
+          if (!this.updateNodeComponentProps(
+            parent.id,
+            parentComponent.id,
+            parentProps as unknown as Partial<Record<string, unknown>>,
+          )) {
+            return null
+          }
+          parentChanged = true
+          this.refreshGuideRoutePathDisplay(parent.id)
+        }
+
+        const preparedLeg = parentProps.legs.find((leg) => leg.id === sourceLeg.id)
+        if (!preparedLeg) {
+          return null
+        }
+        const branchProps = createGuideRouteBranchProps({
+          parentRouteNodeId: parent.id,
+          sourceStop,
+          points: options.points,
+          travelMode: preparedLeg.travelMode,
+          surfaceProviderNodeId: preparedLeg.kind === 'road'
+            ? preparedLeg.providerNodeId
+            : preparedLeg.surfaceProviderNodeId,
+        })
+        const created = this.createGuideRouteNode({
+          points: options.points,
+          name: options.name?.trim() || `${parent.name?.trim() || 'Guide Route'} 分支`,
+          legs: branchProps.legs,
+          loop: false,
+          branchOrigin: branchProps.branchOrigin,
+        })
+        if (!created) {
+          if (parentChanged) {
+            this.updateNodeComponentProps(
+              parent.id,
+              parentComponent.id,
+              originalProps as unknown as Partial<Record<string, unknown>>,
+            )
+            this.refreshGuideRoutePathDisplay(parent.id)
+          }
+          return null
+        }
+        this.selectNode(created.id)
+        this.clearSelectedGuideRouteStop()
+        this.clearSelectedGuideRouteWaypoint()
+        return created
+      } finally {
+        this.endHistoryCaptureSuppression()
+      }
     },
 
     createGuideRouteStopConnection(options: {

@@ -426,6 +426,41 @@ describe('Guide Route stop and branch store actions', () => {
         { x: 10, y: 0, z: 10 },
       ],
     })!
+    const routeBranch = store.createGuideRouteBranchFromRoute({
+      parentRouteNodeId: first.node!.id,
+      legId: props.legs[0]!.id,
+      anchor: { x: 15, y: 0, z: 0 },
+      anchorIndex: null,
+      points: [
+        { x: 15, y: 0, z: 0 },
+        { x: 15, y: 0, z: 10 },
+      ],
+    })!
+    const withRouteBranch = (
+      store.nodes
+        .find((node) => node.id === first.node!.id)
+        ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    )
+    const generatedStop = withRouteBranch.stops.find((entry) => (
+      entry.legId === props.legs[0]!.id
+      && entry.anchor.x === 15
+    ))
+    expect(generatedStop).toMatchObject({
+      anchor: { x: 15, y: 0, z: 0 },
+      controlAnchorId: null,
+    })
+    const routeBranchProps = store.nodes
+      .find((node) => node.id === routeBranch.id)
+      ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    expect(routeBranchProps.branchOrigin).toEqual({
+      routeNodeId: first.node!.id,
+      stopId: generatedStop!.id,
+    })
+    expect(routeBranchProps.legs[0]).toMatchObject({
+      kind: 'path',
+      travelMode: 'vehicle',
+      surfaceProviderNodeId: providerId,
+    })
     expect(store.resetProceduralLandscapeRoadGuideRoute(providerId)).toBe(true)
     const resetNode = store.nodes.find((node) => node.id === first.node!.id)!
     const resetProps = resetNode.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
@@ -434,6 +469,69 @@ describe('Guide Route stop and branch store actions', () => {
       .find((node) => node.id === branch.id)
       ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
     expect(branchProps.branchOrigin).toBeNull()
+    const routeBranchAfterReset = store.nodes
+      .find((node) => node.id === routeBranch.id)
+      ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    expect(routeBranchAfterReset.branchOrigin).toBeNull()
+  })
+
+  it('branches at a path route point atomically and restores both routes in one undo', async () => {
+    const store = useSceneStore()
+    const parent = createRoute(store)
+    const leg = (
+      parent.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    ).legs[0]!
+    const undoCount = store.undoStack.length
+    const branch = store.createGuideRouteBranchFromRoute({
+      parentRouteNodeId: parent.id,
+      legId: leg.id,
+      anchor: { x: 10, y: 10, z: 0 },
+      anchorIndex: 1,
+      points: [
+        { x: 10, y: 10, z: 0 },
+        { x: 10, y: 10, z: 8 },
+      ],
+    })!
+    expect(branch).toBeTruthy()
+    expect(store.undoStack).toHaveLength(undoCount + 1)
+
+    const parentAfter = store.nodes
+      .find((node) => node.id === parent.id)
+      ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    const parentLegAfter = parentAfter.legs[0]
+    if (parentLegAfter?.kind !== 'path') {
+      throw new Error('expected parent path leg')
+    }
+    expect(parentLegAfter.anchors).toHaveLength(4)
+    expect(parentLegAfter.anchors[1]).toMatchObject({ x: 10, y: 10, z: 0 })
+    expect(parentAfter.stops).toHaveLength(1)
+    expect(parentAfter.stops[0]).toMatchObject({
+      legId: leg.id,
+      controlAnchorId: parentLegAfter.anchors[1]!.id,
+      anchor: { x: 10, y: 10, z: 0 },
+    })
+    const branchProps = branch.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    expect(branchProps.branchOrigin).toEqual({
+      routeNodeId: parent.id,
+      stopId: parentAfter.stops[0]!.id,
+    })
+    expect(store.selectedNodeId).toBe(branch.id)
+    expect(store.selectedGuideRouteStop).toBeNull()
+
+    await store.undo()
+    expect(store.nodes.some((node) => node.id === branch.id)).toBe(false)
+    const restoredParent = store.nodes
+      .find((node) => node.id === parent.id)
+      ?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as GuideRouteComponentProps
+    expect(restoredParent.stops).toEqual([])
+    expect(restoredParent.legs[0]).toMatchObject({
+      kind: 'path',
+      anchors: [
+        expect.objectContaining({ x: 0 }),
+        expect.objectContaining({ x: 10 }),
+        expect.objectContaining({ x: 20 }),
+      ],
+    })
   })
 
   it('moves and deletes stop metadata while preserving anchors and branch nodes', () => {

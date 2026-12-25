@@ -20,6 +20,7 @@ function pointerUp(clientX: number, timeStamp: number): PointerEvent {
 function createTool() {
   const created: Array<Record<string, any>> = []
   const branches: Array<Record<string, any>> = []
+  const routeBranches: Array<Record<string, any>> = []
   const extensions: Array<Record<string, any>> = []
   const activeBuildTool = ref<any>('guideRoute')
   const tool = createGuideRouteBuildTool({
@@ -33,6 +34,10 @@ function createTool() {
       createGuideRouteBranchFromStop(payload: Record<string, any>) {
         branches.push(payload)
         return { id: 'branch-1' }
+      },
+      createGuideRouteBranchFromRoute(payload: Record<string, any>) {
+        routeBranches.push(payload)
+        return { id: 'route-branch-1' }
       },
       extendGuideRouteFromEndpoint(nodeId: string, payload: Record<string, any>) {
         extensions.push({ nodeId, ...payload })
@@ -50,7 +55,7 @@ function createTool() {
     isAltOverrideActive: () => false,
     clickDragThresholdPx: 4,
   })
-  return { activeBuildTool, branches, created, extensions, tool }
+  return { activeBuildTool, branches, created, extensions, routeBranches, tool }
 }
 
 describe('GuideRouteBuildTool building surfaces', () => {
@@ -149,6 +154,45 @@ describe('GuideRouteBuildTool building surfaces', () => {
     })
     expect(tool.cancel()).toBe(true)
     expect(tool.getSession()).toBeNull()
+    expect(tool.sessionMode.value).toBeNull()
+  })
+
+  it('creates a branch anchored at a clicked point on an existing route', () => {
+    const { created, routeBranches, tool } = createTool()
+
+    tool.beginBranchFromRoute({
+      nodeId: 'road-guide-route',
+      legId: 'road-leg-1',
+      anchor: { x: 20, y: 6, z: -3 },
+      anchorIndex: null,
+      surfaceProviderNodeId: 'terrain',
+    })
+    expect(tool.getSession()).toMatchObject({
+      mode: 'branch',
+      targetNodeId: 'road-guide-route',
+      branchStopId: null,
+      branchRouteAnchor: {
+        legId: 'road-leg-1',
+        anchor: { x: 20, y: 6, z: -3 },
+        anchorIndex: null,
+      },
+    })
+
+    tool.handlePointerUp(pointerUp(12, 20))
+    tool.handlePointerUp(pointerUp(12, 30))
+
+    expect(routeBranches).toHaveLength(1)
+    expect(routeBranches[0]).toMatchObject({
+      parentRouteNodeId: 'road-guide-route',
+      legId: 'road-leg-1',
+      anchor: { x: 20, y: 6, z: -3 },
+      anchorIndex: null,
+      points: [
+        { x: 20, y: 6, z: -3 },
+        { x: 12, y: 0, z: 0 },
+      ],
+    })
+    expect(created).toHaveLength(0)
     expect(tool.sessionMode.value).toBeNull()
   })
 })

@@ -19,6 +19,11 @@ export type GuideRouteBuildToolSession = {
   targetNodeId: string | null
   extensionEndpoint: 'start' | 'end' | null
   branchStopId: string | null
+  branchRouteAnchor: {
+    legId: string
+    anchor: Vector3Like
+    anchorIndex: number | null
+  } | null
 }
 
 export type GuideRouteBuildToolHandle = {
@@ -42,6 +47,13 @@ export type GuideRouteBuildToolHandle = {
     nodeId: string
     stopId: string
     point: THREE.Vector3
+    surfaceProviderNodeId: string | null
+  }) => boolean
+  beginBranchFromRoute: (options: {
+    nodeId: string
+    legId: string
+    anchor: Vector3Like
+    anchorIndex: number | null
     surfaceProviderNodeId: string | null
   }) => boolean
 }
@@ -194,6 +206,7 @@ export function createGuideRouteBuildTool(options: {
       targetNodeId: null,
       extensionEndpoint: null,
       branchStopId: null,
+      branchRouteAnchor: null,
     }
     sessionMode.value = session.mode
     return session
@@ -350,6 +363,16 @@ export function createGuideRouteBuildTool(options: {
         stopId: completedSession.branchStopId,
         points,
       })
+    } else if (
+      completedSession.mode === 'branch'
+      && completedSession.targetNodeId
+      && completedSession.branchRouteAnchor
+    ) {
+      created = options.sceneStore.createGuideRouteBranchFromRoute({
+        parentRouteNodeId: completedSession.targetNodeId,
+        ...completedSession.branchRouteAnchor,
+        points,
+      })
     } else {
       created = options.sceneStore.createGuideRouteNode({
         points,
@@ -501,6 +524,7 @@ export function createGuideRouteBuildTool(options: {
       current.previewEnd = point.clone()
       current.surfaceProviderNodeId = surfaceProviderNodeId
       current.surfaceMode = surfaceProviderNodeId ? 'terrain' : 'authored'
+      current.branchRouteAnchor = null
       sessionMode.value = current.mode
       options.showStartIndicator?.(point, { height: 0.2 })
       return true
@@ -515,8 +539,28 @@ export function createGuideRouteBuildTool(options: {
       current.previewEnd = point.clone()
       current.surfaceProviderNodeId = surfaceProviderNodeId
       current.surfaceMode = surfaceProviderNodeId ? 'terrain' : 'authored'
+      current.branchRouteAnchor = null
       sessionMode.value = current.mode
       options.showStartIndicator?.(point, { height: 0.2 })
+      return true
+    },
+    beginBranchFromRoute: ({ nodeId, legId, anchor, anchorIndex, surfaceProviderNodeId }) => {
+      clearSession()
+      const current = ensureSession()
+      current.mode = 'branch'
+      current.targetNodeId = nodeId
+      current.branchStopId = null
+      current.branchRouteAnchor = {
+        legId,
+        anchor: { x: anchor.x, y: anchor.y, z: anchor.z },
+        anchorIndex,
+      }
+      current.points = [new THREE.Vector3(anchor.x, anchor.y, anchor.z)]
+      current.previewEnd = current.points[0]!.clone()
+      current.surfaceProviderNodeId = surfaceProviderNodeId
+      current.surfaceMode = surfaceProviderNodeId ? 'terrain' : 'authored'
+      sessionMode.value = current.mode
+      options.showStartIndicator?.(current.points[0]!, { height: 0.2 })
       return true
     },
   }

@@ -444,12 +444,6 @@ function transitionBehaviorOptions(transition: GuideRouteTransition) {
             </v-list>
           </v-menu>
         </div>
-        <div v-if="guideRouteProps.origin" class="gr-source-note">
-          自动公路路线 · {{ guideRouteProps.origin.providerNodeId }} · rev {{ guideRouteProps.origin.sourceRevision }}
-        </div>
-        <div v-if="guideRouteProps.branchOrigin" class="gr-source-note">
-          分支来源 · {{ guideRouteProps.branchOrigin.routeNodeId }} / {{ guideRouteProps.branchOrigin.stopId }}
-        </div>
 
         <div class="gr-section-title">Route legs</div>
         <div class="gr-compact-list" role="list">

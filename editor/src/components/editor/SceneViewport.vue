@@ -6876,7 +6876,7 @@ type GuideRouteEndpointSelection = {
 // Selecting an endpoint is model selection only. It never arms the next click
 // as an extension; the toolbar button creates that drawing session explicitly.
 const guideRouteEndpointSelection = ref<GuideRouteEndpointSelection | null>(null)
-type GuideRouteInteractionMode = 'draw' | 'add-stop'
+type GuideRouteInteractionMode = 'draw' | 'add-stop' | 'branch'
 const guideRouteInteractionMode = ref<GuideRouteInteractionMode>('draw')
 const guideRouteShiftOverrideActive = ref(false)
 const guideRouteEffectiveInteractionMode = computed<GuideRouteInteractionMode>(() => (
@@ -11920,10 +11920,13 @@ function setGuideRouteInteractionMode(mode: GuideRouteInteractionMode): void {
     return
   }
   guideRouteInteractionMode.value = mode
+  const message = mode === 'add-stop'
+    ? '添加 Stop 模式：点击导览路径创建停靠点；按住 Shift 可临时切换。'
+    : mode === 'branch'
+      ? '线路分支模式：点击现有导览线路（包括公路导览）的任意位置作为起点，然后继续绘制并双击完成。'
+      : '路径绘制模式：点击空白新建独立路径；可选中 Stop 后新建分支，或切换到“线路分支模式”直接点击线路。'
   showLandscapeRoadPlacementNotice(
-    mode === 'add-stop'
-      ? '添加 Stop 模式：点击导览路径创建停靠点；按住 Shift 可临时切换。'
-      : '路径绘制模式：点击空白新建独立路径；选中 Stop 后可从工具栏新建分支。',
+    message,
     'info',
   )
 }
@@ -11950,6 +11953,49 @@ function startGuideRouteBranchFromSelectedStop(): boolean {
   })
   showLandscapeRoadPlacementNotice(
     `正在从“${source.stopName}”新建分支，继续点击路径点，双击完成。`,
+    'info',
+  )
+  return true
+}
+
+function beginGuideRouteBranchFromRouteAtPointer(event: PointerEvent): boolean {
+  if (
+    event.button !== 0
+    || activeBuildTool.value !== 'guideRoute'
+    || guideRouteConnectionMode.value
+    || guideRouteBuildTool.getSession()
+  ) {
+    return false
+  }
+  const segmentHit = pickAnyGuideRouteSegmentAtPointer(event)
+  if (!segmentHit) {
+    return false
+  }
+  const node = resolveSceneNodeById(segmentHit.nodeId)
+  if (!node || node.dynamicMesh?.type !== 'GuideRoute') {
+    return false
+  }
+  const placement = resolveGuideRouteStopPlacementLeg(node, segmentHit.worldPoint)
+  if (!placement || placement.anchor.distanceTo(segmentHit.worldPoint) > 40) {
+    return false
+  }
+  const surfaceProviderNodeId = placement.leg.kind === 'road'
+    ? placement.leg.providerNodeId
+    : placement.leg.surfaceProviderNodeId
+  sceneStore.selectNode(node.id)
+  guideRouteEndpointSelection.value = null
+  sceneStore.clearSelectedGuideRouteStop()
+  sceneStore.clearSelectedGuideRouteWaypoint()
+  enterGuideRouteEditMode(node.id)
+  guideRouteBuildTool.beginBranchFromRoute({
+    nodeId: node.id,
+    legId: placement.leg.id,
+    anchor: placement.anchor,
+    anchorIndex: placement.anchorIndex,
+    surfaceProviderNodeId,
+  })
+  showLandscapeRoadPlacementNotice(
+    `正在从“${node.name?.trim() || node.id}”新建分支，继续点击路径点，双击完成。`,
     'info',
   )
   return true
@@ -21420,6 +21466,23 @@ async function handlePointerDown(event: PointerEvent) {
         !guideRouteBuildTool.getSession()
         && isGuideRouteAddStopIntent(event)
       )
+      if (
+        !guideRouteBuildTool.getSession()
+        && !guideRouteConnectionMode.value
+        && guideRouteEffectiveInteractionMode.value === 'branch'
+      ) {
+        if (!beginGuideRouteBranchFromRouteAtPointer(event)) {
+          showLandscapeRoadPlacementNotice(
+            '请点击现有导览线路的中心线作为分支起点。',
+            'info',
+          )
+        }
+        guideRoutePointerConsumedId = event.pointerId
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        return
+      }
       if (!addStopPointer && tryBeginGuideRouteVertexDrag(event)) {
         event.preventDefault()
         event.stopPropagation()

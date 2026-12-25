@@ -4,7 +4,7 @@ import type { GuideRouteStopConnectionKind } from '@schema/components/definition
 defineProps<{
   mode: GuideRouteStopConnectionKind | null
   armed: boolean
-  interactionMode: 'draw' | 'add-stop'
+  interactionMode: 'draw' | 'add-stop' | 'branch'
   shiftOverride: boolean
   drawingMode: 'new' | 'extension' | 'branch' | null
   canStartBranch: boolean
@@ -17,7 +17,7 @@ const emit = defineEmits<{
   startBranch: []
   extendEndpoint: []
   cancelDrawing: []
-  setInteractionMode: [mode: 'draw' | 'add-stop']
+  setInteractionMode: [mode: 'draw' | 'add-stop' | 'branch']
 }>()
 
 const drawingModeLabels = {
@@ -43,7 +43,7 @@ const drawingModeIcons = {
         :aria-pressed="interactionMode === 'draw' && !shiftOverride"
         :disabled="Boolean(mode || drawingMode)"
         aria-label="路径绘制模式"
-        title="路径绘制：点击空白新建独立路径；选中 Stop 后可点击“新建分支”"
+        title="路径绘制：点击空白新建独立路径；可选中 Stop 后新建分支，或切换到“线路分支模式”直接点击线路"
         @click="emit('setInteractionMode', 'draw')"
       >
         <v-icon size="20">mdi-vector-polyline</v-icon>
@@ -62,6 +62,18 @@ const drawingModeIcons = {
         @click="emit('setInteractionMode', 'add-stop')"
       >
         <v-icon size="20">mdi-map-marker-plus-outline</v-icon>
+      </button>
+      <button
+        type="button"
+        class="mode-tool"
+        :class="{ 'is-active': interactionMode === 'branch' }"
+        :aria-pressed="interactionMode === 'branch'"
+        :disabled="Boolean(mode || drawingMode)"
+        aria-label="线路分支模式"
+        title="线路分支：点击现有 Guide Route（包括自动公路导览）的任意位置作为起点，再继续绘制新分支"
+        @click="emit('setInteractionMode', 'branch')"
+      >
+        <v-icon size="20">mdi-source-branch</v-icon>
       </button>
     </div>
     <span class="connection-divider" aria-hidden="true" />
@@ -120,7 +132,7 @@ const drawingModeIcons = {
     <template
       v-else-if="
         !mode
-          && interactionMode === 'draw'
+          && interactionMode !== 'add-stop'
           && (canStartBranch || canExtendEndpoint)
       "
     >
