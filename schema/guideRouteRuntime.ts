@@ -3,14 +3,13 @@ import * as THREE from 'three'
 import type { SceneNode } from './core'
 import {
   clampGuideRouteComponentProps,
-  type GuidePathRouteLeg,
-  type GuideRoadRouteLeg,
-  type GuideRouteBehaviorRef,
+  type GuidePathGeometry,
   type GuideRouteComponentProps,
-  type GuideRouteLeg,
+  type GuideRouteGeometry,
   type GuideRouteSpeedProfile,
   type GuideRouteStop,
-  type GuideRouteTransition,
+  type GuideRouteTravelMode,
+  type GuideProceduralRoadGeometry,
 } from './components/definitions/guideRouteComponent'
 import {
   getProceduralLandscapeGuideRouteSurfaceState,
@@ -30,27 +29,23 @@ export type EvaluatedGuideRouteStatus =
   | 'provider-missing'
   | 'provider-loading'
   | 'provider-error'
-  | 'invalid-leg'
+  | 'invalid-route'
   | 'surface-gap'
 
-export type CompiledGuideLeg = {
-  definition: GuideRouteLeg
+export type CompiledGuideRouteSegment = {
+  geometry: GuideRouteGeometry
   points: THREE.Vector3[]
   normals: THREE.Vector3[]
   cumulativeLengths: number[]
   metricData: PolylineMetricData
   totalLength: number
-  routeStartDistance: number
-  routeEndDistance: number
-  travelMode: GuideRouteLeg['travelMode']
+  travelMode: GuideRouteTravelMode
   speedProfile: GuideRouteSpeedProfile
 }
 
 export type CompiledGuideStop = {
   routeNodeId: string
   definition: GuideRouteStop
-  legId: string
-  legDistance: number
   routeDistance: number
   projectedPoint: THREE.Vector3
   projectionDistance: number
@@ -64,14 +59,6 @@ export function guideRouteEventKey(routeNodeId: string, entityId: string): strin
   return `${routeNodeId}:${entityId}`
 }
 
-export type CompiledGuideTransition = {
-  routeNodeId: string
-  definition: GuideRouteTransition
-  afterLegId: string
-  routeDistance: number
-  behavior: GuideRouteBehaviorRef
-}
-
 export type EvaluatedGuideRoute = {
   status: EvaluatedGuideRouteStatus
   message: string | null
@@ -79,13 +66,14 @@ export type EvaluatedGuideRoute = {
   providerNodeId: string | null
   revision: number
   loop: boolean
+  travelMode: GuideRouteTravelMode
+  speedProfile: GuideRouteSpeedProfile
   points: THREE.Vector3[]
   normals: THREE.Vector3[]
   cumulativeLengths: number[]
   totalLength: number
-  legs: CompiledGuideLeg[]
+  segment: CompiledGuideRouteSegment | null
   stops: CompiledGuideStop[]
-  transitions: CompiledGuideTransition[]
   warnings: string[]
   drop?: boolean
 }
@@ -99,24 +87,16 @@ export type EvaluateGuideRouteParams = {
 export function resolveGuideRoutePrimaryProviderNodeId(
   props: Partial<GuideRouteComponentProps> | null | undefined,
 ): string | null {
-  const normalized = clampGuideRouteComponentProps(props)
-  for (const leg of normalized.legs) {
-    if (leg.kind === 'road') {
-      return leg.providerNodeId
-    }
-  }
-  for (const leg of normalized.legs) {
-    if (leg.kind === 'path' && leg.surfaceProviderNodeId) {
-      return leg.surfaceProviderNodeId
-    }
-  }
-  return null
+  const geometry = clampGuideRouteComponentProps(props).geometry
+  return geometry.kind === 'road'
+    ? geometry.providerNodeId
+    : geometry.surfaceProviderNodeId
 }
 
-type LegCompilationResult =
+type SegmentCompilationResult =
   | {
       ok: true
-      leg: CompiledGuideLeg
+      segment: CompiledGuideRouteSegment
       providerRevision: number
       providerNodeId: string | null
       warnings: string[]
@@ -147,13 +127,17 @@ function emptyEvaluation(
     providerNodeId,
     revision,
     loop: false,
+    travelMode: 'character',
+    speedProfile: {
+      cruiseSpeedMps: 1.4,
+      lateralAccelLimitMps2: 2.5,
+    },
     points: [],
     normals: [],
     cumulativeLengths: [],
     totalLength: 0,
-    legs: [],
+    segment: null,
     stops: [],
-    transitions: [],
     warnings: [],
   }
 }
@@ -212,18 +196,20 @@ function resolveRoadWorldCenterline(
   return points
 }
 
-function compileRoadLeg(
-  definition: GuideRoadRouteLeg,
-  providerObjects: Map<string, THREE.Object3D>,
-): LegCompilationResult {
-  const state = getProceduralLandscapeGuideRouteSurfaceState(definition.providerNodeId)
+function compileRoadGeometry(
+  geometry: GuideProceduralRoadGeometry,
+  travelMode: GuideRouteTravelMode,
+  speedProfile: GuideRouteSpeedProfile,
+  providerObject: THREE.Object3D | null,
+): SegmentCompilationResult {
+  const state = getProceduralLandscapeGuideRouteSurfaceState(geometry.providerNodeId)
   if (!state) {
     return {
       ok: false,
       status: 'provider-missing',
-      message: `Road provider ${definition.providerNodeId} is missing.`,
+      message: `Road provider ${geometry.providerNodeId} is missing.`,
       providerRevision: 0,
-      providerNodeId: definition.providerNodeId,
+      providerNodeId: geometry.providerNodeId,
     }
   }
   if (state.status !== 'ready') {
@@ -232,35 +218,34 @@ function compileRoadLeg(
       status: state.status === 'error' ? 'provider-error' : 'provider-loading',
       message: state.message ?? 'Road provider is not ready.',
       providerRevision: state.revision,
-      providerNodeId: definition.providerNodeId,
+      providerNodeId: geometry.providerNodeId,
     }
   }
-  const providerObject = providerObjects.get(definition.providerNodeId) ?? null
   const centerline = providerObject
-    ? resolveRoadWorldCenterline(definition.providerNodeId, providerObject)
+    ? resolveRoadWorldCenterline(geometry.providerNodeId, providerObject)
     : []
   if (centerline.length < 2) {
     return {
       ok: false,
-      status: 'invalid-leg',
-      message: `Road leg ${definition.id} has no generated road centerline.`,
+      status: 'invalid-route',
+      message: `Guide Route ${geometry.providerNodeId} has no generated road centerline.`,
       providerRevision: state.revision,
-      providerNodeId: definition.providerNodeId,
+      providerNodeId: geometry.providerNodeId,
     }
   }
   const sourceMetric = buildPolylineMetricData(centerline, { closed: false, mode: 'xz' })
   if (!sourceMetric || sourceMetric.totalLength <= 1e-6) {
     return {
       ok: false,
-      status: 'invalid-leg',
-      message: `Road leg ${definition.id} has a degenerate centerline.`,
+      status: 'invalid-route',
+      message: 'The generated road centerline is degenerate.',
       providerRevision: state.revision,
-      providerNodeId: definition.providerNodeId,
+      providerNodeId: geometry.providerNodeId,
     }
   }
 
-  const startT = Math.max(0, Math.min(1, definition.startT))
-  const endT = Math.max(0, Math.min(1, definition.endT))
+  const startT = Math.max(0, Math.min(1, geometry.startT))
+  const endT = Math.max(0, Math.min(1, geometry.endT))
   const startS = sourceMetric.totalLength * startT
   const endS = sourceMetric.totalLength * endT
   const directionSign = endS >= startS ? 1 : -1
@@ -268,14 +253,14 @@ function compileRoadLeg(
   if (travelLength <= 1e-6) {
     return {
       ok: false,
-      status: 'invalid-leg',
-      message: `Road leg ${definition.id} has a zero-length interval.`,
+      status: 'invalid-route',
+      message: 'The road interval has zero length.',
       providerRevision: state.revision,
-      providerNodeId: definition.providerNodeId,
+      providerNodeId: geometry.providerNodeId,
     }
   }
 
-  const sampleCount = Math.max(2, Math.ceil(travelLength / Math.max(0.5, definition.sampleSpacingM)) + 1)
+  const sampleCount = Math.max(2, Math.ceil(travelLength / Math.max(0.5, geometry.sampleSpacingM)) + 1)
   const points: THREE.Vector3[] = []
   const normals: THREE.Vector3[] = []
   const center = new THREE.Vector3()
@@ -291,10 +276,10 @@ function compileRoadLeg(
       (after.x - before.x) * directionSign,
       (after.z - before.z) * directionSign,
     )
-    center.x += -tangent.z * definition.laneOffsetM
-    center.z += tangent.x * definition.laneOffsetM
+    center.x += -tangent.z * geometry.laneOffsetM
+    center.z += tangent.x * geometry.laneOffsetM
     const surface = sampleProceduralLandscapeGuideRouteSurface(
-      definition.providerNodeId,
+      geometry.providerNodeId,
       center.x,
       center.z,
       Math.atan2(-tangent.z, tangent.x),
@@ -303,9 +288,9 @@ function compileRoadLeg(
       return {
         ok: false,
         status: 'surface-gap',
-        message: `Road leg ${definition.id} has no surface at ${center.x.toFixed(2)}, ${center.z.toFixed(2)}.`,
+        message: `The road has no surface at ${center.x.toFixed(2)}, ${center.z.toFixed(2)}.`,
         providerRevision: state.revision,
-        providerNodeId: definition.providerNodeId,
+        providerNodeId: geometry.providerNodeId,
       }
     }
     appendUniquePoint(points, normals, surface.point, surface.normal)
@@ -316,51 +301,53 @@ function compileRoadLeg(
   if (!metricData || totalLength <= 1e-6) {
     return {
       ok: false,
-      status: 'invalid-leg',
-      message: `Road leg ${definition.id} could not be sampled.`,
+      status: 'invalid-route',
+      message: 'The generated road could not be sampled.',
       providerRevision: state.revision,
-      providerNodeId: definition.providerNodeId,
+      providerNodeId: geometry.providerNodeId,
     }
   }
   return {
     ok: true,
     providerRevision: state.revision,
-    providerNodeId: definition.providerNodeId,
+    providerNodeId: geometry.providerNodeId,
     warnings: [],
-    leg: {
-      definition,
+    segment: {
+      geometry,
       points,
       normals,
       cumulativeLengths,
       metricData,
       totalLength,
-      routeStartDistance: 0,
-      routeEndDistance: totalLength,
-      travelMode: definition.travelMode,
-      speedProfile: definition.speedProfile,
+      travelMode,
+      speedProfile,
     },
   }
 }
 
-function compilePathLeg(definition: GuidePathRouteLeg): LegCompilationResult {
-  if (definition.anchors.length < 2) {
+function compilePathGeometry(
+  geometry: GuidePathGeometry,
+  travelMode: GuideRouteTravelMode,
+  speedProfile: GuideRouteSpeedProfile,
+): SegmentCompilationResult {
+  if (geometry.anchors.length < 2) {
     return {
       ok: false,
-      status: 'invalid-leg',
-      message: `Path leg ${definition.id} needs at least two anchors.`,
+      status: 'invalid-route',
+      message: 'A path Guide Route needs at least two anchors.',
       providerRevision: 0,
-      providerNodeId: definition.surfaceProviderNodeId,
+      providerNodeId: geometry.surfaceProviderNodeId,
     }
   }
-  if (definition.surfaceProviderNodeId) {
-    const state = getProceduralLandscapeGuideRouteSurfaceState(definition.surfaceProviderNodeId)
+  if (geometry.surfaceProviderNodeId) {
+    const state = getProceduralLandscapeGuideRouteSurfaceState(geometry.surfaceProviderNodeId)
     if (!state) {
       return {
         ok: false,
         status: 'provider-missing',
-        message: `Surface provider ${definition.surfaceProviderNodeId} is missing.`,
+        message: `Surface provider ${geometry.surfaceProviderNodeId} is missing.`,
         providerRevision: 0,
-        providerNodeId: definition.surfaceProviderNodeId,
+        providerNodeId: geometry.surfaceProviderNodeId,
       }
     }
     if (state.status !== 'ready') {
@@ -369,12 +356,12 @@ function compilePathLeg(definition: GuidePathRouteLeg): LegCompilationResult {
         status: state.status === 'error' ? 'provider-error' : 'provider-loading',
         message: state.message ?? 'Surface provider is not ready.',
         providerRevision: state.revision,
-        providerNodeId: definition.surfaceProviderNodeId,
+        providerNodeId: geometry.surfaceProviderNodeId,
       }
     }
   }
 
-  const anchors = definition.anchors.map((anchor) => new THREE.Vector3(anchor.x, anchor.y, anchor.z))
+  const anchors = geometry.anchors.map((anchor) => new THREE.Vector3(anchor.x, anchor.y, anchor.z))
   const points: THREE.Vector3[] = []
   const normals: THREE.Vector3[] = []
   for (let segmentIndex = 0; segmentIndex + 1 < anchors.length; segmentIndex += 1) {
@@ -386,10 +373,10 @@ function compilePathLeg(definition: GuidePathRouteLeg): LegCompilationResult {
       const alpha = step / steps
       const point = new THREE.Vector3().lerpVectors(start, end, alpha)
       let normal = UP.clone()
-      if (definition.surfaceProviderNodeId && !definition.preserveAuthoredY) {
+      if (geometry.surfaceProviderNodeId && !geometry.preserveAuthoredY) {
         const direction = normalizeXZDirection(end.x - start.x, end.z - start.z)
         const surface = sampleProceduralLandscapeGuideRouteSurface(
-          definition.surfaceProviderNodeId,
+          geometry.surfaceProviderNodeId,
           point.x,
           point.z,
           Math.atan2(-direction.z, direction.x),
@@ -398,9 +385,9 @@ function compilePathLeg(definition: GuidePathRouteLeg): LegCompilationResult {
           return {
             ok: false,
             status: 'surface-gap',
-            message: `Path leg ${definition.id} has no surface at ${point.x.toFixed(2)}, ${point.z.toFixed(2)}.`,
+            message: `The path has no surface at ${point.x.toFixed(2)}, ${point.z.toFixed(2)}.`,
             providerRevision: 0,
-            providerNodeId: definition.surfaceProviderNodeId,
+            providerNodeId: geometry.surfaceProviderNodeId,
           }
         }
         point.copy(surface.point)
@@ -415,28 +402,26 @@ function compilePathLeg(definition: GuidePathRouteLeg): LegCompilationResult {
   if (!metricData || totalLength <= 1e-6) {
     return {
       ok: false,
-      status: 'invalid-leg',
-      message: `Path leg ${definition.id} has a degenerate path.`,
+      status: 'invalid-route',
+      message: 'The authored path is degenerate.',
       providerRevision: 0,
-      providerNodeId: definition.surfaceProviderNodeId,
+      providerNodeId: geometry.surfaceProviderNodeId,
     }
   }
   return {
     ok: true,
     providerRevision: 0,
-    providerNodeId: definition.surfaceProviderNodeId,
+    providerNodeId: geometry.surfaceProviderNodeId,
     warnings: [],
-    leg: {
-      definition,
+    segment: {
+      geometry,
       points,
       normals,
       cumulativeLengths,
       metricData,
       totalLength,
-      routeStartDistance: 0,
-      routeEndDistance: totalLength,
-      travelMode: definition.travelMode,
-      speedProfile: definition.speedProfile,
+      travelMode,
+      speedProfile,
     },
   }
 }
@@ -471,18 +456,6 @@ function cacheEvaluation(key: string, evaluation: EvaluatedGuideRoute): Evaluate
   return evaluation
 }
 
-function findLegContainingDistance(
-  legs: readonly CompiledGuideLeg[],
-  distance: number,
-): CompiledGuideLeg | null {
-  for (const leg of legs) {
-    if (distance >= leg.routeStartDistance - 1e-6 && distance <= leg.routeEndDistance + 1e-6) {
-      return leg
-    }
-  }
-  return legs[legs.length - 1] ?? null
-}
-
 export function evaluateGuideRoute(params: EvaluateGuideRouteParams): EvaluatedGuideRoute {
   const { routeNode, providerObject, routeObject } = params
   const rawProps = routeNode.components?.guideRoute?.props as
@@ -490,33 +463,20 @@ export function evaluateGuideRoute(params: EvaluateGuideRouteParams): EvaluatedG
     | null
     | undefined
   const props = clampGuideRouteComponentProps(rawProps)
-  if (!props.legs.length) {
-    return emptyEvaluation(routeNode, 'empty-route', 'Guide Route needs at least one leg.')
-  }
-
-  const providerObjects = new Map<string, THREE.Object3D>()
-  const routeProviderId = props.legs.find((leg): leg is GuideRoadRouteLeg => leg.kind === 'road')?.providerNodeId
-  if (providerObject && routeProviderId) {
-    providerObjects.set(routeProviderId, providerObject)
-  }
-
   const providerMatrix = providerObject?.matrixWorld ?? null
   routeObject?.updateMatrixWorld(true)
-  const providerSourceSignature = JSON.stringify(props.legs.map((leg) => {
-    if (leg.kind === 'road') {
-      return [
-        leg.providerNodeId,
-        getProceduralLandscapeGuideRouteSurfaceState(leg.providerNodeId)?.revision ?? 0,
-        getProceduralLandscapeRoadCenterlineLocal(leg.providerNodeId)?.pointsXZ ?? [],
+  const providerSourceSignature = JSON.stringify(props.geometry.kind === 'road'
+    ? [
+        props.geometry.providerNodeId,
+        getProceduralLandscapeGuideRouteSurfaceState(props.geometry.providerNodeId)?.revision ?? 0,
+        getProceduralLandscapeRoadCenterlineLocal(props.geometry.providerNodeId)?.pointsXZ ?? [],
       ]
-    }
-    return [
-      leg.surfaceProviderNodeId,
-      leg.surfaceProviderNodeId
-        ? getProceduralLandscapeGuideRouteSurfaceState(leg.surfaceProviderNodeId)?.revision ?? 0
-        : 0,
-    ]
-  }))
+    : [
+        props.geometry.surfaceProviderNodeId,
+        props.geometry.surfaceProviderNodeId
+          ? getProceduralLandscapeGuideRouteSurfaceState(props.geometry.surfaceProviderNodeId)?.revision ?? 0
+          : 0,
+      ])
   const cacheKey = buildCacheKey(
     routeNode,
     props,
@@ -529,88 +489,57 @@ export function evaluateGuideRoute(params: EvaluateGuideRouteParams): EvaluatedG
     return cached
   }
 
-  const compiledLegs: CompiledGuideLeg[] = []
-  let providerRevision = 0
-  let providerNodeId: string | null = null
-  const warnings: string[] = []
-  let routeDistance = 0
-  const points: THREE.Vector3[] = []
-  const normals: THREE.Vector3[] = []
-
-  for (const leg of props.legs) {
-    const result = leg.kind === 'road'
-      ? compileRoadLeg(leg, providerObjects)
-      : compilePathLeg(leg)
-    if (!result.ok) {
-      return cacheEvaluation(cacheKey, emptyEvaluation(
-        routeNode,
-        result.status,
-        result.message,
-        result.providerNodeId,
-        Math.max(providerRevision, result.providerRevision),
-      ))
-    }
-    providerRevision = Math.max(providerRevision, result.providerRevision)
-    providerNodeId ??= result.providerNodeId
-    warnings.push(...result.warnings)
-    const compiled = result.leg
-    compiled.routeStartDistance = routeDistance
-    for (let index = 0; index < compiled.points.length; index += 1) {
-      appendUniquePoint(points, normals, compiled.points[index]!, compiled.normals[index]!)
-    }
-    routeDistance += compiled.totalLength
-    compiled.routeEndDistance = routeDistance
-    compiledLegs.push(compiled)
-  }
-
-  if (points.length < 2) {
+  const result = props.geometry.kind === 'road'
+    ? compileRoadGeometry(
+        props.geometry,
+        props.travelMode,
+        props.speedProfile,
+        providerObject,
+      )
+    : compilePathGeometry(props.geometry, props.travelMode, props.speedProfile)
+  if (!result.ok) {
     return cacheEvaluation(cacheKey, emptyEvaluation(
       routeNode,
-      'invalid-leg',
-      'Guide Route has no usable path.',
-      providerNodeId,
-      providerRevision,
+      result.status,
+      result.message,
+      result.providerNodeId,
+      result.providerRevision,
     ))
   }
-  const cumulativeLengths = buildCumulativeLengths(points)
-  const totalLength = cumulativeLengths[cumulativeLengths.length - 1] ?? 0
+  const segment = result.segment
+  const projectionMetric = buildPolylineMetricData(segment.points, {
+    closed: false,
+    mode: 'xz',
+  })
   const stops: CompiledGuideStop[] = []
-  for (const stop of props.stops) {
-    const leg = compiledLegs.find((entry) => entry.definition.id === stop.legId)
-    if (!leg || leg.points.length < 2) {
-      continue
-    }
-    const projectionMetric = buildPolylineMetricData(leg.points, {
-      closed: false,
-      mode: 'xz',
-    })
-    if (!projectionMetric) {
-      continue
-    }
-    const projection = projectPointToPolyline(
-      leg.points,
-      projectionMetric,
-      new THREE.Vector3(stop.anchor.x, stop.anchor.y, stop.anchor.z),
-      new THREE.Vector3(),
-    )
-    const projectionDistance = Math.sqrt(Math.max(0, projection.distanceSq))
-    const segmentStart = leg.cumulativeLengths[projection.segmentIndex] ?? 0
-    const segmentEnd = leg.cumulativeLengths[projection.segmentIndex + 1] ?? segmentStart
-    const clampedLegS = Math.max(
-      0,
-      Math.min(leg.totalLength, segmentStart + (segmentEnd - segmentStart) * projection.t),
-    )
-    stops.push({
-      routeNodeId: routeNode.id,
-      definition: stop,
-      legId: leg.definition.id,
-      legDistance: clampedLegS,
-      routeDistance: leg.routeStartDistance + clampedLegS,
-      projectedPoint: projection.closestPoint.clone(),
-      projectionDistance,
-    })
-    if (projectionDistance > 1000) {
-      warnings.push(`Stop ${stop.id} is ${projectionDistance.toFixed(0)}m from its assigned leg.`)
+  if (projectionMetric) {
+    for (const stop of props.stops) {
+      const projection = projectPointToPolyline(
+        segment.points,
+        projectionMetric,
+        new THREE.Vector3(stop.anchor.x, stop.anchor.y, stop.anchor.z),
+        new THREE.Vector3(),
+      )
+      const projectionDistance = Math.sqrt(Math.max(0, projection.distanceSq))
+      const segmentStart = segment.cumulativeLengths[projection.segmentIndex] ?? 0
+      const segmentEnd = segment.cumulativeLengths[projection.segmentIndex + 1] ?? segmentStart
+      const routeDistance = Math.max(
+        0,
+        Math.min(
+          segment.totalLength,
+          segmentStart + (segmentEnd - segmentStart) * projection.t,
+        ),
+      )
+      stops.push({
+        routeNodeId: routeNode.id,
+        definition: stop,
+        routeDistance,
+        projectedPoint: projection.closestPoint.clone(),
+        projectionDistance,
+      })
+      if (projectionDistance > 1000) {
+        result.warnings.push(`Stop ${stop.id} is ${projectionDistance.toFixed(0)}m from its Guide Route.`)
+      }
     }
   }
   stops.sort((a, b) => (
@@ -618,37 +547,23 @@ export function evaluateGuideRoute(params: EvaluateGuideRouteParams): EvaluatedG
     || props.stops.findIndex((entry) => entry.id === a.definition.id)
       - props.stops.findIndex((entry) => entry.id === b.definition.id)
   ))
-  const transitions: CompiledGuideTransition[] = []
-  for (const transition of props.transitions) {
-    const leg = compiledLegs.find((entry) => entry.definition.id === transition.afterLegId)
-    if (!leg) {
-      continue
-    }
-    transitions.push({
-      routeNodeId: routeNode.id,
-      definition: transition,
-      afterLegId: transition.afterLegId,
-      routeDistance: leg.routeEndDistance,
-      behavior: transition.behavior,
-    })
-  }
-  transitions.sort((a, b) => a.routeDistance - b.routeDistance)
 
   const evaluation: EvaluatedGuideRoute = {
     status: 'ready',
     message: null,
     routeNodeId: routeNode.id,
-    providerNodeId,
-    revision: providerRevision,
+    providerNodeId: result.providerNodeId,
+    revision: result.providerRevision,
     loop: props.loop,
-    points,
-    normals,
-    cumulativeLengths,
-    totalLength,
-    legs: compiledLegs,
+    travelMode: segment.travelMode,
+    speedProfile: segment.speedProfile,
+    points: segment.points,
+    normals: segment.normals,
+    cumulativeLengths: segment.cumulativeLengths,
+    totalLength: segment.totalLength,
+    segment,
     stops,
-    transitions,
-    warnings,
+    warnings: result.warnings,
   }
   return cacheEvaluation(cacheKey, evaluation)
 }
@@ -659,7 +574,6 @@ export function sampleEvaluatedGuideRouteAtDistance(
 ): {
   point: THREE.Vector3
   normal: THREE.Vector3
-  leg: CompiledGuideLeg | null
 } | null {
   if (route.status !== 'ready' || route.points.length === 0) {
     return null
@@ -683,18 +597,7 @@ export function sampleEvaluatedGuideRouteAtDistance(
   const alpha = span > 1e-8 ? (target - startLength) / span : 0
   const point = route.points[startIndex]!.clone().lerp(route.points[endIndex]!, alpha)
   const normal = route.normals[startIndex]!.clone().lerp(route.normals[endIndex]!, alpha).normalize()
-  return {
-    point,
-    normal,
-    leg: findLegContainingDistance(route.legs, target),
-  }
-}
-
-export function resolveCompiledGuideLegAtDistance(
-  route: EvaluatedGuideRoute,
-  distanceM: number,
-): CompiledGuideLeg | null {
-  return findLegContainingDistance(route.legs, Math.max(0, Math.min(route.totalLength, distanceM)))
+  return { point, normal }
 }
 
 export function clearGuideRouteEvaluationCache(): void {

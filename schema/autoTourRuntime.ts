@@ -17,7 +17,6 @@ import {
   resolveGuideRoutePrimaryProviderNodeId,
   sampleEvaluatedGuideRouteAtDistance,
   type CompiledGuideStop,
-  type CompiledGuideTransition,
   type EvaluatedGuideRoute,
   type GuideRouteStopEventContext,
 } from './guideRouteRuntime'
@@ -35,6 +34,7 @@ import {
   type PolylineMetricData,
 } from './polylineProgress'
 import { findTargetWaypointIndexByProjectedS } from './pathFollowCommon'
+import { createVehicleTravelQuaternion } from './vehicleTravelOrientation'
 
 export type AutoTourRuntimeDeps = {
   iterNodes: () => Iterable<SceneNode>
@@ -50,10 +50,6 @@ export type AutoTourRuntimeDeps = {
     nodeId: string,
     stop: CompiledGuideStop,
     context: GuideRouteStopEventContext,
-  ) => void
-  onGuideTransition?: (
-    nodeId: string,
-    transition: CompiledGuideTransition,
   ) => void
 }
 
@@ -86,7 +82,6 @@ export type AutoTourRuntime = {
   setPaused: (nodeId: string, paused: boolean) => void
   isPaused: (nodeId: string) => boolean
   isTourActive: (nodeId: string) => boolean
-  completeGuideTransition: (nodeId: string, success: boolean, message?: string) => void
 }
 
 type RouteData = {
@@ -103,8 +98,6 @@ type PlaybackState = {
   distanceAlongRoute: number
   travelWindow: GuideRouteTravelWindow | null
   firedStopIds: Set<string>
-  firedTransitionIds: Set<string>
-  pendingTransitionId: string | null
   smoothedSpeedMps: number
   smoothedYawRad: number | null
 }
@@ -584,51 +577,7 @@ function buildVehicleQuaternion(
   forwardWorld: THREE.Vector3,
   surfaceNormal: THREE.Vector3,
 ): THREE.Quaternion {
-  const normal = surfaceNormal.clone().normalize()
-  const forward = forwardWorld.clone()
-  forward.addScaledVector(normal, -forward.dot(normal))
-  if (forward.lengthSq() <= 1e-8) {
-    forward.copy(forwardWorld)
-  }
-  forward.normalize()
-  // Keep the declared vehicle right axis consistent with the same up x
-  // forward convention used when deriving roadbed roll.
-  const right = new THREE.Vector3().crossVectors(normal, forward).normalize()
-  const up = right.lengthSq() > 1e-8
-    ? new THREE.Vector3().crossVectors(forward, right).normalize()
-    : normal
-  const axisIndices = [
-    vehicleProps.indexRightAxis,
-    vehicleProps.indexUpAxis,
-    vehicleProps.indexForwardAxis,
-  ]
-  const validAxes = new Set(axisIndices).size === 3
-    && axisIndices.every((index) => index === 0 || index === 1 || index === 2)
-  const axes = [
-    new THREE.Vector3(),
-    new THREE.Vector3(),
-    new THREE.Vector3(),
-  ]
-  if (validAxes) {
-    axes[vehicleProps.indexRightAxis]!.copy(right)
-    axes[vehicleProps.indexUpAxis]!.copy(up)
-    axes[vehicleProps.indexForwardAxis]!.copy(forward)
-  } else {
-    axes[0]!.copy(forward)
-    axes[1]!.copy(up)
-    axes[2]!.copy(right)
-  }
-  const matrix = new THREE.Matrix4().makeBasis(axes[0]!, axes[1]!, axes[2]!)
-  if (matrix.determinant() < 0) {
-    right.negate()
-    if (validAxes) {
-      axes[vehicleProps.indexRightAxis]!.copy(right)
-    } else {
-      axes[2]!.copy(right)
-    }
-    matrix.makeBasis(axes[0]!, axes[1]!, axes[2]!)
-  }
-  return new THREE.Quaternion().setFromRotationMatrix(matrix)
+  return createVehicleTravelQuaternion(vehicleProps, forwardWorld, surfaceNormal)
 }
 
 export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntime {
@@ -681,8 +630,6 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
       distanceAlongRoute: projection.s,
       travelWindow: null,
       firedStopIds: new Set(),
-      firedTransitionIds: new Set(),
-      pendingTransitionId: null,
       smoothedSpeedMps: 0,
       smoothedYawRad: null,
     }
@@ -1001,8 +948,6 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
       distanceAlongRoute: snap.travelWindow ? 0 : snap.projectedS,
       travelWindow: snap.travelWindow,
       firedStopIds: new Set(),
-      firedTransitionIds: new Set(),
-      pendingTransitionId: null,
       smoothedSpeedMps: 0,
       smoothedYawRad: snap.yaw,
     })
@@ -1094,8 +1039,6 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
             distanceAlongRoute: 0,
             travelWindow,
             firedStopIds: new Set(),
-            firedTransitionIds: new Set(),
-            pendingTransitionId: null,
             smoothedSpeedMps: 0,
             smoothedYawRad: null,
           }
@@ -1123,21 +1066,12 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
         deps.onAutoSurfaceStart?.(node.id)
       }
 
-      if (state.pendingTransitionId) {
-        continue
-      }
-
       const totalLength = routeData.evaluation.totalLength
       if (totalLength <= 1e-6) {
         continue
       }
-      const progressLeg = routeData.evaluation.legs.find((leg) => (
-        state.distanceAlongRoute >= leg.routeStartDistance - 1e-4
-        && state.distanceAlongRoute <= leg.routeEndDistance + 1e-4
-      )) ?? routeData.evaluation.legs[routeData.evaluation.legs.length - 1]
       if (
-        progressLeg
-        && !guideRouteModeSupportsActor(progressLeg.travelMode, 'vehicle')
+        !guideRouteModeSupportsActor(routeData.evaluation.travelMode, 'vehicle')
       ) {
         disabledTourNodes.add(node.id)
         activeTourNodes.delete(node.id)
@@ -1169,7 +1103,7 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
           const angle = Math.acos(THREE.MathUtils.clamp(beforeDirection.dot(afterDirection), -1, 1))
           const curvature = angle / Math.max(1e-4, speedSampleAfter.point.distanceTo(speedSampleBefore.point))
           curveSpeedLimit = Math.sqrt(
-            Math.max(0.01, progressLeg?.speedProfile.lateralAccelLimitMps2 ?? 2.5)
+            Math.max(0.01, routeData.evaluation.speedProfile.lateralAccelLimitMps2)
             / Math.max(1e-5, curvature),
           )
         }
@@ -1178,7 +1112,7 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
         0,
         Math.min(
           tourProps.speedMps,
-          progressLeg?.speedProfile.cruiseSpeedMps ?? tourProps.speedMps,
+          routeData.evaluation.speedProfile.cruiseSpeedMps,
           curveSpeedLimit,
         ),
       )
@@ -1215,23 +1149,13 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
           stop.definition.id === state!.travelWindow!.destinationStopId
         )) ?? null
         : null
-      const crossedTransitions = routeData.evaluation.transitions.filter((transition) => (
-        !state!.firedTransitionIds.has(
-          guideRouteEventKey(transition.routeNodeId, transition.definition.id),
-        )
-        && crosses(transition.routeDistance, eventRangeEnd)
-      )).sort((left, right) => left.routeDistance - right.routeDistance)
-      const transitionAtNextEvent = crossedTransitions[0] ?? null
       const targetAtNextEvent = Boolean(
         targetedDestinationStop
         && crosses(totalLength, eventRangeEnd)
-        && !transitionAtNextEvent
       )
-      const nextEventDistance = transitionAtNextEvent
-        ? transitionAtNextEvent.routeDistance
-        : targetAtNextEvent
-          ? totalLength
-          : Number.POSITIVE_INFINITY
+      const nextEventDistance = targetAtNextEvent
+        ? totalLength
+        : Number.POSITIVE_INFINITY
       if (Number.isFinite(nextEventDistance)) {
         nextDistance = nextEventDistance
         wrapped = false
@@ -1359,19 +1283,10 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
         deps.onGuideStop?.(node.id, targetedDestinationStop, { isTourTarget: true })
         return
       }
-      if (transitionAtNextEvent) {
-        state.firedTransitionIds.add(guideRouteEventKey(
-          transitionAtNextEvent.routeNodeId,
-          transitionAtNextEvent.definition.id,
-        ))
-        state.pendingTransitionId = transitionAtNextEvent.definition.id
-        deps.onGuideTransition?.(node.id, transitionAtNextEvent)
-      }
       if (wrapped) {
         state.firedStopIds.clear()
-        state.firedTransitionIds.clear()
       }
-      if (isTerminal && !transitionAtNextEvent) {
+      if (isTerminal) {
         disabledTourNodes.add(node.id)
         activeTourNodes.delete(node.id)
         pausedTourNodes.delete(node.id)
@@ -1436,19 +1351,6 @@ export function createAutoTourRuntime(deps: AutoTourRuntimeDeps): AutoTourRuntim
     isTourActive: (nodeId) => (
       !disabledTourNodes.has(nodeId) && activeTourNodes.has(nodeId)
     ),
-    completeGuideTransition: (nodeId, success, message) => {
-      const state = playbackStates.get(nodeId)
-      if (!state?.pendingTransitionId) {
-        return
-      }
-      state.pendingTransitionId = null
-      if (!success) {
-        disabledTourNodes.add(nodeId)
-        activeTourNodes.delete(nodeId)
-        pausedTourNodes.delete(nodeId)
-        deps.onTerminalStop?.(nodeId, message || 'guide-route-transition-failed')
-      }
-    },
     reset: () => {
       Array.from(activeTourNodes).forEach((nodeId) => {
         deps.onAutoSurfaceEnd?.(nodeId)

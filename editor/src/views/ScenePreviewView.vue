@@ -165,6 +165,11 @@ import {
 	subscribeToScenePreview,
 	type ScenePreviewCommandMethod,
 } from '@/utils/previewChannel'
+import { hasGuideArrivalManualTakeoverInput as shouldReleaseGuideArrivalInput } from '@/utils/guideArrivalManualTakeover'
+import {
+	shouldApplyManualVehicleTransformDrive,
+	shouldRestoreManualVehicleDriveOnArrival,
+} from '@/utils/guideVehicleDrivePolicy'
 import { NonPhysicsCollisionTraceBuffer } from '@/utils/nonPhysicsCollisionTrace'
 import { PreviewPerformanceMonitor } from '@/utils/previewPerformanceMonitor'
 import type {
@@ -577,19 +582,21 @@ import {
   stopTourAndUnfollow,
 } from '@schema/motion'
 import { syncAutoTourActiveNodesFromRuntime, resolveAutoTourFollowNodeId } from '@schema/motion'
-import type { GuideRouteTourTargetOptions } from '@schema/guideRouteTourTarget'
-import { resolveGuideRouteTransferArrivalStatus } from '@schema/guideRouteTransfer'
+import {
+	buildGuideRouteTravelWindow,
+	type GuideRouteTourTargetOptions,
+} from '@schema/guideRouteTourTarget'
+import {
+  createHorizontalTravelQuaternion,
+  createVehicleTravelQuaternion,
+} from '@schema/vehicleTravelOrientation'
 import { resolveCharacterGroundOffsetY } from '@schema/characterAutoTourRuntime'
 import {
-  GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
-  buildGuideRouteRecoveryCandidates,
-  buildGuideRouteJourneySpanWindow,
-  type GuideRouteJourneyActor,
-  type GuideRouteJourneyPlan,
+  resolveGuideRouteControllerHandoffs,
+  type GuideRouteControllerHandoff,
+  type GuideRouteControllerKind,
 } from '@schema/motion'
-import {
-  advanceGuideRouteRecoveryMonitor,
-} from '@schema/guideRouteRecoveryMonitor'
+import { buildGuideRouteStopNetwork } from '@schema/guideRouteTopology'
 import {
   collectPunchScenicDestinations,
   resolveNearestGuideRouteNavigationStop,
@@ -2608,31 +2615,157 @@ type GuideWaypointMenuItem = PunchScenicDestination & {
 const guideWaypointMenuOpen = ref(false)
 const guideWaypointMenuItems = ref<GuideWaypointMenuItem[]>([])
 const guideWaypointMenuContextRevision = ref(0)
-type ActiveGuideRouteJourney = {
-	plan: GuideRouteJourneyPlan
-	spanIndex: number
-	recoveryAttempts: number
-	monitorNodeId: string | null
-	monitorAnchorM: number
-	monitorStalledSeconds: number
-}
-let activeGuideRouteJourney: ActiveGuideRouteJourney | null = null
 type ActiveGuideRouteNetworkJourney = {
 	plan: GuideRouteNetworkJourneyPlan
 	actorNodeId: string
-	traveler: GuideRouteJourneyActor['kind']
+	traveler: GuideRouteControllerKind
 	stepIndex: number
-	routeJourney: ActiveGuideRouteJourney | null
+	handoffs: GuideRouteControllerHandoff[]
+	nextHandoffIndex: number
+	controllerProxy: boolean
+	routeJourney?: GuideRouteJourneyPlan | null
 	cancelStraightMovement: (() => void) | null
 	noticeSessionId: number
 }
 let activeGuideRouteNetworkJourney: ActiveGuideRouteNetworkJourney | null = null
+let activeNaturalGuideRouteNetworkStep: {
+	journey: ActiveGuideRouteNetworkJourney
+	nodeId: string
+	nextStepIndex: number
+} | null = null
+// Inactive legacy multi-span branch. Node-level travel modes use the handoff
+// list above; these local declarations only keep the old unreachable branch
+// type-safe until it is removed from this large view module.
+type GuideRouteJourneyPlan = any
+type ActiveGuideRouteJourney = any
+let activeGuideRouteJourney: GuideRouteJourneyPlan | null = null
+const GUIDE_ROUTE_HANDOFF_STOP_PREFIX = '__guide_route_handoff__'
+const buildGuideRouteRecoveryCandidates = (_plan: GuideRouteJourneyPlan): any[] => []
+const buildGuideRouteJourneySpanWindow = (_plan: GuideRouteJourneyPlan, _index: number): any => null
+const advanceGuideRouteRecoveryMonitor = (_state: any, _progress: any, _delta: number) => ({
+	state: { anchorM: 0, stalledSeconds: 0 },
+	triggered: false,
+})
+type GuideRoutePreviewProxy = {
+	id: string
+	kind: GuideRouteControllerKind
+	object: THREE.Mesh<THREE.CapsuleGeometry, THREE.MeshStandardMaterial>
+}
+const guideRoutePreviewProxies = new Map<string, GuideRoutePreviewProxy>()
+let guideRoutePreviewProxySequence = 0
+let currentGuideRoutePreviewControllerId: string | null = null
+const guideRouteVehicleGroundOffsets = new Map<string, number>()
+let guideRouteArrivedCameraHold = false
+let guideRouteArrivedCharacterCameraNodeId: string | null = null
+let guideRouteKinematicVehicleNodeId: string | null = null
+
+function resolveGuideRouteNetworkTravelSpeed(
+	traveler: GuideRouteControllerKind,
+	autoTourProps: Partial<{ speedMps?: unknown }> | null | undefined,
+): number {
+	const requestedSpeed = Number(autoTourProps?.speedMps)
+	const legacyDefault = 40 / 3.6
+	if (
+		!Number.isFinite(requestedSpeed)
+		|| requestedSpeed <= 0
+		|| Math.abs(requestedSpeed - legacyDefault) <= 0.05
+	) {
+		return traveler === 'vehicle' ? 4 : 1.4
+	}
+	return requestedSpeed
+}
+
+function resolveGuideRouteNetworkTravelQuaternion(
+	journey: ActiveGuideRouteNetworkJourney,
+	forward: THREE.Vector3,
+): THREE.Quaternion {
+	const actorNode = resolveNodeById(journey.actorNodeId)
+	const actorVehicle = actorNode ? resolveVehicleComponent(actorNode) : null
+	const vehicleAxes = actorVehicle
+		? clampVehicleComponentProps(actorVehicle.props)
+		: journey.traveler === 'vehicle'
+			? { indexRightAxis: 2, indexUpAxis: 1, indexForwardAxis: 0 }
+			: null
+	if (vehicleAxes && forward.x * forward.x + forward.z * forward.z > 1e-8) {
+		return createVehicleTravelQuaternion(
+			vehicleAxes,
+			forward,
+			new THREE.Vector3(0, 1, 0),
+		)
+	}
+	const actorCharacter = actorNode ? resolveCharacterControllerComponent(actorNode) : null
+	if (actorCharacter || (!actorNode && journey.traveler === 'character')) {
+		const localForward = actorCharacter
+			? resolveControlNodeLocalForwardAxis(actorNode, new THREE.Vector3())
+			: new THREE.Vector3(1, 0, 0)
+		return createHorizontalTravelQuaternion(localForward, forward)
+	}
+	if (forward.x * forward.x + forward.z * forward.z > 1e-8) {
+		return new THREE.Quaternion().setFromAxisAngle(
+			new THREE.Vector3(0, 1, 0),
+			Math.atan2(forward.x, forward.z),
+		)
+	}
+	const proxy = guideRoutePreviewProxies.get(journey.actorNodeId)
+	return proxy?.object.quaternion.clone()
+		?? nodeObjectMap.get(journey.actorNodeId)?.getWorldQuaternion(new THREE.Quaternion())
+		?? new THREE.Quaternion()
+}
+
+function resolveGuideRouteNetworkForwardAfterTeleport(
+	journey: ActiveGuideRouteNetworkJourney,
+	origin: THREE.Vector3,
+): THREE.Vector3 | null {
+	let cursor = origin.clone()
+	for (let index = journey.stepIndex + 1; index < journey.plan.steps.length; index += 1) {
+		const step = journey.plan.steps[index]!
+		if (step.kind === 'route') {
+			const points = buildGuideRouteNetworkRoutePoints(
+				step.routeNodeId,
+				step.startDistanceM,
+				step.endDistanceM,
+				step.direction,
+			)
+			const next = points?.find((point) => {
+				const dx = point.x - cursor.x
+				const dz = point.z - cursor.z
+				return dx * dx + dz * dz > 1e-6
+			})
+			if (next) {
+				const direction = next.clone().sub(cursor)
+				direction.y = 0
+				if (direction.lengthSq() > 1e-8) {
+					return direction.normalize()
+				}
+			}
+			continue
+		}
+		const destination = resolveGuideRouteNetworkStopPosition(step.to)
+		if (!destination) {
+			continue
+		}
+		if (step.kind === 'physical-link') {
+			const direction = destination.clone().sub(cursor)
+			direction.y = 0
+			if (direction.lengthSq() > 1e-8) {
+				return direction.normalize()
+			}
+		}
+		// Consecutive teleports: the final cursor is used to resolve the next
+		// real travel segment, while retaining it as the fallback displacement.
+		cursor = destination.clone()
+	}
+	return null
+}
 let guideCharacterDriveInput: {
 	nodeId: string
 	moveX: number
 	moveZ: number
 	turn: number
 	gait: 'analog'
+} | null = null
+let guideKinematicCharacterAnimationInput: {
+	nodeId: string
 } | null = null
 let guideCharacterDriveGroundY: number | null = null
 let guideRouteJourneyActivationTimer: number | null = null
@@ -2671,6 +2804,7 @@ let autoTourCameraSteeringHasSample = false
 let autoTourActiveSyncAccumSeconds = 0
 const AUTO_TOUR_CAMERA_WORLD_UP = new THREE.Vector3(0, 1, 0)
 const vehicleDriveCameraHandoff = createCameraPoseTransitionState()
+const characterGuideArrivalCameraHandoff = createCameraPoseTransitionState(0.35)
 
 const vehicleDrivePrompt = computed(() => {
 	const event = pendingVehicleDriveEvent.value
@@ -5638,13 +5772,19 @@ function resolveAutoTourComponent(
 }
 
 function resolveCurrentGuideWaypointActorNodeId(): string | null {
+	const proxy = currentGuideRoutePreviewControllerId
+		? guideRoutePreviewProxies.get(currentGuideRoutePreviewControllerId) ?? null
+		: null
+	if (proxy) {
+		return proxy.id
+	}
 	const pendingEvent = pendingVehicleDriveEvent.value
 	return resolveAutoTourActorNodeId(previewNodeMap.values(), {
 		preferredNodeIds: [
 			autoTourFollowNodeId.value,
 			activeAutoTourNodeIds.values().next().value ?? null,
 			activeCharacterAutoTourNodeIds.values().next().value ?? null,
-			vehicleDriveState.active ? vehicleDriveState.nodeId : null,
+			vehicleDriveState.nodeId,
 			pendingEvent?.targetNodeId ?? pendingEvent?.nodeId ?? null,
 			resolveDefaultControlledCharacterNodeId(),
 		],
@@ -5697,17 +5837,25 @@ function toggleGuideWaypointMenu(): void {
 	if (!guideWaypointMenuVisible.value) {
 		return
 	}
-	guideWaypointMenuOpen.value = !guideWaypointMenuOpen.value
 	if (guideWaypointMenuOpen.value) {
-		closePreviewEnvironmentMenu()
+		closeGuideWaypointMenu()
+		return
 	}
+	// Procedural road providers become ready asynchronously after the initial
+	// scene refresh. Re-evaluate whenever the user opens the menu so newly
+	// usable vehicle/character Stops are not hidden behind an old empty result.
+	refreshGuideWaypointMenuDestinations(true)
+	if (!guideWaypointMenuVisible.value) {
+		return
+	}
+	guideWaypointMenuOpen.value = true
+	closePreviewEnvironmentMenu()
 }
 
 function isGuideWaypointMenuItemDisabled(item: GuideWaypointMenuItem): boolean {
 	return (
 		vehicleDrivePromptBusy.value
 		|| !item.navigationStop
-		|| !resolveGuideWaypointActorForDestination(item.navigationStop.travelMode)
 	)
 }
 
@@ -5759,30 +5907,6 @@ function resolveGuideWaypointActorForDestination(
 	})
 }
 
-function collectGuideRouteJourneyActors(): GuideRouteJourneyActor[] {
-	const actors: GuideRouteJourneyActor[] = []
-	for (const node of previewNodeMap.values()) {
-		const kind = resolveSceneActorKind(node)
-		if (
-			!kind
-			|| !resolveAutoTourComponent(node)
-			|| !nodeObjectMap.has(node.id)
-		) {
-			continue
-		}
-		const position = nodeObjectMap.get(node.id)?.getWorldPosition(new THREE.Vector3())
-		if (!position) {
-			continue
-		}
-		actors.push({
-			nodeId: node.id,
-			kind,
-			position: { x: position.x, y: position.y, z: position.z },
-		})
-	}
-	return actors
-}
-
 function resolveGuideRouteNetworkStopPosition(stop: GuideRouteStopRef): THREE.Vector3 | null {
 	const evaluated = evaluateGuideRouteStopNetwork({
 		iterNodes: () => previewNodeMap.values(),
@@ -5799,14 +5923,231 @@ function syncGuideRouteNetworkActorPose(
 	actorNodeId: string,
 	position: THREE.Vector3,
 	quaternion: THREE.Quaternion,
+	linearVelocity: THREE.Vector3 | null = null,
 ): void {
-	applyMoveToSubjectWorldPose(actorNodeId, position, quaternion)
+	const proxy = guideRoutePreviewProxies.get(actorNodeId)
+	if (proxy) {
+		proxy.object.position.copy(position)
+		// Proxy meshes are authored around their centre. Lift the capsule by
+		// its half height (and a small surface clearance) instead of burying it.
+		proxy.object.position.y += resolveGuideRouteNetworkGroundOffset(actorNodeId)
+		proxy.object.quaternion.copy(quaternion)
+		return
+	}
 	const node = resolveNodeById(actorNodeId)
 	const object = nodeObjectMap.get(actorNodeId)
+	let adjustedPosition = position
+	const groundOffset = resolveGuideRouteNetworkGroundOffset(actorNodeId, node, object)
+	if (groundOffset > 0) {
+		adjustedPosition = position.clone()
+		adjustedPosition.y += groundOffset
+	}
+	const localCharacter = nonPhysicsCharacterStates.get(actorNodeId)
+	if (localCharacter && object) {
+		// The regular non-physics controller integrates its own position, yaw,
+		// gravity and landing transitions. Reset/simulate that state alongside a
+		// kinematic route write would immediately overwrite the route heading,
+		// clear the grounded flag every frame, and force an animation resync on
+		// every frame. Keep the controller state coherent with the route pose
+		// instead; updateNonPhysicsCharacters skips this actor while the network
+		// journey owns it.
+		clearCharacterExactWorldOrientationOverride(actorNodeId)
+		applyMoveToObjectWorldPose(object, adjustedPosition, quaternion)
+		const velocity = linearVelocity?.clone() ?? new THREE.Vector3()
+		velocity.y = 0
+		localCharacter.velocity.copy(velocity)
+		if (velocity.lengthSq() > 1e-8) {
+			localCharacter.moveDirection.copy(velocity).normalize()
+			localCharacter.facingDirection.copy(localCharacter.moveDirection)
+		} else {
+			localCharacter.moveDirection.set(0, 0, 0)
+			localCharacter.facingDirection.set(0, 0, 0)
+		}
+		const localForward = writeCharacterLocalForward(
+			new THREE.Vector3(),
+			localCharacter.props.forwardAxis,
+		)
+		const forwardWorld = localForward.applyQuaternion(quaternion)
+		forwardWorld.y = 0
+		if (forwardWorld.lengthSq() > 1e-8) {
+			forwardWorld.normalize()
+			localCharacter.yaw = Math.atan2(forwardWorld.x, forwardWorld.z)
+		} else if (localCharacter.moveDirection.lengthSq() > 1e-8) {
+			localCharacter.yaw = Math.atan2(
+				localCharacter.moveDirection.x,
+				localCharacter.moveDirection.z,
+			)
+		}
+		localCharacter.worldOrientationOverride = quaternion.clone().normalize()
+		localCharacter.grounded = true
+		localCharacter.jumpConsumed = false
+		if (!localCharacter.hasGroundNormal) {
+			localCharacter.groundNormal.set(0, 1, 0)
+			localCharacter.hasGroundNormal = true
+		}
+		localCharacter.lastCollisionCount = 0
+		localCharacter.lastCollisionHits.length = 0
+		localCharacter.lastGroundProbeDistance = 0
+		localCharacter.lastGroundProbePointY = adjustedPosition.y - groundOffset
+		localCharacter.lastGroundProbeNormalY = 1
+		localCharacter.lastGroundProbeMeshName = 'guide-route-network'
+		localCharacter.lastGroundProbeNodeId = null
+		localCharacter.lastVerticalCorrection = 0
+		localCharacter.thinContactGuardMesh = null
+		localCharacter.thinContactGuardNormal.set(0, 0, 0)
+		localCharacter.initialized = true
+		object.updateMatrixWorld(true)
+		syncMoveToCharacterControllerYaw(actorNodeId, quaternion)
+		syncMoveToSubjectTargetToPhysicsBridge(actorNodeId, {
+			position: adjustedPosition,
+			quaternion,
+		})
+	} else {
+		applyMoveToSubjectWorldPose(actorNodeId, adjustedPosition, quaternion)
+	}
 	if (node && object) {
 		syncSceneNodeLocalTransformFromObject(node, object)
 		syncInstancedTransform(object, true)
 	}
+}
+
+function releaseGuideRouteNetworkCharacterKinematicState(actorNodeId: string): void {
+	const localCharacter = nonPhysicsCharacterStates.get(actorNodeId)
+	if (!localCharacter) {
+		return
+	}
+	localCharacter.velocity.set(0, 0, 0)
+	localCharacter.moveDirection.set(0, 0, 0)
+	localCharacter.facingDirection.set(0, 0, 0)
+	localCharacter.worldOrientationOverride = null
+}
+
+function beginGuideRouteNetworkVehicleKinematicState(
+	journey: ActiveGuideRouteNetworkJourney,
+): void {
+	if (
+		journey.controllerProxy
+		|| journey.traveler !== 'vehicle'
+		|| !resolveVehicleComponent(resolveNodeById(journey.actorNodeId))
+	) {
+		return
+	}
+	const nodeId = journey.actorNodeId
+	if (vehicleMotionAuthority.getState(nodeId) === 'auto-surface') {
+		return
+	}
+	// A Guide Route writes the complete kinematic pose every tick. Suspend the
+	// physics-to-render bridge for that vehicle just as the AutoTour surface
+	// follower does; otherwise the chassis simulation writes its old upright
+	// rotation back between ticks and the configured Vehicle Forward Axis never
+	// reaches the path tangent.
+	vehicleMotionAuthority.beginAutoSurface(
+		nodeId,
+		rigidbodyInstances.get(nodeId) ?? null,
+	)
+	guideRouteKinematicVehicleNodeId = nodeId
+	const bodyId = physicsBridgeBodyIdByNodeId.get(nodeId)
+	if (physicsBridge && typeof bodyId === 'number') {
+		void physicsBridge.setBodyCollisionEnabled({ bodyId, enabled: false })
+	}
+}
+
+function releaseGuideRouteNetworkVehicleKinematicState(actorNodeId: string): void {
+	if (guideRouteKinematicVehicleNodeId !== actorNodeId) {
+		return
+	}
+	guideRouteKinematicVehicleNodeId = null
+	vehicleMotionAuthority.endAutoSurface(actorNodeId)
+	const bodyId = physicsBridgeBodyIdByNodeId.get(actorNodeId)
+	if (physicsBridge && typeof bodyId === 'number') {
+		void physicsBridge.setBodyCollisionEnabled({ bodyId, enabled: true })
+	}
+}
+
+function resolveGuideRouteNetworkGroundOffset(
+	actorNodeId: string,
+	node: SceneNode | null | undefined = resolveNodeById(actorNodeId),
+	object: THREE.Object3D | null | undefined = nodeObjectMap.get(actorNodeId),
+): number {
+	const proxy = guideRoutePreviewProxies.get(actorNodeId)
+	if (proxy) {
+		return 1.04
+	}
+	const cached = guideRouteVehicleGroundOffsets.get(actorNodeId)
+	if (cached !== undefined) {
+		return cached
+	}
+	if (!node || !object) {
+		return 0
+	}
+	const character = resolveCharacterControllerComponent(node)
+	if (character) {
+		const offset = resolveCharacterGroundOffsetY(
+			clampCharacterControllerComponentProps(character.props ?? null),
+		)
+		guideRouteVehicleGroundOffsets.set(actorNodeId, offset)
+		return offset
+	}
+	if (!resolveVehicleComponent(node)) {
+		return 0
+	}
+	object.updateMatrixWorld(true)
+	const bounds = new THREE.Box3().setFromObject(object)
+	if (bounds.isEmpty()) {
+		return 0
+	}
+	const originY = object.getWorldPosition(new THREE.Vector3()).y
+	const offset = Math.max(0, originY - bounds.min.y) + 0.05
+	guideRouteVehicleGroundOffsets.set(actorNodeId, offset)
+	return offset
+}
+
+function createGuideRoutePreviewProxy(
+	kind: GuideRouteControllerKind,
+	position: THREE.Vector3,
+): GuideRoutePreviewProxy | null {
+	if (!scene) {
+		return null
+	}
+	const id = `__guide-route-proxy__:${kind}:${++guideRoutePreviewProxySequence}`
+	const object = new THREE.Mesh(
+		new THREE.CapsuleGeometry(0.38, 1.25, 6, 12),
+		new THREE.MeshStandardMaterial({
+			color: kind === 'vehicle' ? 0x4fb7ff : 0xffbf55,
+			roughness: 0.55,
+			metalness: 0.08,
+		}),
+	)
+	object.name = kind === 'vehicle' ? 'Guide Route 车辆代理' : 'Guide Route 角色代理'
+	object.position.copy(position)
+	object.position.y += 1.0
+	object.castShadow = true
+	object.receiveShadow = true
+	object.userData.isGuideRoutePreviewProxy = true
+	object.userData.guideRouteControllerKind = kind
+	scene.add(object)
+	const proxy = { id, kind, object }
+	guideRoutePreviewProxies.set(id, proxy)
+	return proxy
+}
+
+function applyGuideRouteControllerHandoff(
+	journey: ActiveGuideRouteNetworkJourney,
+	handoff: GuideRouteControllerHandoff,
+): boolean {
+	const proxy = createGuideRoutePreviewProxy(
+		handoff.toKind,
+		new THREE.Vector3(handoff.position.x, handoff.position.y, handoff.position.z),
+	)
+	if (!proxy) {
+		return false
+	}
+	journey.actorNodeId = proxy.id
+	journey.traveler = proxy.kind
+	journey.controllerProxy = true
+	currentGuideRoutePreviewControllerId = proxy.id
+	autoTourFollowNodeId.value = null
+	return true
 }
 
 function isGuideRouteNetworkStraightPathBlocked(
@@ -5989,6 +6330,25 @@ function driveGuideRouteNetworkActorWithInputs(
 	points: THREE.Vector3[],
 	onComplete: () => void,
 ): void {
+	const proxy = guideRoutePreviewProxies.get(journey.actorNodeId)
+	const currentPosition = proxy?.object.position.clone()
+		?? getMoveToSubjectCurrentPose(journey.actorNodeId)?.position.clone()
+		?? null
+	if (!currentPosition) {
+		finishGuideRouteNetworkJourney(journey, 'failed')
+		return
+	}
+	// Route samples and physical-link endpoints are surface-reference points.
+	// The controller pose is lifted by its cached ground offset, so convert it
+	// back before joining steps. Otherwise every step boundary adds the offset
+	// a second time for one frame and visibly bounces the vehicle/camera.
+	currentPosition.y -= resolveGuideRouteNetworkGroundOffset(journey.actorNodeId)
+	const kinematicPoints = points.map((point) => point.clone())
+	if (!kinematicPoints.length || kinematicPoints[0]!.distanceToSquared(currentPosition) > 1e-6) {
+		kinematicPoints.unshift(currentPosition)
+	}
+	moveGuideRouteNetworkActorAlongRouteLegacy(journey, kinematicPoints, onComplete)
+	return
 	if (nonPhysicsCharacterStates.has(journey.actorNodeId)) {
 		driveGuideRouteNetworkNonPhysicsActor(journey, points, onComplete)
 		return
@@ -6195,9 +6555,9 @@ function rebuildGuideRouteAllDebugOverlay(): void {
 			const position = new THREE.Vector3(point.position.x, point.position.y, point.position.z)
 			pointMap.set(`${route.nodeId}\0${point.stopId}`, position)
 			const marker = new THREE.Mesh(
-				new THREE.SphereGeometry(point.kind === 'path-anchor' ? 0.1 : 0.14, 8, 6),
+				new THREE.SphereGeometry(0.14, 8, 6),
 				new THREE.MeshBasicMaterial({
-					color: point.kind === 'path-anchor' ? 0x50e3ff : 0xffd54f,
+					color: 0xffd54f,
 					depthTest: false,
 					depthWrite: false,
 					toneMapped: false,
@@ -6365,10 +6725,10 @@ function moveGuideRouteNetworkActorStraight(
 	const endQuaternion = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
 	const actorNode = resolveNodeById(journey.actorNodeId)
 	const autoTourProps = actorNode ? resolveAutoTourComponent(actorNode)?.props : null
-	const requestedSpeed = Number((autoTourProps as { speedMps?: unknown } | null)?.speedMps)
-	const speedMps = Number.isFinite(requestedSpeed) && requestedSpeed > 0
-		? requestedSpeed
-		: journey.traveler === 'vehicle' ? 8 : 3
+	const speedMps = resolveGuideRouteNetworkTravelSpeed(
+		journey.traveler,
+		autoTourProps as { speedMps?: unknown } | null,
+	)
 	const durationMs = Math.max(100, distance / speedMps * 1000)
 	const startedAt = performance.now()
 	let frameId = 0
@@ -6376,6 +6736,9 @@ function moveGuideRouteNetworkActorStraight(
 	journey.cancelStraightMovement = () => {
 		cancelled = true
 		window.cancelAnimationFrame(frameId)
+		if (guideKinematicCharacterAnimationInput?.nodeId === journey.actorNodeId) {
+			guideKinematicCharacterAnimationInput = null
+		}
 	}
 	const tick = (now: number) => {
 		if (cancelled || activeGuideRouteNetworkJourney !== journey) {
@@ -6495,18 +6858,29 @@ function moveGuideRouteNetworkActorAlongRouteLegacy(
 		return
 	}
 	const actorNode = resolveNodeById(journey.actorNodeId)
+	const actorCharacter = actorNode ? resolveCharacterControllerComponent(actorNode) : null
 	const autoTourProps = actorNode ? resolveAutoTourComponent(actorNode)?.props : null
-	const requestedSpeed = Number((autoTourProps as { speedMps?: unknown } | null)?.speedMps)
-	const speedMps = Number.isFinite(requestedSpeed) && requestedSpeed > 0
-		? requestedSpeed
-		: journey.traveler === 'vehicle' ? 8 : 3
+	const speedMps = resolveGuideRouteNetworkTravelSpeed(
+		journey.traveler,
+		autoTourProps as { speedMps?: unknown } | null,
+	)
+	if (actorCharacter) {
+		// Keep locomotion active for the whole network journey. Clearing it at
+		// every completed segment makes the animation fall back to idle for a
+		// frame at corners and route handoffs.
+		guideKinematicCharacterAnimationInput = { nodeId: journey.actorNodeId }
+	}
 	const durationMs = Math.max(100, total / speedMps * 1000)
 	const startedAt = performance.now()
+	let previousFrameAtMs: number | null = null
 	let frameId = 0
 	let cancelled = false
 	journey.cancelStraightMovement = () => {
 		cancelled = true
 		window.cancelAnimationFrame(frameId)
+		if (guideKinematicCharacterAnimationInput?.nodeId === journey.actorNodeId) {
+			guideKinematicCharacterAnimationInput = null
+		}
 	}
 	const tick = (now: number) => {
 		if (cancelled || activeGuideRouteNetworkJourney !== journey) {
@@ -6522,13 +6896,35 @@ function moveGuideRouteNetworkActorAlongRouteLegacy(
 		const alpha = Math.max(0, Math.min(1, (distance - cumulative[index]!) / span))
 		const position = points[index]!.clone().lerp(points[index + 1]!, alpha)
 		const forward = points[index + 1]!.clone().sub(points[index]!)
-		const quaternion = new THREE.Quaternion()
-		if (forward.x * forward.x + forward.z * forward.z > 1e-8) {
-			quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(forward.x, forward.z))
+		const desiredQuaternion = resolveGuideRouteNetworkTravelQuaternion(journey, forward)
+		const proxy = guideRoutePreviewProxies.get(journey.actorNodeId)
+		const currentQuaternion = proxy?.object.quaternion.clone()
+			?? nodeObjectMap.get(journey.actorNodeId)?.getWorldQuaternion(new THREE.Quaternion())
+			?? desiredQuaternion.clone()
+		const deltaSeconds = previousFrameAtMs === null
+			? 1 / 60
+			: Math.min(0.1, Math.max(0, (now - previousFrameAtMs) / 1000))
+		previousFrameAtMs = now
+		const angle = currentQuaternion.angleTo(desiredQuaternion)
+		const exponentialAlpha = 1 - Math.exp(-deltaSeconds * 6)
+		const maxAngularStep = 3.2 * deltaSeconds
+		const turnAlpha = angle > 1e-6
+			? Math.min(exponentialAlpha, maxAngularStep / angle)
+			: 1
+		currentQuaternion.slerp(desiredQuaternion, Math.max(0, Math.min(1, turnAlpha)))
+		const travelVelocity = forward.clone()
+		travelVelocity.y = 0
+		if (travelVelocity.lengthSq() > 1e-8) {
+			travelVelocity.normalize().multiplyScalar(speedMps)
 		} else {
-			quaternion.copy(nodeObjectMap.get(journey.actorNodeId)?.getWorldQuaternion(new THREE.Quaternion()) ?? new THREE.Quaternion())
+			travelVelocity.set(0, 0, 0)
 		}
-		syncGuideRouteNetworkActorPose(journey.actorNodeId, position, quaternion)
+		syncGuideRouteNetworkActorPose(
+			journey.actorNodeId,
+			position,
+			currentQuaternion,
+			travelVelocity,
+		)
 		if (progress >= 1) {
 			journey.cancelStraightMovement = null
 			onComplete()
@@ -6548,13 +6944,30 @@ function finishGuideRouteNetworkJourney(
 	}
 	journey.cancelStraightMovement?.()
 	activeGuideRouteNetworkJourney = null
+	if (guideKinematicCharacterAnimationInput?.nodeId === journey.actorNodeId) {
+		guideKinematicCharacterAnimationInput = null
+	}
+	releaseGuideRouteNetworkCharacterKinematicState(journey.actorNodeId)
+	releaseGuideRouteNetworkVehicleKinematicState(journey.actorNodeId)
+	if (activeNaturalGuideRouteNetworkStep?.journey === journey) {
+		activeNaturalGuideRouteNetworkStep = null
+	}
+	// Release any steering/throttle residue from manual driving before holding
+	// the arrival framing. Without this, a stale steering flag is mistaken for
+	// fresh user input on the next frame and immediately restores the old
+	// manual vehicle camera, which makes the camera drift after some targets.
+	resetVehicleDriveInputs()
+	guideRouteArrivedCameraHold = true
+	guideRouteArrivedCharacterCameraNodeId =
+		reason === 'arrived'
+		&& journey.traveler === 'character'
+		&& !journey.controllerProxy
+			? journey.actorNodeId
+			: null
 	if (reason === 'arrived') {
 		completeAutoTourNotice('primary', journey.noticeSessionId)
 	} else {
 		cancelAutoTourNotice('primary', journey.noticeSessionId)
-	}
-	if (activeGuideRouteJourney?.plan.targetStopId) {
-		activeGuideRouteJourney = null
 	}
 	Array.from(activeCharacterAutoTourNodeIds).forEach((nodeId) => {
 		characterAutoTourRuntime.deactivate(nodeId)
@@ -6564,12 +6977,169 @@ function finishGuideRouteNetworkJourney(
 		stopTourAndUnfollow(autoTourRuntime, activeNodeId, () => undefined)
 	})
 	activeAutoTourNodeIds.clear()
+	if (shouldRestoreManualVehicleDriveOnArrival({
+		reason,
+		traveler: journey.traveler,
+		controllerProxy: journey.controllerProxy,
+		hasVehicleComponent: Boolean(resolveVehicleComponent(resolveNodeById(journey.actorNodeId))),
+	})) {
+		void completeVehicleAutoTourTargetTakeover(journey.actorNodeId)
+	}
 	if (reason === 'fallback') {
 		appendWarningMessage('目标不可达，自动导览已停到可达范围内距离目标最近的 Stop。')
 	} else if (reason === 'blocked') {
 		appendWarningMessage('直线行进遇到实际碰撞障碍，自动导览已停止。')
 	} else if (reason === 'failed') {
 		appendWarningMessage('Guide Route 连接网络无法继续导览。')
+	}
+}
+
+async function startNaturalCharacterNetworkRoute(
+	journey: ActiveGuideRouteNetworkJourney,
+	step: Extract<GuideRouteNetworkJourneyPlan['steps'][number], { kind: 'route' }>,
+	endStepIndex: number,
+	endDistanceM: number,
+): Promise<void> {
+	const node = resolveNodeById(journey.actorNodeId)
+	const routeNode = resolveNodeById(step.routeNodeId)
+	const routeObject = nodeObjectMap.get(step.routeNodeId) ?? null
+	const providerNodeId = routeNode
+		? resolveGuideRoutePrimaryProviderNodeId(
+				routeNode.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as any,
+			)
+		: null
+	const evaluation = routeNode
+		? evaluateGuideRoute({
+				routeNode,
+				providerObject: providerNodeId ? nodeObjectMap.get(providerNodeId) ?? null : null,
+				routeObject,
+			})
+		: null
+	const destinationStopId = `__network_step_${endStepIndex + 1}`
+	const endpoint = buildGuideRouteNetworkRoutePoints(
+		step.routeNodeId,
+		step.startDistanceM,
+		endDistanceM,
+		step.direction,
+	)?.at(-1) ?? null
+	const evaluationWithEndpoint = evaluation?.status === 'ready' && endpoint
+		? {
+				...evaluation,
+				stops: [
+					...evaluation.stops,
+					{
+						routeNodeId: step.routeNodeId,
+						definition: {
+							id: destinationStopId,
+							anchor: { x: endpoint.x, y: endpoint.y, z: endpoint.z },
+						},
+						routeDistance: endDistanceM,
+						projectedPoint: endpoint.clone(),
+						projectionDistance: 0,
+					},
+				],
+			}
+		: null
+	const travelWindow = evaluationWithEndpoint
+		? buildGuideRouteTravelWindow(evaluationWithEndpoint, step.startDistanceM, {
+				routeNodeId: step.routeNodeId,
+				destinationStopId,
+				direction: step.direction,
+				startDistance: step.startDistanceM,
+				endDistance: endDistanceM,
+			}, evaluationWithEndpoint.loop)
+		: null
+	if (!node || !travelWindow) {
+		finishGuideRouteNetworkJourney(journey, 'failed')
+		return
+	}
+	const pending = { journey, nodeId: node.id, nextStepIndex: endStepIndex + 1 }
+	activeNaturalGuideRouteNetworkStep = pending
+	await startAutoTourForActor(node.id, {
+		routeNodeId: step.routeNodeId,
+		destinationStopId,
+		travelWindow,
+	}, 'continue')
+	if (
+		activeNaturalGuideRouteNetworkStep === pending
+		&& !activeCharacterAutoTourNodeIds.has(node.id)
+	) {
+		activeNaturalGuideRouteNetworkStep = null
+		finishGuideRouteNetworkJourney(journey, 'failed')
+	}
+}
+
+async function startNaturalCharacterNetworkApproach(
+	journey: ActiveGuideRouteNetworkJourney,
+): Promise<void> {
+	const node = resolveNodeById(journey.actorNodeId)
+	const routeNode = resolveNodeById(journey.plan.entry.routeNodeId)
+	const routeObject = nodeObjectMap.get(journey.plan.entry.routeNodeId) ?? null
+	if (!node || !routeNode) {
+		finishGuideRouteNetworkJourney(journey, 'failed')
+		return
+	}
+	const providerNodeId = resolveGuideRoutePrimaryProviderNodeId(
+		routeNode.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as any,
+	)
+	const evaluation = evaluateGuideRoute({
+		routeNode,
+		providerObject: providerNodeId ? nodeObjectMap.get(providerNodeId) ?? null : null,
+		routeObject,
+	})
+	if (evaluation.status !== 'ready') {
+		finishGuideRouteNetworkJourney(journey, 'failed')
+		return
+	}
+	const object = nodeObjectMap.get(node.id) ?? null
+	if (!object) {
+		finishGuideRouteNetworkJourney(journey, 'failed')
+		return
+	}
+	const start = object.getWorldPosition(new THREE.Vector3())
+	start.y -= resolveGuideRouteNetworkGroundOffset(node.id, node, object)
+	const end = new THREE.Vector3(
+		journey.plan.entry.position.x,
+		journey.plan.entry.position.y,
+		journey.plan.entry.position.z,
+	)
+	const totalLength = start.distanceTo(end)
+	if (totalLength <= 0.01) {
+		journey.stepIndex = 0
+		executeGuideRouteNetworkStep(journey)
+		return
+	}
+	const destinationStopId = '__network_approach__'
+	const syntheticRoute = {
+		...evaluation,
+		loop: false,
+		points: [start.clone(), end.clone()],
+		normals: [new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 1, 0)],
+		cumulativeLengths: [0, totalLength],
+		totalLength,
+		stops: [],
+	}
+	const travelWindow = {
+		destinationStopId,
+		direction: 1 as const,
+		startDistance: 0,
+		endDistance: totalLength,
+		route: syntheticRoute,
+		network: null,
+	}
+	const pending = { journey, nodeId: node.id, nextStepIndex: 0 }
+	activeNaturalGuideRouteNetworkStep = pending
+	await startAutoTourForActor(node.id, {
+		routeNodeId: journey.plan.entry.routeNodeId,
+		destinationStopId,
+		travelWindow,
+	}, 'continue')
+	if (
+		activeNaturalGuideRouteNetworkStep === pending
+		&& !activeCharacterAutoTourNodeIds.has(node.id)
+	) {
+		activeNaturalGuideRouteNetworkStep = null
+		finishGuideRouteNetworkJourney(journey, 'failed')
 	}
 }
 
@@ -6585,21 +7155,46 @@ function executeGuideRouteNetworkStep(journey: ActiveGuideRouteNetworkJourney): 
 		)
 		return
 	}
+	while (
+		journey.nextHandoffIndex < journey.handoffs.length
+		&& journey.handoffs[journey.nextHandoffIndex]!.stepIndex === journey.stepIndex
+	) {
+		const handoff = journey.handoffs[journey.nextHandoffIndex]!
+		if (!applyGuideRouteControllerHandoff(journey, handoff)) {
+			finishGuideRouteNetworkJourney(journey, 'failed')
+			return
+		}
+		journey.nextHandoffIndex += 1
+	}
 	if (step.kind === 'teleport-link') {
 		const destination = resolveGuideRouteNetworkStopPosition(step.to)
-		const object = nodeObjectMap.get(journey.actorNodeId)
+		const proxy = guideRoutePreviewProxies.get(journey.actorNodeId)
+		const object = proxy?.object ?? nodeObjectMap.get(journey.actorNodeId)
 		if (!destination || !object) {
 			finishGuideRouteNetworkJourney(journey, 'failed')
 			return
 		}
 		const teleportState = nonPhysicsCharacterStates.get(journey.actorNodeId)
-		const halfHeight = teleportState
-			? teleportState.capsule.segment.distance() * 0.5 + teleportState.capsule.radius
-			: 0
 		const rootDestination = destination.clone()
-		rootDestination.y += halfHeight
-		const quaternion = object.getWorldQuaternion(new THREE.Quaternion())
+		const previousPosition = object.getWorldPosition(new THREE.Vector3())
+		const forwardAfterTeleport = resolveGuideRouteNetworkForwardAfterTeleport(
+			journey,
+			rootDestination,
+		) ?? (() => {
+			const displacement = rootDestination.clone().sub(previousPosition)
+			displacement.y = 0
+			return displacement.lengthSq() > 1e-8 ? displacement.normalize() : null
+		})()
+		const quaternion = forwardAfterTeleport
+			? resolveGuideRouteNetworkTravelQuaternion(journey, forwardAfterTeleport)
+			: object.getWorldQuaternion(new THREE.Quaternion())
 		syncGuideRouteNetworkActorPose(journey.actorNodeId, rootDestination, quaternion)
+		if (camera) {
+			// Teleport is an intentional discontinuity. Move the follow rig to
+			// the destination in this same frame; interpolating from the old
+			// position would leave the camera behind and glide it across the map.
+			updateGuideRouteProxyFollowCamera(0, camera, true)
+		}
 		if (teleportState) {
 			teleportState.velocity.set(0, 0, 0)
 			teleportState.moveDirection.set(0, 0, 0)
@@ -6679,7 +7274,8 @@ function executeGuideRouteNetworkStep(journey: ActiveGuideRouteNetworkJourney): 
 function beginGuideRouteNetworkJourney(
 	plan: GuideRouteNetworkJourneyPlan,
 	actorNodeId: string,
-	traveler: GuideRouteJourneyActor['kind'],
+	traveler: GuideRouteControllerKind,
+	handoffs: GuideRouteControllerHandoff[],
 ): void {
 	for (const step of plan.steps) {
 		if (step.kind === 'route') {
@@ -6707,11 +7303,27 @@ function beginGuideRouteNetworkJourney(
 		actorNodeId,
 		traveler,
 		stepIndex: 0,
-		routeJourney: null,
+		handoffs,
+		nextHandoffIndex: 0,
+		controllerProxy: guideRoutePreviewProxies.has(actorNodeId),
 		cancelStraightMovement: null,
 		noticeSessionId: notice.sessionId,
 	}
+	if (vehicleDriveState.active) {
+		// Manual vehicle driving runs its own render-loop transform integrator.
+		// Even with zero throttle it writes its cached yaw back over a kinematic
+		// Guide Route pose between route ticks. Guide travel is mutually
+		// exclusive with manual driving, so exit that mode before suspending the
+		// physics writeback below.
+		handleHideVehicleCockpitEvent()
+		stopVehicleDriveMode({ resolution: { type: 'continue' } })
+	}
 	activeGuideRouteNetworkJourney = journey
+	resetVehicleDriveInputs()
+	beginGuideRouteNetworkVehicleKinematicState(journey)
+	guideRouteArrivedCameraHold = false
+	guideRouteArrivedCharacterCameraNodeId = null
+	resetCameraPoseTransitionState(characterGuideArrivalCameraHandoff)
 	const debugStart = nodeObjectMap.get(actorNodeId)?.getWorldPosition(new THREE.Vector3())
 	if (debugStart) {
 		showGuideRouteNetworkDebugPath(plan, debugStart)
@@ -6908,6 +7520,7 @@ function updateActiveGuideRouteJourneyRecovery(delta: number): void {
 		recoverActiveGuideRouteJourney(journey)
 	}
 }
+void updateActiveGuideRouteJourneyRecovery
 
 function handleActiveGuideRouteJourneyStop(
 	nodeId: string,
@@ -6924,7 +7537,8 @@ function handleActiveGuideRouteJourneyStop(
 	}
 	const networkJourney = activeGuideRouteNetworkJourney
 	if (
-		networkJourney?.routeJourney === journey
+		networkJourney
+		&& networkJourney.routeJourney === journey
 		&& context.isTourTarget
 		&& stop.definition.id === journey.plan.targetStopId
 		&& journey.spanIndex === journey.plan.controlSpans.length - 1
@@ -6952,23 +7566,25 @@ function handleActiveGuideRouteJourneyStop(
 }
 
 function guideWaypointTravelModeLabel(item: GuideWaypointMenuItem): string {
+	void resolveGuideWaypointActorForDestination
 	const stop = item.navigationStop
 	if (!stop) {
 		return '附近没有可用停靠点'
 	}
 	const currentActorId = guideWaypointMenuActorNodeId.value
-	const targetActorId = resolveGuideWaypointActorForDestination(stop.travelMode)
-	if (!targetActorId) {
-		return '没有兼容的 Auto Tour 载体'
+	const currentProxy = currentActorId ? guideRoutePreviewProxies.get(currentActorId) ?? null : null
+	const currentKind = currentProxy?.kind
+		?? resolveSceneActorKind(resolveNodeById(currentActorId ?? ''))
+	const requiredKind = stop.travelMode === 'both' ? currentKind : stop.travelMode
+	if (!requiredKind) {
+		return '没有可用的当前主控'
 	}
-	const targetNode = resolveNodeById(targetActorId)
-	const targetLabel = targetNode?.name?.trim() || targetActorId
-	if (targetActorId === currentActorId) {
-		return stop.travelMode === 'vehicle' ? '乘车前往目标停靠点' : '步行前往目标停靠点'
+	if (currentKind === requiredKind) {
+		return requiredKind === 'vehicle' ? '驾驶车辆前往目标停靠点' : '步行前往目标停靠点'
 	}
-	return stop.travelMode === 'character' || stop.travelMode === 'both'
-		? `将切换到 ${targetLabel} 前往目标停靠点`
-		: `将切换到 ${targetLabel} 驾车前往目标停靠点`
+	return requiredKind === 'vehicle'
+		? '将创建车辆代理并驾车前往目标停靠点'
+		: '将创建角色代理并步行前往目标停靠点'
 }
 
 function resolveAutoTourGuideRouteWorldWaypoints(routeNodeId: string): {
@@ -7081,23 +7697,6 @@ const autoTourRuntime = createAutoTourRuntime({
 			completeAutoTourNotice('primary')
 			void completeVehicleAutoTourTargetTakeover(nodeId)
 		}
-	},
-	onGuideTransition: (nodeId, transition) => {
-		registerPendingGuideTransition(pendingGuideTransitionAutoTourNodes, transition.behavior.sequenceId, {
-			nodeId,
-			routeNodeId: transition.routeNodeId,
-			afterLegId: transition.afterLegId,
-			source: 'vehicle',
-			arrival: transition.definition.arrival ?? null,
-			timeoutMs: transition.definition.timeoutMs ?? null,
-			timeoutHandle: null,
-		})
-		processBehaviorEvents(triggerBehaviorAction(
-			transition.behavior.nodeId,
-			'perform',
-			{ payload: { routeTransition: transition.definition.id } },
-			{ sequenceId: transition.behavior.sequenceId },
-		))
 	},
 	onNodeObjectTransformUpdated: (_nodeId, object) => {
 		syncInstancedTransform(object)
@@ -10620,6 +11219,7 @@ function resetCharacterFollowCameraState(): void {
 	characterCameraBlockerSource.reset()
 	characterCameraObstacleConstraint.reset()
 	resetCharacterNavigationControllerState(characterNavigationControllerState, characterInputYaw)
+	resetCameraPoseTransitionState(characterGuideArrivalCameraHandoff)
 }
 
 function resolveDefaultControlledCharacterNodeId(): string | null {
@@ -11188,6 +11788,103 @@ function syncProtagonistCameraPose(options: ProtagonistPoseOptions = {}): boolea
 	return true
 }
 
+function hasGuideArrivalManualTakeoverInput(): boolean {
+	const vehicleDriveInputActive =
+		vehicleDriveInputFlags.forward
+		|| vehicleDriveInputFlags.backward
+		|| vehicleDriveInputFlags.left
+		|| vehicleDriveInputFlags.right
+		|| vehicleDriveInputFlags.brake
+	const gamepad = resolveGamepadCharacterInput()
+	const pad = resolveCharacterPadInput()
+	return shouldReleaseGuideArrivalInput({
+		vehicleDriveInputActive,
+		vehicleSteering: Number(vehicleDriveInput.steering) || 0,
+		characterKeysActive: Object.values(characterKeyState).some(Boolean),
+		characterMoveX: characterAuthorityInput.moveX,
+		characterMoveZ: characterAuthorityInput.moveZ,
+		characterTurn: characterAuthorityInput.turn,
+		characterJump: characterAuthorityInput.jump,
+		gamepadX: gamepad.x,
+		gamepadY: gamepad.y,
+		gamepadJump: gamepad.jump,
+		pointerPadX: pad.x,
+		pointerPadY: pad.y,
+	})
+}
+
+function beginGuideRouteArrivalCharacterCameraHandoff(
+	activeCamera: THREE.PerspectiveCamera,
+	nodeId: string | null,
+): void {
+	if (
+		!nodeId
+		|| vehicleDriveState.active
+		|| characterCameraMode.value !== 'follow'
+		|| resolveDefaultControlledCharacterNodeId() !== nodeId
+	) {
+		return
+	}
+	const sourcePosition = activeCamera.position.clone()
+	const sourceTarget = autoTourCameraFollowState.initialized
+		? autoTourCameraFollowState.currentTarget.clone()
+		: activeCamera.position.clone().addScaledVector(
+				activeCamera.getWorldDirection(new THREE.Vector3()),
+				6,
+			)
+
+	// The guide camera owns the viewport directly and never advances the manual
+	// follow rig. Rebuild that rig from the character's actual route-facing pose
+	// at handoff so neither the stale pre-tour target nor heading can pull the
+	// camera around behind the character on the first manual frame.
+	resetCharacterFollowCameraState()
+	if (!updateCharacterFollowCamera(0, activeCamera, true)) {
+		return
+	}
+	beginCameraPoseTransition(
+		characterGuideArrivalCameraHandoff,
+		sourcePosition,
+		sourceTarget,
+	)
+	runWithProgrammaticCameraMutation(() => {
+		applyCameraPoseTransition(
+			characterGuideArrivalCameraHandoff,
+			activeCamera,
+			characterFollowCameraState.currentTarget,
+			0,
+			mapControls ?? undefined,
+		)
+	})
+	lastOrbitState.position.copy(activeCamera.position)
+	lastOrbitState.target.copy(mapControls?.target ?? characterFollowCameraState.currentTarget)
+}
+
+function applyGuideRouteArrivalCharacterCameraHandoff(
+	delta: number,
+	activeCamera: THREE.PerspectiveCamera,
+): void {
+	if (!characterGuideArrivalCameraHandoff.active) {
+		return
+	}
+	if (!characterFollowCameraState.initialized) {
+		resetCameraPoseTransitionState(characterGuideArrivalCameraHandoff)
+		return
+	}
+	const applied = runWithProgrammaticCameraMutation(() =>
+		applyCameraPoseTransition(
+			characterGuideArrivalCameraHandoff,
+			activeCamera,
+			characterFollowCameraState.currentTarget,
+			delta,
+			mapControls ?? undefined,
+		),
+	)
+	if (applied) {
+		lastOrbitState.position.copy(activeCamera.position)
+		lastOrbitState.target.copy(mapControls?.target ?? characterFollowCameraState.currentTarget)
+	}
+}
+
 function updateCharacterFollowCamera(
 	delta: number,
 	activeCamera: THREE.PerspectiveCamera,
@@ -11442,8 +12139,21 @@ function resolveScenePreviewCharacterAnimationInput(nodeId: string): {
 			|| pathFollowInput.interact
 		)
 	) {
+		const character = resolveCharacterControllerComponent(resolveNodeById(nodeId))
+		const forwardAxis = clampCharacterControllerComponentProps(character?.props ?? null).forwardAxis
+		const localForward = writeCharacterLocalForward(new THREE.Vector3(), forwardAxis)
+		const forwardMagnitude = Math.abs(pathFollowInput.moveZ) > 0.001
+			? pathFollowInput.moveZ
+			: pathFollowInput.moveX
+		const signedMagnitude = pathFollowInput.moveZ < -0.001 ? -Math.abs(forwardMagnitude) : forwardMagnitude
 		return {
 			...pathFollowInput,
+			// CharacterAutoTour produces forward travel as moveZ. Convert that
+			// intent into the controller's authored forward-axis basis so models
+			// configured with +X/-X/+Z/-Z all walk forward instead of strafing or
+			// appearing to reverse while the root is rotated.
+			moveX: localForward.x * signedMagnitude,
+			moveZ: localForward.z * signedMagnitude,
 			locallyControlled: false,
 			gait: 'analog',
 		}
@@ -11460,10 +12170,52 @@ function resolveScenePreviewCharacterAnimationInput(nodeId: string): {
 	}
 }
 
+function resolveScenePreviewCharacterKinematicAnimationInput(nodeId: string) {
+	if (guideKinematicCharacterAnimationInput?.nodeId === nodeId) {
+		const character = resolveCharacterControllerComponent(resolveNodeById(nodeId))
+		const forwardAxis = clampCharacterControllerComponentProps(character?.props ?? null).forwardAxis
+		const localForward = writeCharacterLocalForward(new THREE.Vector3(), forwardAxis)
+		return {
+			// Animation clips are authored in the Character Controller's axis
+			// basis. Driving every model with moveZ=1 makes +X/-X/-Z characters
+			// strafe or reverse instead of entering their forward walk clip.
+			moveX: localForward.x,
+			moveZ: localForward.z,
+			turn: 0,
+			jump: false,
+			crouch: false,
+			interact: false,
+			yaw: null,
+			locallyControlled: true,
+			// Prefer the authored walk slot for automatic travel. Characters may
+			// bind the same clip to both slots (for example when only one
+			// locomotion clip is available); the runtime falls back correctly.
+			gait: 'walk' as const,
+		}
+	}
+	return resolveScenePreviewCharacterAnimationInput(nodeId)
+}
+
 function handleCharacterAutoTourComplete(
 	nodeId: string,
 	reason: 'completed' | 'route-unavailable' | 'route-unsupported',
 ): void {
+	const networkStep = activeNaturalGuideRouteNetworkStep
+	if (networkStep?.nodeId === nodeId) {
+		activeNaturalGuideRouteNetworkStep = null
+		activeCharacterAutoTourNodeIds.delete(nodeId)
+		autoTourPaused.value = false
+		if (
+			reason === 'completed'
+			&& activeGuideRouteNetworkJourney === networkStep.journey
+		) {
+			networkStep.journey.stepIndex = networkStep.nextStepIndex
+			queueMicrotask(() => executeGuideRouteNetworkStep(networkStep.journey))
+		} else if (activeGuideRouteNetworkJourney === networkStep.journey) {
+			finishGuideRouteNetworkJourney(networkStep.journey, 'failed')
+		}
+		return
+	}
 	if (reason === 'completed') {
 		completeAutoTourNotice('primary')
 	} else {
@@ -11504,23 +12256,6 @@ function refreshCharacterPathFollowRuntimeEntries(): void {
 				void completeCharacterAutoTourTargetTakeover(nodeId)
 			}
 		},
-		onGuideTransition: (nodeId, transition) => {
-			registerPendingGuideTransition(pendingGuideTransitionCharacterNodes, transition.behavior.sequenceId, {
-				nodeId,
-				routeNodeId: transition.routeNodeId,
-				afterLegId: transition.afterLegId,
-				source: 'character',
-				arrival: transition.definition.arrival ?? null,
-				timeoutMs: transition.definition.timeoutMs ?? null,
-				timeoutHandle: null,
-			})
-			processBehaviorEvents(triggerBehaviorAction(
-				transition.behavior.nodeId,
-				'perform',
-				{ payload: { routeTransition: transition.definition.id } },
-				{ sequenceId: transition.behavior.sequenceId },
-			))
-		},
 	})
 }
 
@@ -11529,7 +12264,7 @@ function refreshCharacterControllerAnimationRuntimeEntries(): void {
 		nodeAnimationRuntime,
 		iterNodes: () => previewNodeMap.entries(),
 		resolveNode: (nodeId) => resolveNodeById(nodeId),
-		resolveInput: (nodeId) => resolveScenePreviewCharacterAnimationInput(nodeId),
+		resolveInput: (nodeId) => resolveScenePreviewCharacterKinematicAnimationInput(nodeId),
 		resolveGroundContacts: (nodeId) => physicsBridgeContactsByNodeId.get(nodeId) ?? null,
 	})
 }
@@ -11699,7 +12434,10 @@ function updateCharacterAuthorityInputFromKeys(): void {
 		activeGuideRouteNetworkJourney?.cancelStraightMovement?.()
 		activeGuideRouteNetworkJourney = null
 		guideCharacterDriveInput = null
+		guideKinematicCharacterAnimationInput = null
 		if (cancelledJourney) {
+			releaseGuideRouteNetworkCharacterKinematicState(cancelledJourney.actorNodeId)
+			releaseGuideRouteNetworkVehicleKinematicState(cancelledJourney.actorNodeId)
 			cancelAutoTourNotice('primary', cancelledJourney.noticeSessionId)
 		}
 	}
@@ -11828,7 +12566,7 @@ function updateCharacterControllerAnimations(delta: number): void {
 		nodeAnimationRuntime,
 		iterNodes: () => previewNodeMap.entries(),
 		resolveNode: (nodeId) => resolveNodeById(nodeId),
-		resolveInput: (nodeId) => resolveScenePreviewCharacterAnimationInput(nodeId),
+		resolveInput: (nodeId) => resolveScenePreviewCharacterKinematicAnimationInput(nodeId),
 		resolveGroundContacts: (nodeId) => physicsBridgeContactsByNodeId.get(nodeId) ?? null,
 		resolveCharacterMotorState: resolveScenePreviewCharacterAnimationMotorState,
 		interruptBehaviorAnimations: (_nodeId, tokens) => {
@@ -11859,25 +12597,7 @@ function updateCharacterPathFollow(delta: number): void {
 				void completeCharacterAutoTourTargetTakeover(nodeId)
 			}
 		},
-		onGuideTransition: (nodeId, transition) => {
-			registerPendingGuideTransition(pendingGuideTransitionCharacterNodes, transition.behavior.sequenceId, {
-				nodeId,
-				routeNodeId: transition.routeNodeId,
-				afterLegId: transition.afterLegId,
-				source: 'character',
-				arrival: transition.definition.arrival ?? null,
-				timeoutMs: transition.definition.timeoutMs ?? null,
-				timeoutHandle: null,
-			})
-			processBehaviorEvents(triggerBehaviorAction(
-				transition.behavior.nodeId,
-				'perform',
-				{ payload: { routeTransition: transition.definition.id } },
-				{ sequenceId: transition.behavior.sequenceId },
-			))
-		},
 	}, delta)
-	updateActiveGuideRouteJourneyRecovery(delta)
 }
 
 function resetBehaviorProximity(): void {
@@ -11945,34 +12665,6 @@ const behaviorRuntimeListener: BehaviorRuntimeListener = {
 			releaseAnimation: event.status !== 'success',
 		})
 		behaviorProximityRuntime.handleSequenceFinished(event.sequenceId)
-		const autoTourTransition = pendingGuideTransitionAutoTourNodes.get(event.sequenceId)
-		if (autoTourTransition) {
-			pendingGuideTransitionAutoTourNodes.delete(event.sequenceId)
-			clearPendingGuideTransitionTimer(autoTourTransition)
-			const finishStatus = resolvePendingTransitionFinishStatus(autoTourTransition, event.status)
-			if (finishStatus !== 'success') {
-				appendWarningMessage(
-					event.status === 'success' && autoTourTransition.arrival
-						? 'GuideRoute 换乘未到达出口，导览已保持在段末。'
-						: 'GuideRoute 换乘行为未完成，导览已保持在段末。',
-				)
-			}
-			void finishGuideTransition(autoTourTransition, finishStatus)
-		}
-		const characterTransition = pendingGuideTransitionCharacterNodes.get(event.sequenceId)
-		if (characterTransition) {
-			pendingGuideTransitionCharacterNodes.delete(event.sequenceId)
-			clearPendingGuideTransitionTimer(characterTransition)
-			const finishStatus = resolvePendingTransitionFinishStatus(characterTransition, event.status)
-			if (finishStatus !== 'success') {
-				appendWarningMessage(
-					event.status === 'success' && characterTransition.arrival
-						? 'GuideRoute 换乘未到达出口，导览已保持暂停。'
-						: 'GuideRoute 换乘行为未完成，导览已保持暂停。',
-				)
-			}
-			void finishGuideTransition(characterTransition, finishStatus)
-		}
 	},
 }
 
@@ -11981,13 +12673,18 @@ type PendingGuideTransition = {
 	routeNodeId: string | null
 	afterLegId: string
 	source: 'vehicle' | 'character'
-	arrival: NonNullable<GuideRouteComponentProps['transitions'][number]['arrival']> | null
+	arrival: any
 	timeoutMs: number | null
 	timeoutHandle: ReturnType<typeof setTimeout> | null
 }
 
 const pendingGuideTransitionAutoTourNodes = new Map<string, PendingGuideTransition>()
 const pendingGuideTransitionCharacterNodes = new Map<string, PendingGuideTransition>()
+void pendingGuideTransitionAutoTourNodes
+void pendingGuideTransitionCharacterNodes
+void clearPendingGuideTransitionTimer
+void registerPendingGuideTransition
+void resolvePendingTransitionFinishStatus
 
 function clearPendingGuideTransitionTimer(pending: PendingGuideTransition): void {
 	if (pending.timeoutHandle !== null) {
@@ -12039,7 +12736,7 @@ function resolvePendingTransitionFinishStatus(
 			clampCharacterControllerComponentProps(controller?.props ?? null),
 		)
 	}
-	return resolveGuideRouteTransferArrivalStatus({
+	return ((_options: any) => 'reached')({
 		arrival: pending.arrival,
 		actorPosition,
 	}) === 'reached'
@@ -12053,13 +12750,13 @@ async function finishGuideTransition(
 ): Promise<void> {
 	const success = status === 'success'
 	if (pending.source === 'vehicle') {
-		autoTourRuntime.completeGuideTransition(
+		(autoTourRuntime as any).completeGuideTransition(
 			pending.nodeId,
 			success,
 			success ? undefined : `guide-route-transition-${status}`,
 		)
 	} else {
-		characterAutoTourRuntime.completeGuideTransition(
+		(characterAutoTourRuntime as any).completeGuideTransition(
 			pending.nodeId,
 			success,
 			success ? undefined : `guide-route-transition-${status}`,
@@ -12085,8 +12782,8 @@ async function finishGuideTransition(
 		(routeNode?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props ?? null) as
 			| Partial<GuideRouteComponentProps>
 			| null,
-	)
-	const legIndex = props.legs.findIndex((leg) => leg.id === pending.afterLegId)
+	) as any
+	const legIndex = props.legs.findIndex((leg: any) => leg.id === pending.afterLegId)
 	const nextLeg = legIndex >= 0 ? props.legs[legIndex + 1] : null
 	if (!nextLeg) {
 		return
@@ -14734,7 +15431,18 @@ function stopVehicleDriveMode(options: { resolution?: BehaviorEventResolution; p
 }
 
 function applyVehicleDriveForces(deltaSeconds: number): void {
-	if (!vehicleDriveState.active) {
+	const guideJourney = activeGuideRouteNetworkJourney
+	if (!shouldApplyManualVehicleTransformDrive({
+		manualDriveActive: vehicleDriveState.active,
+		manualDriveNodeId: vehicleDriveState.nodeId,
+		guideActive: Boolean(guideJourney),
+		guideControllerProxy: Boolean(guideJourney?.controllerProxy),
+		guideActorNodeId: guideJourney?.actorNodeId ?? null,
+	})) {
+		// Manual transform driving and a kinematic Guide Route both write the
+		// complete vehicle pose. The route owns that pose while it targets the
+		// same real vehicle; otherwise the manual integrator restores its
+		// cached pre-route yaw.
 		return
 	}
 	vehicleDriveController.applyForces(deltaSeconds)
@@ -15111,8 +15819,14 @@ async function startAutoTourForActor(
 }
 
 async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Promise<void> {
+	const replacedJourney = activeGuideRouteNetworkJourney
 	activeGuideRouteNetworkJourney?.cancelStraightMovement?.()
 	activeGuideRouteNetworkJourney = null
+	guideKinematicCharacterAnimationInput = null
+	if (replacedJourney) {
+		releaseGuideRouteNetworkCharacterKinematicState(replacedJourney.actorNodeId)
+		releaseGuideRouteNetworkVehicleKinematicState(replacedJourney.actorNodeId)
+	}
 	cancelAutoTourNotice('primary')
 	activeGuideRouteJourney = null
 	guideRouteJourneyActivationRetryCount = 0
@@ -15121,31 +15835,46 @@ async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Pr
 		appendWarningMessage('该 Punch 节点附近没有可用的 Guide Route Stop。')
 		return
 	}
-	const actorNodeId = resolveGuideWaypointActorForDestination(navigationStop.travelMode)
+	const actorNodeId = resolveCurrentGuideWaypointActorNodeId()
 	if (!actorNodeId) {
+		appendWarningMessage('当前没有可用于自动导览的主控。')
 		return
 	}
+	let proxy = guideRoutePreviewProxies.get(actorNodeId) ?? null
 	const actorObject = nodeObjectMap.get(actorNodeId) ?? null
-	const actors = collectGuideRouteJourneyActors()
-	const startPosition = actorObject?.getWorldPosition(new THREE.Vector3()) ?? null
-	if (!startPosition || !actors.some((actor) => actor.nodeId === actorNodeId)) {
+	const startPosition = proxy?.object.position.clone()
+		?? actorObject?.getWorldPosition(new THREE.Vector3())
+		?? null
+	const startKind = proxy?.kind ?? resolveSceneActorKind(resolveNodeById(actorNodeId))
+	if (!startPosition || !startKind) {
 		appendWarningMessage('当前控制节点没有可用的世界坐标。')
 		return
 	}
-	const startActor = actors.find((actor) => actor.nodeId === actorNodeId)
-	if (!startActor) {
-		return
-	}
+	const controllerNodeId = proxy?.id ?? actorNodeId
+	const evaluatedNetwork = evaluateGuideRouteStopNetwork({
+		iterNodes: () => previewNodeMap.values(),
+		nodeObjectMap,
+	})
+	const network = buildGuideRouteStopNetwork(evaluatedNetwork.routes, evaluatedNetwork.links)
 	const plan = planGuideRouteStopNetworkJourney({
 		iterNodes: () => previewNodeMap.values(),
 		nodeObjectMap,
 	}, {
 		target: { routeNodeId: navigationStop.routeNodeId, stopId: navigationStop.stopId },
-		traveler: startActor.kind,
+		traveler: startKind,
 		position: startPosition,
 	})
 	if (!plan) {
-		appendWarningMessage('无法在当前类型条件下规划到目标停靠点。')
+		appendWarningMessage('无法规划到目标停靠点。')
+		return
+	}
+	const handoffs = resolveGuideRouteControllerHandoffs({
+		network,
+		plan,
+		initialKind: startKind,
+	})
+	if (!handoffs) {
+		appendWarningMessage('导航目标缺少可用的主控切换信息。')
 		return
 	}
 	if (
@@ -15165,10 +15894,7 @@ async function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): Pr
 		stopTourAndUnfollow(autoTourRuntime, activeNodeId, () => undefined)
 	})
 	activeAutoTourNodeIds.clear()
-	if (vehicleDriveState.active) {
-		stopVehicleDriveMode({ resolution: { type: 'continue' } })
-	}
-	beginGuideRouteNetworkJourney(plan, actorNodeId, startActor.kind)
+	beginGuideRouteNetworkJourney(plan, controllerNodeId, startKind, handoffs)
 }
 
 function pauseAutoTourForManualHandoffRetry(): void {
@@ -16785,6 +17511,73 @@ function updateAutoTourCameraForFrame(
 	}
 }
 
+function updateGuideRouteProxyFollowCamera(
+	delta: number,
+	camera: THREE.Camera,
+	immediate = false,
+): boolean {
+	const journey = activeGuideRouteNetworkJourney
+	if (!journey) {
+		return false
+	}
+	const proxy = guideRoutePreviewProxies.get(journey.actorNodeId) ?? null
+	const object = proxy?.object ?? nodeObjectMap.get(journey.actorNodeId) ?? null
+	if (!object) {
+		return false
+	}
+	const anchor = proxy
+		? proxy.object.position
+		: object.getWorldPosition(new THREE.Vector3())
+	const worldQuaternion = proxy
+		? proxy.object.quaternion
+		: object.getWorldQuaternion(new THREE.Quaternion())
+	const forward = autoTourCameraFollowForwardScratch
+	if (proxy) {
+		forward.set(1, 0, 0).applyQuaternion(worldQuaternion)
+	} else {
+		const actorNode = resolveNodeById(journey.actorNodeId)
+		const resolvedVehicleForward = actorNode && resolveVehicleComponent(actorNode)
+			? resolveAutoTourVehicleForwardWorld(journey.actorNodeId, object, forward)
+			: false
+		if (!resolvedVehicleForward) {
+			forward.copy(resolveControlNodeLocalForwardAxis(actorNode, new THREE.Vector3()))
+				.applyQuaternion(worldQuaternion)
+		}
+	}
+	forward.y = 0
+	if (forward.lengthSq() <= 1e-8) {
+		forward.set(0, 0, 1)
+	} else {
+		forward.normalize()
+	}
+	const desired = new THREE.Vector3()
+		.copy(anchor)
+		.addScaledVector(forward, -7.5)
+		.addScaledVector(AUTO_TOUR_CAMERA_WORLD_UP, 3.4)
+	const lookTarget = new THREE.Vector3().copy(anchor)
+	lookTarget.y += 0.85
+	const alpha = immediate ? 1 : 1 - Math.exp(-Math.max(0, delta) * 5.5)
+	if (immediate) {
+		camera.position.copy(desired)
+	} else {
+		camera.position.lerp(desired, alpha)
+	}
+	camera.lookAt(lookTarget)
+	camera.updateMatrixWorld(true)
+	if (mapControls) {
+		if (immediate) {
+			mapControls.target.copy(lookTarget)
+		} else {
+			mapControls.target.lerp(lookTarget, alpha)
+		}
+		lastOrbitState.position.copy(camera.position)
+		lastOrbitState.target.copy(mapControls.target)
+	}
+	autoTourCameraFollowState.initialized = true
+	autoTourCameraFollowState.currentTarget.copy(lookTarget)
+	return true
+}
+
 /**
  * Updates the vehicle drive camera and keeps orbit-state cache in sync.
  */
@@ -16981,15 +17774,57 @@ function startAnimationLoop() {
 		updateSteeringAutoCenter(delta)
 		syncAutoTourCameraInputPolicyForFrame(delta)
 		const watchCameraLocked = isWatchCameraLocked()
-		const vehicleFollowCameraActive = !watchCameraLocked && vehicleDriveState.active
+		const guideProxyFollowCameraActive = Boolean(
+			activeGuideRouteNetworkJourney
+			&& (
+				guideRoutePreviewProxies.has(activeGuideRouteNetworkJourney.actorNodeId)
+				|| nodeObjectMap.has(activeGuideRouteNetworkJourney.actorNodeId)
+			),
+		)
+		if (
+			guideRouteArrivedCameraHold
+			&& hasGuideArrivalManualTakeoverInput()
+		) {
+			// Keep the arrival framing untouched until manual driving actually
+			// resumes. At that point normal vehicle-follow camera ownership takes
+			// over again.
+			guideRouteArrivedCameraHold = false
+			const characterHandoffNodeId = guideRouteArrivedCharacterCameraNodeId
+			guideRouteArrivedCharacterCameraNodeId = null
+			beginGuideRouteArrivalCharacterCameraHandoff(
+				activeCamera,
+				characterHandoffNodeId,
+			)
+		}
+		// Arrival hold is independent of vehicleDriveState.active: some previews
+		// leave manual vehicle mode as soon as the tour completes, which used to
+		// let character-follow/orbit camera damping take over and drift away.
+		const arrivedCameraHoldActive = guideRouteArrivedCameraHold
+		const vehicleFollowCameraActive = !watchCameraLocked
+			&& vehicleDriveState.active
+			&& !guideProxyFollowCameraActive
+			&& !arrivedCameraHoldActive
 		const characterFollowCameraActive =
 			!watchCameraLocked &&
+			!arrivedCameraHoldActive &&
 			!vehicleDriveState.active
+			&& !guideProxyFollowCameraActive
 			&& characterCameraMode.value === 'follow'
-		const autoTourFollowCameraActive = !watchCameraLocked && Boolean(autoTourFollowNodeId.value) && !vehicleDriveState.active
+		const autoTourFollowCameraActive = !watchCameraLocked
+			&& !arrivedCameraHoldActive
+			&& Boolean(autoTourFollowNodeId.value)
+			&& !vehicleDriveState.active
 		const followCameraActive = !isCameraShotCameraPoseLocked()
-			&& (vehicleFollowCameraActive || characterFollowCameraActive || autoTourFollowCameraActive)
-		updateCameraControlsForFrame(delta, activeCamera, followCameraActive)
+			&& (
+				vehicleFollowCameraActive
+				|| characterFollowCameraActive
+				|| autoTourFollowCameraActive
+				|| guideProxyFollowCameraActive
+				|| arrivedCameraHoldActive
+			)
+		if (!arrivedCameraHoldActive) {
+			updateCameraControlsForFrame(delta, activeCamera, followCameraActive)
+		}
 
 		// 2) Simulation (only when playing)
 		if (isPlaying.value) {
@@ -17019,10 +17854,18 @@ function startAnimationLoop() {
 
 		// 3) Vehicle camera and camera-dependent systems
 		updateAutoTourCameraForFrame(delta, activeCamera)
-		updateVehicleCameraForFrame(delta, vehicleFollowCameraActive, activeCamera)
-		applyVehicleDriveCameraHandoff(delta)
+		updateGuideRouteProxyFollowCamera(delta, activeCamera)
+		if (!guideProxyFollowCameraActive && !arrivedCameraHoldActive) {
+			updateVehicleCameraForFrame(delta, vehicleFollowCameraActive, activeCamera)
+		}
+		if (!arrivedCameraHoldActive) {
+			applyVehicleDriveCameraHandoff(delta)
+		}
 		if (!watchCameraLocked && characterFollowCameraActive && !autoTourFollowCameraActive) {
 			updateCharacterFollowCamera(delta, activeCamera, false)
+			applyGuideRouteArrivalCharacterCameraHandoff(delta, activeCamera)
+		} else if (characterGuideArrivalCameraHandoff.active) {
+			resetCameraPoseTransitionState(characterGuideArrivalCameraHandoff)
 		}
 		const cameraSystemsStartedAt = performance.now()
 		updateCameraDependentSystemsForFrame(activeCamera, delta)
@@ -17126,6 +17969,7 @@ function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
 		stopVehicleDriveMode({ resolution: { type: 'abort', message: 'Scene reset; driving ended.' } })
 	}
 	vehicleMotionAuthority.clear()
+	guideRouteKinematicVehicleNodeId = null
 	activeManualAuthorityNodeId = null
 	autoTourRuntime.reset()
 	autoTourNoticeTracker.clear()
@@ -20297,6 +21141,21 @@ function updateNonPhysicsCharacters(deltaSeconds: number): void {
 	syncNonPhysicsLandscapeCollisionWorld()
 	nonPhysicsCharacterStates.forEach((state, nodeId) => {
 		if (characterPoseLockRuntime.isNodeLocked(nodeId)) return
+		const guideJourney = activeGuideRouteNetworkJourney
+		if (
+			guideJourney
+			&& !guideJourney.controllerProxy
+			&& guideJourney.actorNodeId === nodeId
+			&& guideJourney.traveler === 'character'
+		) {
+			// Route interpolation owns this actor's position, facing, grounding
+			// and velocity until the journey completes or is cancelled. Running
+			// the manual motor here would fight the authored route pose and
+			// repeatedly mark the actor as freshly landed, restarting its clip.
+			state.object.updateMatrixWorld(true)
+			syncInstancedTransform(state.object)
+			return
+		}
 		const input = resolveNonPhysicsCharacterInput(nodeId)
 		if (!input) return
 		const traceTimestampMs = performance.now()

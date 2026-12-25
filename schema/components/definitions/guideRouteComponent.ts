@@ -20,13 +20,8 @@ export type GuideRouteSpeedProfile = {
   lateralAccelLimitMps2: number
 }
 
-export type GuideRouteBehaviorRef = {
-  nodeId: string
-  sequenceId: string
-}
-
 export type GuideRoutePathAnchor = Vector3Like & {
-  /** Stable identity used by stops and editor handles. */
+  /** Stable identity used by Stops and editor handles. */
   id?: string
 }
 
@@ -43,9 +38,11 @@ export type GuideRouteBranchOrigin = {
 
 export type GuideRouteStopConnectionKind = 'physical' | 'teleport'
 
-export type GuideRouteConnectionEndpoint =
-  | { kind: 'stop'; routeNodeId: string; stopId: string }
-  | { kind: 'path-anchor'; routeNodeId: string; legId: string; anchorId: string }
+export type GuideRouteConnectionEndpoint = {
+  kind: 'stop'
+  routeNodeId: string
+  stopId: string
+}
 
 /**
  * A bidirectional transfer owned by the source route. Connections are kept on
@@ -58,13 +55,7 @@ export type GuideRouteStopConnection = {
   to: GuideRouteConnectionEndpoint
 }
 
-type GuideRouteLegBase = {
-  id: string
-  travelMode: GuideRouteTravelMode
-  speedProfile: GuideRouteSpeedProfile
-}
-
-export type GuideRoadRouteLeg = GuideRouteLegBase & {
+export type GuideProceduralRoadGeometry = {
   kind: 'road'
   providerNodeId: string
   /** Normalized road arc-length entry. startT > endT travels backward. */
@@ -75,49 +66,28 @@ export type GuideRoadRouteLeg = GuideRouteLegBase & {
   sampleSpacingM: number
 }
 
-export type GuidePathRouteLeg = GuideRouteLegBase & {
+export type GuidePathGeometry = {
   kind: 'path'
   surfaceProviderNodeId: string | null
   anchors: GuideRoutePathAnchor[]
   preserveAuthoredY: boolean
 }
 
-export type GuideRouteLeg = GuideRoadRouteLeg | GuidePathRouteLeg
+export type GuideRouteGeometry = GuideProceduralRoadGeometry | GuidePathGeometry
 
 export type GuideRouteStop = {
   id: string
   anchor: Vector3Like
-  legId: string
-  /** Links a stop on an authored path to one of that leg's control anchors. */
+  /** Links a stop on an authored path to one of the route's control anchors. */
   controlAnchorId?: string | null
-}
-
-export type GuideRouteTransferArrival = {
-  /** World-space ground position where the character must reappear after the transfer. */
-  point: Vector3Like
-  /** Horizontal/vertical acceptance radius around point, in metres. */
-  toleranceM: number
-}
-
-export type GuideRouteTransition = {
-  id: string
-  afterLegId: string
-  behavior: GuideRouteBehaviorRef
-  /**
-   * Optional arrival contract for a facility transfer (lift, warp gate, etc.).
-   * When present, the tour only resumes after the performer reports success
-   * and the actor is actually inside this radius.
-   */
-  arrival?: GuideRouteTransferArrival | null
-  /** Optional upper bound for the transfer performance. */
-  timeoutMs?: number | null
 }
 
 export interface GuideRouteComponentProps {
   loop: boolean
-  legs: GuideRouteLeg[]
+  travelMode: GuideRouteTravelMode
+  speedProfile: GuideRouteSpeedProfile
+  geometry: GuideRouteGeometry
   stops: GuideRouteStop[]
-  transitions: GuideRouteTransition[]
   /** Optional in authored literals; normalization always produces an array. */
   stopConnections?: GuideRouteStopConnection[]
   /** Set for routes maintained automatically from a procedural landscape road. */
@@ -127,6 +97,7 @@ export interface GuideRouteComponentProps {
 }
 
 export const DEFAULT_GUIDE_ROUTE_CRUISE_SPEED_MPS = 40 / 3.6
+export const DEFAULT_GUIDE_ROUTE_CHARACTER_SPEED_MPS = 1.4
 export const DEFAULT_GUIDE_ROUTE_LATERAL_ACCEL_MPS2 = 2.5
 export const DEFAULT_GUIDE_ROUTE_SAMPLE_SPACING_M = 2
 
@@ -138,18 +109,14 @@ function normalizeOptionalNodeId(value: unknown): string | null {
   return trimmed.length ? trimmed : null
 }
 
-function normalizeBehaviorRef(value: unknown): GuideRouteBehaviorRef | null {
-  const candidate = value as Partial<GuideRouteBehaviorRef> | null | undefined
-  const nodeId = normalizeOptionalNodeId(candidate?.nodeId)
-  const sequenceId = normalizeOptionalNodeId(candidate?.sequenceId)
-  return nodeId && sequenceId ? { nodeId, sequenceId } : null
-}
-
-export function clampGuideRouteTravelMode(value: unknown): GuideRouteTravelMode {
-  if (value === 'character' || value === 'both') {
+export function clampGuideRouteTravelMode(
+  value: unknown,
+  fallback: GuideRouteTravelMode = 'character',
+): GuideRouteTravelMode {
+  if (value === 'vehicle' || value === 'character' || value === 'both') {
     return value
   }
-  return 'vehicle'
+  return fallback
 }
 
 function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
@@ -160,13 +127,22 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, numeric))
 }
 
+export function clampGuideRouteVector3(value: unknown): Vector3Like {
+  const candidate = value as Partial<Vector3Like> | null | undefined
+  return {
+    x: clampNumber(candidate?.x, 0, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+    y: clampNumber(candidate?.y, 0, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+    z: clampNumber(candidate?.z, 0, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+  }
+}
+
 function normalizeSpeedProfile(
   value: unknown,
   travelMode: GuideRouteTravelMode,
 ): GuideRouteSpeedProfile {
   const candidate = value as Partial<GuideRouteSpeedProfile> | null | undefined
   const defaultSpeed = travelMode === 'character'
-    ? 1.4
+    ? DEFAULT_GUIDE_ROUTE_CHARACTER_SPEED_MPS
     : DEFAULT_GUIDE_ROUTE_CRUISE_SPEED_MPS
   return {
     cruiseSpeedMps: clampNumber(candidate?.cruiseSpeedMps, defaultSpeed, 0, 50),
@@ -179,19 +155,6 @@ function normalizeSpeedProfile(
   }
 }
 
-export function clampGuideRouteVector3(value: unknown): Vector3Like {
-  const candidate = value as Partial<Vector3Like> | null | undefined
-  return {
-    x: clampNumber(candidate?.x, 0, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
-    y: clampNumber(candidate?.y, 0, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
-    z: clampNumber(candidate?.z, 0, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
-  }
-}
-
-function normalizeLegId(value: unknown, index: number): string {
-  return normalizeOptionalNodeId(value) ?? `leg-${index + 1}`
-}
-
 function normalizePathAnchor(value: unknown, index: number): GuideRoutePathAnchor {
   const vector = clampGuideRouteVector3(value)
   const id = normalizeOptionalNodeId((value as Partial<GuideRoutePathAnchor> | null | undefined)?.id)
@@ -201,75 +164,66 @@ function normalizePathAnchor(value: unknown, index: number): GuideRoutePathAncho
   }
 }
 
-function clampGuideRouteLeg(value: unknown, index: number): GuideRouteLeg | null {
-  const candidate = value as (Partial<GuideRoadRouteLeg> & Partial<GuidePathRouteLeg>) | null | undefined
-  if (!candidate || typeof candidate !== 'object') {
+function normalizeRoadGeometry(value: Partial<GuideProceduralRoadGeometry>): GuideProceduralRoadGeometry | null {
+  const providerNodeId = normalizeOptionalNodeId(value.providerNodeId)
+  if (!providerNodeId) {
     return null
   }
-  const travelMode = clampGuideRouteTravelMode(candidate.travelMode)
-  const base = {
-    id: normalizeLegId(candidate.id, index),
-    travelMode,
-    speedProfile: normalizeSpeedProfile(candidate.speedProfile, travelMode),
-  }
-  if (candidate.kind === 'road') {
-    const providerNodeId = normalizeOptionalNodeId(candidate.providerNodeId)
-    if (!providerNodeId) {
-      return null
-    }
-    const startT = clampNumber(candidate.startT, 0, 0, 1)
-    const rawEndT = clampNumber(candidate.endT, 1, 0, 1)
-    const endT = Math.abs(rawEndT - startT) <= 1e-6
-      ? (startT >= 1 ? 0 : 1)
-      : rawEndT
-    return {
-      ...base,
-      kind: 'road',
-      providerNodeId,
-      startT,
-      endT,
-      laneOffsetM: clampNumber(candidate.laneOffsetM, 0, -50, 50),
-      sampleSpacingM: clampNumber(
-        candidate.sampleSpacingM,
-        DEFAULT_GUIDE_ROUTE_SAMPLE_SPACING_M,
-        0.5,
-        20,
-      ),
-    }
-  }
-  const rawAnchors = Array.isArray(candidate.anchors) ? candidate.anchors : []
-  const anchors = rawAnchors.map((anchor, anchorIndex) => normalizePathAnchor(anchor, anchorIndex))
+  const startT = clampNumber(value.startT, 0, 0, 1)
+  const rawEndT = clampNumber(value.endT, 1, 0, 1)
+  const endT = Math.abs(rawEndT - startT) <= 1e-6
+    ? (startT >= 1 ? 0 : 1)
+    : rawEndT
   return {
-    ...base,
-    kind: 'path',
-    surfaceProviderNodeId: normalizeOptionalNodeId(candidate.surfaceProviderNodeId),
-    anchors,
-    preserveAuthoredY: candidate.preserveAuthoredY === true,
+    kind: 'road',
+    providerNodeId,
+    startT,
+    endT,
+    laneOffsetM: clampNumber(value.laneOffsetM, 0, -50, 50),
+    sampleSpacingM: clampNumber(
+      value.sampleSpacingM,
+      DEFAULT_GUIDE_ROUTE_SAMPLE_SPACING_M,
+      0.5,
+      20,
+    ),
   }
+}
+
+function normalizePathGeometry(value: Partial<GuidePathGeometry>): GuidePathGeometry {
+  const rawAnchors = Array.isArray(value.anchors) ? value.anchors : []
+  return {
+    kind: 'path',
+    surfaceProviderNodeId: normalizeOptionalNodeId(value.surfaceProviderNodeId),
+    anchors: rawAnchors.map((anchor, index) => normalizePathAnchor(anchor, index)),
+    preserveAuthoredY: value.preserveAuthoredY === true,
+  }
+}
+
+function normalizeGeometry(value: unknown): GuideRouteGeometry {
+  const candidate = value as Partial<GuideRouteGeometry> | null | undefined
+  if (candidate?.kind === 'road') {
+    return normalizeRoadGeometry(candidate) ?? normalizePathGeometry({})
+  }
+  return normalizePathGeometry(candidate?.kind === 'path' ? candidate : {})
 }
 
 function normalizeStop(
   value: unknown,
   index: number,
-  legsById: Map<string, GuideRouteLeg>,
+  geometry: GuideRouteGeometry,
 ): GuideRouteStop | null {
   const candidate = value as Partial<GuideRouteStop> | null | undefined
   if (!candidate || typeof candidate !== 'object') {
     return null
   }
-  const legId = normalizeOptionalNodeId(candidate.legId)
-  const leg = legId ? legsById.get(legId) ?? null : null
-  if (!legId || !leg) {
-    return null
-  }
   const anchor = clampGuideRouteVector3(candidate.anchor)
   const requestedControlAnchorId = normalizeOptionalNodeId(candidate.controlAnchorId)
-  const controlAnchorId = leg.kind === 'path'
+  const controlAnchorId = geometry.kind === 'path'
     ? (
         requestedControlAnchorId
-        && leg.anchors.some((entry) => entry.id === requestedControlAnchorId)
+        && geometry.anchors.some((entry) => entry.id === requestedControlAnchorId)
           ? requestedControlAnchorId
-          : leg.anchors.find((entry) => (
+          : geometry.anchors.find((entry) => (
               Math.abs(entry.x - anchor.x) <= 1e-4
               && Math.abs(entry.y - anchor.y) <= 1e-4
               && Math.abs(entry.z - anchor.z) <= 1e-4
@@ -279,113 +233,42 @@ function normalizeStop(
   return {
     id: normalizeOptionalNodeId(candidate.id) ?? `stop-${index + 1}`,
     anchor,
-    legId,
     controlAnchorId,
-  }
-}
-
-function normalizeTransition(
-  value: unknown,
-  index: number,
-  legIds: Set<string>,
-): GuideRouteTransition | null {
-  const candidate = value as Partial<GuideRouteTransition> | null | undefined
-  const afterLegId = normalizeOptionalNodeId(candidate?.afterLegId)
-  const behavior = normalizeBehaviorRef(candidate?.behavior)
-  if (!afterLegId || !legIds.has(afterLegId) || !behavior) {
-    return null
-  }
-  return {
-    id: normalizeOptionalNodeId(candidate?.id) ?? `transition-${index + 1}`,
-    afterLegId,
-    behavior,
-    arrival: (() => {
-      const arrival = candidate?.arrival
-      if (!arrival || typeof arrival !== 'object') {
-        return null
-      }
-      const tolerance = Number(arrival.toleranceM)
-      return {
-        point: clampGuideRouteVector3(arrival.point),
-        toleranceM: Number.isFinite(tolerance)
-          ? Math.min(5, Math.max(0.1, tolerance))
-          : 0.75,
-      }
-    })(),
-    timeoutMs: (() => {
-      const timeout = Number(candidate?.timeoutMs)
-      return Number.isFinite(timeout)
-        ? Math.min(600_000, Math.max(1_000, timeout))
-        : null
-    })(),
   }
 }
 
 export function clampGuideRouteComponentProps(
   props: Partial<GuideRouteComponentProps> | null | undefined,
 ): GuideRouteComponentProps {
-  const rawLegs = Array.isArray(props?.legs) ? props.legs : []
-  const legs = rawLegs
-    .map((leg, index) => clampGuideRouteLeg(leg, index))
-    .filter((leg): leg is GuideRouteLeg => leg !== null)
-  const legsById = new Map(legs.map((leg) => [leg.id, leg]))
-  const legIds = new Set(legsById.keys())
+  const geometry = normalizeGeometry(props?.geometry)
+  const travelMode = clampGuideRouteTravelMode(
+    props?.travelMode,
+    geometry.kind === 'road' ? 'vehicle' : 'character',
+  )
   const rawStops = Array.isArray(props?.stops) ? props.stops : []
   const stops = rawStops
-    .map((stop, index) => normalizeStop(stop, index, legsById))
+    .map((stop, index) => normalizeStop(stop, index, geometry))
     .filter((stop): stop is GuideRouteStop => stop !== null)
-  const rawTransitions = Array.isArray(props?.transitions) ? props.transitions : []
-  const transitions = rawTransitions
-    .map((transition, index) => normalizeTransition(transition, index, legIds))
-    .filter((transition): transition is GuideRouteTransition => transition !== null)
   const seenConnectionIds = new Set<string>()
   const stopConnections = (Array.isArray(props?.stopConnections) ? props.stopConnections : [])
     .map((connection): GuideRouteStopConnection | null => {
       const id = typeof connection?.id === 'string' ? connection.id.trim() : ''
-      const kind = connection?.kind === 'teleport' ? 'teleport' : connection?.kind === 'physical' ? 'physical' : null
-      const normalizeEndpoint = (value: unknown) => {
-        const raw = value as Partial<GuideRouteConnectionEndpoint> & {
-          routeNodeId?: unknown
-          stopId?: unknown
-          legId?: unknown
-          anchorId?: unknown
-        } | null
-        const routeNodeId = typeof raw?.routeNodeId === 'string' ? raw.routeNodeId.trim() : ''
-        if (!routeNodeId) {
-          return null
-        }
-        if (raw?.kind === 'path-anchor' && typeof raw.legId === 'string' && typeof raw.anchorId === 'string') {
-          return raw.legId.trim() && raw.anchorId.trim()
-            ? { kind: 'path-anchor' as const, routeNodeId, legId: raw.legId.trim(), anchorId: raw.anchorId.trim() }
-            : null
-        }
-        const stopId = typeof raw?.stopId === 'string' ? raw.stopId.trim() : ''
-        return stopId ? { kind: 'stop' as const, routeNodeId, stopId } : null
+      const kind = connection?.kind === 'teleport'
+        ? 'teleport'
+        : connection?.kind === 'physical'
+          ? 'physical'
+          : null
+      const normalizeEndpoint = (value: unknown): GuideRouteConnectionEndpoint | null => {
+        const raw = value as Partial<GuideRouteConnectionEndpoint> | null | undefined
+        const routeNodeId = normalizeOptionalNodeId(raw?.routeNodeId)
+        const stopId = normalizeOptionalNodeId(raw?.stopId)
+        return raw?.kind === 'stop' && routeNodeId && stopId
+          ? { kind: 'stop', routeNodeId, stopId }
+          : null
       }
-      const legacy = connection as unknown as {
-        fromStopId?: unknown
-        toRouteNodeId?: unknown
-        toStopId?: unknown
-      }
-      // Stop-only connections written by the first editor version are just
-      // Stop endpoints in the unified model; no scene migration is required.
       const from = normalizeEndpoint(connection.from)
-        ?? (typeof legacy?.fromStopId === 'string'
-          ? { kind: 'stop' as const, routeNodeId: '@owner', stopId: legacy.fromStopId.trim() }
-          : null)
       const to = normalizeEndpoint(connection.to)
-        ?? (typeof legacy?.toRouteNodeId === 'string' && typeof legacy?.toStopId === 'string'
-          ? { kind: 'stop' as const, routeNodeId: legacy.toRouteNodeId.trim(), stopId: legacy.toStopId.trim() }
-          : null)
-      if (
-        !id
-        || !kind
-        || !from
-        || !from.routeNodeId
-        || !to?.routeNodeId
-        || !to
-        || seenConnectionIds.has(id)
-      ) {
+      if (!id || !kind || !from || !to || seenConnectionIds.has(id)) {
         return null
       }
       seenConnectionIds.add(id)
@@ -394,9 +277,10 @@ export function clampGuideRouteComponentProps(
     .filter((connection): connection is GuideRouteStopConnection => connection !== null)
   return {
     loop: props?.loop === true,
-    legs,
+    travelMode,
+    speedProfile: normalizeSpeedProfile(props?.speedProfile, travelMode),
+    geometry,
     stops,
-    transitions,
     stopConnections,
     origin: normalizeRoadOrigin(props?.origin),
     branchOrigin: normalizeBranchOrigin(props?.branchOrigin),
@@ -408,26 +292,18 @@ export function cloneGuideRouteComponentProps(
 ): GuideRouteComponentProps {
   return {
     loop: props.loop,
-    legs: props.legs.map((leg) => (
-      leg.kind === 'road'
-        ? {
-            ...leg,
-            speedProfile: { ...leg.speedProfile },
-          }
-        : {
-            ...leg,
-            speedProfile: { ...leg.speedProfile },
-            anchors: leg.anchors.map((anchor) => ({ ...anchor })),
-          }
-    )),
+    travelMode: props.travelMode,
+    speedProfile: { ...props.speedProfile },
+    geometry: props.geometry.kind === 'road'
+      ? { ...props.geometry }
+      : {
+          ...props.geometry,
+          anchors: props.geometry.anchors.map((anchor) => ({ ...anchor })),
+        },
     stops: props.stops.map((stop) => ({
       ...stop,
       anchor: { ...stop.anchor },
       controlAnchorId: stop.controlAnchorId ?? null,
-    })),
-    transitions: props.transitions.map((transition) => ({
-      ...transition,
-      behavior: { ...transition.behavior },
     })),
     stopConnections: (props.stopConnections ?? []).map((connection) => ({
       ...connection,
@@ -439,36 +315,28 @@ export function cloneGuideRouteComponentProps(
   }
 }
 
-export function createGuideRoadRouteLeg(
-  overrides: Partial<GuideRoadRouteLeg> & Pick<GuideRoadRouteLeg, 'providerNodeId'>,
-): GuideRoadRouteLeg {
-  return clampGuideRouteLeg({
+export function createGuideRouteRoadGeometry(
+  overrides: Partial<GuideProceduralRoadGeometry> & Pick<GuideProceduralRoadGeometry, 'providerNodeId'>,
+): GuideProceduralRoadGeometry {
+  return normalizeRoadGeometry({
     kind: 'road',
-    id: overrides.id ?? `road-${Date.now().toString(36)}`,
-    travelMode: overrides.travelMode ?? 'vehicle',
-    speedProfile: overrides.speedProfile ?? {},
     providerNodeId: overrides.providerNodeId,
     startT: overrides.startT ?? 0,
     endT: overrides.endT ?? 1,
     laneOffsetM: overrides.laneOffsetM ?? 0,
     sampleSpacingM: overrides.sampleSpacingM ?? DEFAULT_GUIDE_ROUTE_SAMPLE_SPACING_M,
-  }, 0) as GuideRoadRouteLeg
+  })!
 }
 
-export function createGuidePathRouteLeg(
-  overrides: Partial<Omit<GuidePathRouteLeg, 'anchors'>> & {
-    anchors?: GuideRoutePathAnchor[]
-  } = {},
-): GuidePathRouteLeg {
-  return clampGuideRouteLeg({
+export function createGuideRoutePathGeometry(
+  overrides: Partial<Omit<GuidePathGeometry, 'kind'>> = {},
+): GuidePathGeometry {
+  return normalizePathGeometry({
     kind: 'path',
-    id: overrides.id ?? `path-${Date.now().toString(36)}`,
-    travelMode: overrides.travelMode ?? 'character',
-    speedProfile: overrides.speedProfile ?? {},
     surfaceProviderNodeId: overrides.surfaceProviderNodeId ?? null,
     anchors: overrides.anchors ?? [],
     preserveAuthoredY: overrides.preserveAuthoredY ?? true,
-  }, 0) as GuidePathRouteLeg
+  })
 }
 
 function normalizeRoadOrigin(value: unknown): GuideRouteRoadOrigin | null {
@@ -513,13 +381,7 @@ const guideRouteComponentDefinition: ComponentDefinition<GuideRouteComponentProp
   label: 'Guide Route',
   icon: 'mdi-map-marker-path',
   order: 66,
-  inspector: [
-    {
-      id: 'legs',
-      label: 'Route Legs',
-      fields: [],
-    },
-  ],
+  inspector: [],
   canAttach(node: SceneNode) {
     return node.dynamicMesh?.type === 'GuideRoute'
   },
@@ -546,9 +408,8 @@ export function createGuideRouteComponentState(
     props: clampGuideRouteComponentProps({
       ...defaults,
       ...overrides,
-      legs: overrides?.legs ?? defaults.legs,
+      geometry: overrides?.geometry ?? defaults.geometry,
       stops: overrides?.stops ?? defaults.stops,
-      transitions: overrides?.transitions ?? defaults.transitions,
     }),
   }
 }

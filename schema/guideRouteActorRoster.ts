@@ -99,24 +99,21 @@ export function collectGuideRouteActorRequirements(
       continue
     }
     const props = component.props as {
-      legs?: Array<{ id?: string; travelMode?: string }>
-      stops?: Array<{ legId?: string }>
+      travelMode?: string
+      stops?: Array<unknown>
     } | null | undefined
-    const legs = new Map((props?.legs ?? []).flatMap((leg) => (
-      typeof leg.id === 'string' ? [[leg.id, leg.travelMode] as const] : []
-    )))
-    for (const stop of props?.stops ?? []) {
-      const mode = stop.legId ? legs.get(stop.legId) : null
-      const kinds: SceneActorKind[] = mode === 'both'
-        ? ['character', 'vehicle']
-        : mode === 'character' || mode === 'vehicle'
-          ? [mode]
-          : []
-      for (const kind of kinds) {
-        const routeNodeIds = routeNodeIdsByKind.get(kind) ?? new Set<string>()
-        routeNodeIds.add(node.id)
-        routeNodeIdsByKind.set(kind, routeNodeIds)
-      }
+    if (!(props?.stops?.length)) {
+      continue
+    }
+    const kinds: SceneActorKind[] = props.travelMode === 'both'
+      ? ['character', 'vehicle']
+      : props.travelMode === 'character' || props.travelMode === 'vehicle'
+        ? [props.travelMode]
+        : []
+    for (const kind of kinds) {
+      const routeNodeIds = routeNodeIdsByKind.get(kind) ?? new Set<string>()
+      routeNodeIds.add(node.id)
+      routeNodeIdsByKind.set(kind, routeNodeIds)
     }
   }
   return (['vehicle', 'character'] as const)
@@ -190,36 +187,25 @@ export function resolveGuideRouteActorSpawnPosition(
       continue
     }
     const props = component.props as {
-      legs?: Array<{
-        id?: string
+      travelMode?: string
+      geometry?: {
         kind?: string
-        travelMode?: string
         anchors?: Array<Vector3Like & { id?: string }>
-      }>
+      }
       stops?: Array<{
         anchor?: Vector3Like
-        legId?: string
       }>
     } | null | undefined
-    const compatibleLegIds = new Set(
-      (props?.legs ?? [])
-        .filter((leg) => leg.travelMode === kind || leg.travelMode === 'both')
-        .map((leg) => leg.id)
-        .filter((legId): legId is string => typeof legId === 'string'),
-    )
-    for (const stop of props?.stops ?? []) {
-      if (
-        stop.legId
-        && compatibleLegIds.has(stop.legId)
-        && stop.anchor
-      ) {
-        return clonePosition(stop.anchor)
-      }
+    if (props?.travelMode !== kind && props?.travelMode !== 'both') {
+      continue
     }
-    const anchor = (props?.legs ?? [])
-      .filter((leg) => leg.travelMode === kind || leg.travelMode === 'both')
-      .flatMap((leg) => leg.anchors ?? [])
-      .find(Boolean)
+    const stop = (props.stops ?? []).find((entry) => entry.anchor)
+    if (stop?.anchor) {
+      return clonePosition(stop.anchor)
+    }
+    const anchor = props.geometry?.kind === 'path'
+      ? props.geometry.anchors?.find(Boolean)
+      : null
     if (anchor) {
       return clonePosition(anchor)
     }

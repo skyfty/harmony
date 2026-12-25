@@ -8,7 +8,6 @@ import type { GuideRouteEndpointKind } from '@/utils/guideRouteEditPolicy'
 export type GuideRouteVertexHandleDescriptor = {
   key: string
   vertexIndex: number
-  legId: string
   anchorId: string
   point: Vector3Like
   endpoint: GuideRouteEndpointKind | null
@@ -19,7 +18,6 @@ export type GuideRouteVertexHandlePickResult = {
   nodeId: string
   handleKey: string
   vertexIndex: number
-  legId: string
   anchorId: string
   endpoint: GuideRouteEndpointKind | null
   locked: boolean
@@ -297,7 +295,6 @@ export function createGuideRouteVertexRenderer(): GuideRouteVertexRenderer {
       handle.userData.nodeId = selectedNodeId
       handle.userData.guideRouteVertexIndex = descriptor.vertexIndex
       handle.userData.guideRouteHandleKey = descriptor.key
-      handle.userData.guideRouteLegId = descriptor.legId
       handle.userData.guideRouteAnchorId = descriptor.anchorId
       handle.userData.guideRouteEndpoint = descriptor.endpoint
       handle.userData.guideRouteLocked = descriptor.locked
@@ -347,7 +344,6 @@ export function createGuideRouteVertexRenderer(): GuideRouteVertexRenderer {
       const vertexIndex = Number(owner?.userData?.guideRouteVertexIndex)
       const nodeId = owner?.userData?.nodeId
       const handleKey = owner?.userData?.handleKey
-      const legId = owner?.userData?.guideRouteLegId
       const anchorId = owner?.userData?.guideRouteAnchorId
       const endpoint = owner?.userData?.guideRouteEndpoint
       const locked = owner?.userData?.guideRouteLocked === true
@@ -357,7 +353,6 @@ export function createGuideRouteVertexRenderer(): GuideRouteVertexRenderer {
         || typeof nodeId !== 'string'
         || !nodeId.length
         || typeof handleKey !== 'string'
-        || typeof legId !== 'string'
         || typeof anchorId !== 'string'
       ) {
         continue
@@ -370,7 +365,6 @@ export function createGuideRouteVertexRenderer(): GuideRouteVertexRenderer {
         nodeId,
         handleKey,
         vertexIndex,
-        legId,
         anchorId,
         endpoint: endpoint === 'start' || endpoint === 'end' ? endpoint : null,
         locked,

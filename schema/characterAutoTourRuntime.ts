@@ -60,8 +60,6 @@ export type CharacterAutoTourRuntimeEntry = {
   lastInput: CharacterAutoTourInputState
   lastTargetIndex: number
   firedStopIds: Set<string>
-  firedTransitionIds: Set<string>
-  pendingTransitionId: string | null
   smoothedSpeedMps: number
   lastRouteDistance: number
 }
@@ -99,10 +97,6 @@ export type CharacterAutoTourRuntimeHost = {
     nodeId: string,
     stop: NonNullable<ReturnType<typeof evaluateGuideRoute>['stops'][number]>,
     context: GuideRouteStopEventContext,
-  ) => void
-  onGuideTransition?: (
-    nodeId: string,
-    transition: NonNullable<ReturnType<typeof evaluateGuideRoute>['transitions'][number]>,
   ) => void
 }
 
@@ -188,7 +182,10 @@ function resolveCharacterForwardAxisOffsetRadians(forwardAxis: CharacterForwardA
 export function resolveCharacterGroundOffsetY(props: CharacterControllerComponentProps): number {
   const radius = Math.max(0.05, props.colliderRadius)
   const halfHeight = Math.max(radius, props.colliderHeight * 0.5)
-  return Math.max(0, halfHeight - radius) + 0.02
+  // Character controller poses use the capsule centre as their origin. Route
+  // surfaces are sampled at the ground, so the full half height is required;
+  // subtracting the radius leaves the lower half of the capsule underground.
+  return halfHeight
 }
 
 function resolveGuideRouteWorldWaypoints(
@@ -392,7 +389,7 @@ export class CharacterAutoTourRuntimeManager {
       traveledM,
       remainingM: Math.max(0, totalM - traveledM),
       totalM,
-      paused: this.pausedNodeIds.has(nodeId) || entry.pendingTransitionId !== null,
+      paused: this.pausedNodeIds.has(nodeId),
     }
   }
 
@@ -499,18 +496,6 @@ export class CharacterAutoTourRuntimeManager {
     this.pendingTargets.clear()
   }
 
-  completeGuideTransition(nodeId: string, success: boolean, message?: string): void {
-    const entry = this.entries.get(nodeId)
-    if (!entry?.pendingTransitionId) {
-      return
-    }
-    entry.pendingTransitionId = null
-    if (!success) {
-      this.deactivate(nodeId)
-      void message
-    }
-  }
-
   refresh(host: CharacterAutoTourRuntimeHost): void {
     const nextEntries = new Map<string, CharacterAutoTourRuntimeEntry>()
     for (const [nodeId, node] of host.iterNodes()) {
@@ -536,7 +521,7 @@ export class CharacterAutoTourRuntimeManager {
         routeWaypointCount: previous?.routeWaypointCount ?? 0,
         sourceRouteWaypointCount: previous?.sourceRouteWaypointCount ?? 0,
         target,
-        travelWindow: previous?.travelWindow ?? null,
+        travelWindow: previous?.travelWindow ?? target?.travelWindow ?? null,
         hasSample: previous?.hasSample ?? false,
         smoothedWorldPosition: previous?.smoothedWorldPosition?.clone?.() ?? new THREE.Vector3(),
         smoothedYaw: previous?.smoothedYaw ?? 0,
@@ -552,8 +537,6 @@ export class CharacterAutoTourRuntimeManager {
         },
         lastTargetIndex: previous?.lastTargetIndex ?? 0,
         firedStopIds: previous?.firedStopIds ?? new Set(),
-        firedTransitionIds: previous?.firedTransitionIds ?? new Set(),
-        pendingTransitionId: previous?.pendingTransitionId ?? null,
         smoothedSpeedMps: previous?.smoothedSpeedMps ?? 0,
         lastRouteDistance: previous?.lastRouteDistance ?? 0,
       })
@@ -600,11 +583,6 @@ export class CharacterAutoTourRuntimeManager {
         )
         return
       }
-      if (entry.pendingTransitionId) {
-        entry.lastInput = createIdleCharacterAutoTourInput(entry.smoothedYaw)
-        return
-      }
-
       const routeData = resolveGuideRouteWorldWaypoints(host.resolveNode, host.nodeObjectMap, entry.routeNodeId)
       if (!routeData) {
         entry.lastInput = createIdleCharacterAutoTourInput(entry.smoothedYaw)
@@ -619,7 +597,10 @@ export class CharacterAutoTourRuntimeManager {
       }
       if (entry.target) {
         const existingWindowMatchesRoute = entry.travelWindow
-          && entry.sourceRouteWaypointCount === sourceRouteWaypointCount
+          && (
+            entry.sourceRouteWaypointCount === 0
+            || entry.sourceRouteWaypointCount === sourceRouteWaypointCount
+          )
         if (!existingWindowMatchesRoute) {
           const projectionSample = resolveCharacterRouteFollowSample({
             points: routeData.points,
@@ -685,14 +666,8 @@ export class CharacterAutoTourRuntimeManager {
       if (resettingRouteProgress) {
         entry.lastRouteDistance = entry.travelWindow ? 0 : sample.projection.s
       }
-      const progressDistance = entry.travelWindow ? 0 : sample.projection.s
-      const progressLeg = routeData.evaluation.legs.find((leg) => (
-        progressDistance >= leg.routeStartDistance - 1e-4
-        && progressDistance <= leg.routeEndDistance + 1e-4
-      )) ?? routeData.evaluation.legs[routeData.evaluation.legs.length - 1]
       if (
-        progressLeg
-        && !guideRouteModeSupportsActor(progressLeg.travelMode, 'character')
+        !guideRouteModeSupportsActor(routeData.evaluation.travelMode, 'character')
       ) {
         entry.lastInput = createIdleCharacterAutoTourInput(entry.smoothedYaw)
         this.deactivate(nodeId)
@@ -703,7 +678,7 @@ export class CharacterAutoTourRuntimeManager {
         0,
         Math.min(
           baseSpeedMps,
-          (progressLeg?.speedProfile.cruiseSpeedMps ?? entry.props.speedMps) * speedMultiplier,
+          routeData.evaluation.speedProfile.cruiseSpeedMps * speedMultiplier,
         ),
       )
       const speedAlpha = 1 - Math.exp(-Math.max(0, deltaSeconds) / 0.55)
@@ -727,12 +702,6 @@ export class CharacterAutoTourRuntimeManager {
         && !entry.firedStopIds.has(guideRouteEventKey(stop.routeNodeId, stop.definition.id))
         && crossesRouteDistance(stop.routeDistance)
       ))
-      const scheduledTransition = routeData.evaluation.transitions.find((transition) => (
-        !entry.firedTransitionIds.has(
-          guideRouteEventKey(transition.routeNodeId, transition.definition.id),
-        )
-        && crossesRouteDistance(transition.routeDistance)
-      )) ?? null
       for (const stop of reachedStops) {
         entry.firedStopIds.add(guideRouteEventKey(stop.routeNodeId, stop.definition.id))
         host.onGuideStop?.(nodeId, stop, { isTourTarget: false })
@@ -747,22 +716,6 @@ export class CharacterAutoTourRuntimeManager {
         )
         const arrivalDistance = Math.max(0.35, Math.min(1.25, speedMps * 0.2))
         if (endDistance <= arrivalDistance) {
-          const endpointTransition = routeData.evaluation.transitions.find((transition) => (
-            !entry.firedTransitionIds.has(
-              guideRouteEventKey(transition.routeNodeId, transition.definition.id),
-            )
-            && transition.routeDistance >= routeData.evaluation.totalLength - 0.1
-          )) ?? null
-          if (endpointTransition) {
-            entry.firedTransitionIds.add(guideRouteEventKey(
-              endpointTransition.routeNodeId,
-              endpointTransition.definition.id,
-            ))
-            entry.pendingTransitionId = endpointTransition.definition.id
-            entry.lastInput = createIdleCharacterAutoTourInput(entry.smoothedYaw)
-            host.onGuideTransition?.(nodeId, endpointTransition)
-            return
-          }
           const prevPoint = activePoints[Math.max(0, activePoints.length - 2)] ?? endPoint
           characterPathFollowDirection.copy(endPoint).sub(prevPoint)
           characterPathFollowDirection.y = 0
@@ -841,12 +794,6 @@ export class CharacterAutoTourRuntimeManager {
         }
       }
       let stepDistance = Math.max(0, entry.smoothedSpeedMps * deltaSeconds * speedFactor)
-      if (scheduledTransition) {
-        stepDistance = Math.min(
-          stepDistance,
-          Math.max(0, scheduledTransition.routeDistance - sample.projection.s),
-        )
-      }
       const actualStep = Math.min(stepDistance, distanceToLookahead)
       characterPathFollowTargetPosition.copy(currentPosition).addScaledVector(characterPathFollowDirection, actualStep)
       const heightAlpha = distanceToLookahead > 1e-6
@@ -898,14 +845,6 @@ export class CharacterAutoTourRuntimeManager {
         routeData.evaluation.totalLength,
         sample.projection.s + actualStep,
       )
-      if (scheduledTransition) {
-        entry.firedTransitionIds.add(guideRouteEventKey(
-          scheduledTransition.routeNodeId,
-          scheduledTransition.definition.id,
-        ))
-        entry.pendingTransitionId = scheduledTransition.definition.id
-        host.onGuideTransition?.(nodeId, scheduledTransition)
-      }
     })
   }
 }

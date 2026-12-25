@@ -246,8 +246,8 @@ function resolveRouteStart(
   const component = node.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
     | SceneNodeComponentState<Partial<GuideRouteComponentProps>>
     | undefined
-  const firstPathLeg = component?.props?.legs?.find((leg) => leg.kind === 'path')
-  const anchor = firstPathLeg?.kind === 'path' ? firstPathLeg.anchors[0] : null
+  const geometry = component?.props?.geometry
+  const anchor = geometry?.kind === 'path' ? geometry.anchors[0] : null
   if (anchor) {
     return {
       x: finiteNumber(anchor.x, worldMatrix.elements[12]!),

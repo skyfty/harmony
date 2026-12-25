@@ -67,7 +67,6 @@ export interface SceneState {
   /** Optional sub-selection for a GuideRoute stop marker. */
   selectedGuideRouteStop: { nodeId: string; stopId: string } | null
   /** Optional UI-only sub-selection for a GuideRoute leg. */
-  selectedGuideRouteLegId: string | null
   guideRouteStopSelectionRequestId: number
   activeTool: EditorTool
   projectTree: ProjectDirectory[]

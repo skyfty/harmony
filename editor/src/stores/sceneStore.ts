@@ -369,13 +369,11 @@ import type {
   BillboardComponentProps,
   DisplayBoardComponentProps,
   GuideRouteComponentProps,
-  GuideRouteLeg,
   GuideRouteRoadOrigin,
   GuideRouteStop,
   GuideRouteStopConnection,
   GuideRouteStopConnectionKind,
   GuideRouteConnectionEndpoint,
-  GuideRouteTransition,
   GuideboardComponentProps,
   NominateComponentProps,
   OnlineComponentProps,
@@ -429,8 +427,8 @@ import {
   resolveRoadComponentPropsFromMesh,
   clampRoadProps,
   cloneRoadComponentProps,
-  createGuidePathRouteLeg,
-  createGuideRoadRouteLeg,
+  createGuideRoutePathGeometry,
+  createGuideRouteRoadGeometry,
   clampGuideRouteComponentProps,
   clampDisplayBoardComponentProps,
   cloneDisplayBoardComponentProps,
@@ -9873,7 +9871,6 @@ function createInitialSceneState(): SceneState {
     selectedRoadSegment: null,
     selectedGuideRouteWaypoint: null,
     selectedGuideRouteStop: null,
-    selectedGuideRouteLegId: null,
     guideRouteStopSelectionRequestId: 0,
     activeTool: 'select',
     assetCatalog,
@@ -9942,7 +9939,6 @@ function resetSceneStateToNoSelection(store: SceneState) {
   store.selectedRoadSegment = null
   store.selectedGuideRouteWaypoint = null
   store.selectedGuideRouteStop = null
-  store.selectedGuideRouteLegId = null
   store.guideRouteStopSelectionRequestId = 0
   store.assetCatalog = cloneAssetCatalog(initialState.assetCatalog)
   store.assetRegistry = cloneSceneAssetRegistry(initialState.assetRegistry)
@@ -11705,9 +11701,6 @@ export const useSceneStore = defineStore('scene', {
       if (this.selectedGuideRouteStop && (normalized.length !== 1 || normalized[0] !== this.selectedGuideRouteStop.nodeId)) {
         this.selectedGuideRouteStop = null
       }
-      if (this.selectedGuideRouteLegId && normalized.length !== 1) {
-        this.selectedGuideRouteLegId = null
-      }
       return true
     },
     setSelectedRoadSegment(nodeId: string, segmentIndex: number | null) {
@@ -11735,25 +11728,12 @@ export const useSceneStore = defineStore('scene', {
         this.selectedGuideRouteWaypoint = null
         return
       }
-      this.selectedGuideRouteLegId = null
       this.selectedGuideRouteWaypoint = { nodeId: normalizedNodeId, waypointIndex: normalizedIndex }
     },
     clearSelectedGuideRouteWaypoint() {
       if (this.selectedGuideRouteWaypoint) {
         this.selectedGuideRouteWaypoint = null
       }
-    },
-    setSelectedGuideRouteLeg(nodeId: string, legId: string | null) {
-      if (!nodeId || !legId) {
-        this.selectedGuideRouteLegId = null
-        return
-      }
-      this.selectedGuideRouteLegId = legId
-      this.selectedGuideRouteWaypoint = null
-      this.selectedGuideRouteStop = null
-    },
-    clearSelectedGuideRouteLeg() {
-      this.selectedGuideRouteLegId = null
     },
     setSelectedGuideRouteStop(nodeId: string, stopId: string | null) {
       const normalizedNodeId = typeof nodeId === 'string' ? nodeId.trim() : ''
@@ -11762,7 +11742,6 @@ export const useSceneStore = defineStore('scene', {
         this.selectedGuideRouteStop = null
         return
       }
-      this.selectedGuideRouteLegId = null
       this.selectedGuideRouteStop = {
         nodeId: normalizedNodeId,
         stopId: normalizedStopId,
@@ -19978,15 +19957,15 @@ export const useSceneStore = defineStore('scene', {
     createGuideRouteNode(payload: {
       nodeId?: string
       points: Vector3Like[]
-      legs?: GuideRouteLeg[]
+      geometry?: GuideRouteComponentProps['geometry']
+      travelMode?: GuideRouteComponentProps['travelMode']
+      speedProfile?: Partial<GuideRouteComponentProps['speedProfile']>
       stops?: GuideRouteStop[]
-      transitions?: GuideRouteTransition[]
       loop?: boolean
       origin?: GuideRouteRoadOrigin | null
       branchOrigin?: GuideRouteComponentProps['branchOrigin']
       surfaceProviderNodeId?: string | null
       sampleSpacingM?: number
-      travelMode?: 'vehicle' | 'character'
       name?: string
       editorFlags?: SceneNodeEditorFlags
     }): SceneNode | null {
@@ -20008,17 +19987,17 @@ export const useSceneStore = defineStore('scene', {
           const result = this.addNodeComponent(nodeId, GUIDE_ROUTE_COMPONENT_TYPE)
           const component = result?.component ?? (findNodeById(this.nodes, nodeId)?.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as any)
           if (component?.id) {
-            const defaultPathLeg = createGuidePathRouteLeg({
-              travelMode: payload.travelMode ?? 'character',
+            const defaultPathGeometry = createGuideRoutePathGeometry({
               surfaceProviderNodeId: payload.surfaceProviderNodeId ?? null,
               anchors: payload.points.map((point) => ({ ...point })),
               preserveAuthoredY: !payload.surfaceProviderNodeId,
             })
             const nextProps = clampGuideRouteComponentProps({
               loop: payload.loop === true,
-              legs: payload.legs?.length ? payload.legs : [defaultPathLeg],
+              travelMode: payload.travelMode,
+              speedProfile: payload.speedProfile as GuideRouteComponentProps['speedProfile'],
+              geometry: payload.geometry ?? defaultPathGeometry,
               stops: payload.stops ?? [],
-              transitions: payload.transitions ?? [],
               origin: payload.origin ?? null,
               branchOrigin: payload.branchOrigin ?? null,
             })
@@ -20120,15 +20099,14 @@ export const useSceneStore = defineStore('scene', {
         const existingProps = existing.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
           | Partial<GuideRouteComponentProps>
           | undefined
-        const existingRoadLeg = existingProps?.legs?.find((leg) => (
-          leg.kind === 'road' && leg.providerNodeId === providerNode.id
-        ))
+        const existingGeometry = existingProps?.geometry
         if (
           existingProps?.origin?.sourceRevision === sourceRevision
           && existingProps.loop === loop
-          && existingRoadLeg?.kind === 'road'
-          && existingRoadLeg.startT === 0
-          && existingRoadLeg.endT === 1
+          && existingGeometry?.kind === 'road'
+          && existingGeometry.providerNodeId === providerNode.id
+          && existingGeometry.startT === 0
+          && existingGeometry.endT === 1
         ) {
           return { node: existing, created: false, updated: false }
         }
@@ -20141,7 +20119,8 @@ export const useSceneStore = defineStore('scene', {
         const node = this.createGuideRouteNode({
           points: worldPoints,
           name: `${providerNode.name?.trim() || 'Procedural Landscape'} 公路导览`,
-          legs: [createGuideRoadRouteLeg({ providerNodeId: providerNode.id })],
+          geometry: createGuideRouteRoadGeometry({ providerNodeId: providerNode.id }),
+          travelMode: 'vehicle',
           loop,
           origin,
         })
@@ -20158,40 +20137,16 @@ export const useSceneStore = defineStore('scene', {
         return { node: existing, created: false, updated: false }
       }
       const currentProps = clampGuideRouteComponentProps(existingComponent.props)
-      const legs = currentProps.legs.map((leg) => (
-        leg.kind === 'road' && leg.providerNodeId === providerNode.id
-          ? {
-              ...leg,
-              startT: 0,
-              endT: 1,
-            }
-          : leg
-      )) as GuideRouteLeg[]
-      const roadLegIndex = legs.findIndex((leg) => (
-        leg.kind === 'road' && leg.providerNodeId === providerNode.id
-      ))
-      if (roadLegIndex < 0) {
-        legs.unshift(createGuideRoadRouteLeg({ providerNodeId: providerNode.id }))
-      }
-      const resolvedRoadLegIndex = Math.max(0, legs.findIndex((leg) => (
-        leg.kind === 'road' && leg.providerNodeId === providerNode.id
-      )))
-      const first = worldPoints[0]!
-      const last = worldPoints[worldPoints.length - 1]!
-      const previousLeg = legs[resolvedRoadLegIndex - 1]
-      if (previousLeg?.kind === 'path' && previousLeg.anchors.length) {
-        Object.assign(previousLeg.anchors[previousLeg.anchors.length - 1]!, first)
-      }
-      const nextLeg = legs[resolvedRoadLegIndex + 1]
-      if (nextLeg?.kind === 'path' && nextLeg.anchors.length) {
-        Object.assign(nextLeg.anchors[0]!, last)
-      }
-      const roadLegId = legs[resolvedRoadLegIndex]!.id
+      const roadGeometry = currentProps.geometry.kind === 'road'
+        ? {
+            ...currentProps.geometry,
+            providerNodeId: providerNode.id,
+            startT: 0,
+            endT: 1,
+          }
+        : createGuideRouteRoadGeometry({ providerNodeId: providerNode.id })
       const roadStopPositions = new Map<string, Vector3Like>()
       const projectedStops = currentProps.stops.map((stop) => {
-        if (stop.legId !== roadLegId || !worldPoints.length) {
-          return stop
-        }
         let nearest = worldPoints[0]!
         let nearestDistanceSq = Number.POSITIVE_INFINITY
         for (const point of worldPoints) {
@@ -20213,7 +20168,7 @@ export const useSceneStore = defineStore('scene', {
       const nextProps = clampGuideRouteComponentProps({
         ...currentProps,
         loop,
-        legs,
+        geometry: roadGeometry,
         stops: projectedStops,
         origin,
       })
@@ -20237,7 +20192,6 @@ export const useSceneStore = defineStore('scene', {
     updateGuideRouteWaypoints(nodeId: string, options: {
       vertices: Vector3Like[]
       anchors?: Vector3Like[]
-      legId?: string
       selectedWaypointIndex?: number | null
     }): boolean {
       const target = findNodeById(this.nodes, nodeId)
@@ -20258,18 +20212,12 @@ export const useSceneStore = defineStore('scene', {
       }
 
       const currentProps = clampGuideRouteComponentProps(component.props)
-      const pathLegIndex = currentProps.legs.findIndex((leg) => (
-        leg.kind === 'path' && (!options.legId || leg.id === options.legId)
-      ))
-      if (pathLegIndex < 0) {
+      if (currentProps.geometry.kind !== 'path') {
         return false
       }
-      const currentPathLeg = currentProps.legs[pathLegIndex]
-      if (currentPathLeg?.kind !== 'path') {
-        return false
-      }
+      const currentGeometry = currentProps.geometry
       const previousAnchorsById = new Map(
-        currentPathLeg.anchors
+        currentGeometry.anchors
           .filter((anchor) => typeof anchor.id === 'string' && anchor.id.length > 0)
           .map((anchor) => [anchor.id!, anchor] as const),
       )
@@ -20277,20 +20225,13 @@ export const useSceneStore = defineStore('scene', {
         const requestedId = (anchor as { id?: unknown }).id
         const preferredId = typeof requestedId === 'string' && requestedId.trim()
           ? requestedId.trim()
-          : currentPathLeg.anchors[index]?.id
+          : currentGeometry.anchors[index]?.id
         return createGuideRoutePathAnchor(anchor, preferredId)
       })
-      const nextLegs = currentProps.legs.map((leg, index) => (
-        index === pathLegIndex && leg.kind === 'path'
-          ? {
-              ...leg,
-              anchors: nextAnchors,
-            }
-          : leg
-      ))
+      const nextGeometry = { ...currentGeometry, anchors: nextAnchors }
       const movedStopAnchors: Array<{ stopId: string; anchor: Vector3Like }> = []
       const nextStops = currentProps.stops.map((stop) => {
-        if (stop.legId !== currentPathLeg.id || !stop.controlAnchorId) {
+        if (!stop.controlAnchorId) {
           return stop
         }
         const previousAnchor = previousAnchorsById.get(stop.controlAnchorId)
@@ -20318,7 +20259,7 @@ export const useSceneStore = defineStore('scene', {
           vertices: nextVertices.map((point) => ({ x: point.x, y: point.y, z: point.z })),
         })
         this.updateNodeComponentProps(nodeId, component.id, {
-          legs: nextLegs,
+          geometry: nextGeometry,
           stops: nextStops,
         })
         movedStopAnchors.forEach(({ stopId, anchor }) => {
@@ -20345,7 +20286,6 @@ export const useSceneStore = defineStore('scene', {
     },
 
     moveGuideRoutePathAnchorByHandle(nodeId: string, options: {
-      legId: string
       anchorId: string
       anchor: Vector3Like
     }): boolean {
@@ -20357,13 +20297,12 @@ export const useSceneStore = defineStore('scene', {
         return false
       }
       const currentProps = clampGuideRouteComponentProps(component.props)
-      const handle = findGuideRoutePathHandle(currentProps, options.legId, options.anchorId)
+      const handle = findGuideRoutePathHandle(currentProps, options.anchorId)
       if (!handle || handle.locked) {
         return false
       }
       const nextProps = moveGuideRoutePathAnchor(
         currentProps,
-        options.legId,
         options.anchorId,
         options.anchor,
       )
@@ -20371,9 +20310,7 @@ export const useSceneStore = defineStore('scene', {
         return false
       }
       const linkedStopIds = currentProps.stops
-        .filter((stop) => (
-          stop.legId === options.legId && stop.controlAnchorId === options.anchorId
-        ))
+        .filter((stop) => stop.controlAnchorId === options.anchorId)
         .map((stop) => stop.id)
 
       this.captureHistorySnapshot()
@@ -20399,7 +20336,6 @@ export const useSceneStore = defineStore('scene', {
     },
 
     removeGuideRoutePathAnchorByHandle(nodeId: string, options: {
-      legId: string
       anchorId: string
     }): boolean {
       const target = findNodeById(this.nodes, nodeId)
@@ -20410,7 +20346,7 @@ export const useSceneStore = defineStore('scene', {
         return false
       }
       const currentProps = clampGuideRouteComponentProps(component.props)
-      const handle = findGuideRoutePathHandle(currentProps, options.legId, options.anchorId)
+      const handle = findGuideRoutePathHandle(currentProps, options.anchorId)
       if (!handle) {
         return false
       }
@@ -20430,36 +20366,6 @@ export const useSceneStore = defineStore('scene', {
         if (!updated) {
           return false
         }
-        for (const candidate of this.nodes) {
-          const candidateComponent = candidate.components?.[GUIDE_ROUTE_COMPONENT_TYPE] as
-            | SceneNodeComponentState<GuideRouteComponentProps>
-            | undefined
-          if (!candidateComponent?.id) {
-            continue
-          }
-          const candidateProps = clampGuideRouteComponentProps(candidateComponent.props)
-          const connections = candidateProps.stopConnections ?? []
-          const nextConnections = connections.filter((connection) => !(
-            (connection.from.kind === 'path-anchor'
-              && connection.from.routeNodeId === nodeId
-              && connection.from.legId === options.legId
-              && connection.from.anchorId === options.anchorId)
-            || (connection.to.kind === 'path-anchor'
-              && connection.to.routeNodeId === nodeId
-              && connection.to.legId === options.legId
-              && connection.to.anchorId === options.anchorId)
-          ))
-          if (nextConnections.length !== connections.length) {
-            this.updateNodeComponentProps(
-              candidate.id,
-              candidateComponent.id,
-              {
-                ...candidateProps,
-                stopConnections: nextConnections,
-              } as unknown as Partial<Record<string, unknown>>,
-            )
-          }
-        }
         this.refreshGuideRoutePathDisplay(nodeId)
         const remainingHandles = resolveGuideRoutePathHandles(result.props)
         if (remainingHandles.length > 0) {
@@ -20477,7 +20383,6 @@ export const useSceneStore = defineStore('scene', {
     },
 
     addGuideRouteStopAtPathAnchor(nodeId: string, options: {
-      legId: string
       anchorId: string
       name?: string
     }): { stopId: string; created: boolean } | null {
@@ -20491,7 +20396,7 @@ export const useSceneStore = defineStore('scene', {
       const currentProps = clampGuideRouteComponentProps(component.props)
       const result = addGuideRouteStopAtPathAnchorInProps(currentProps, options)
       const handle = result
-        ? findGuideRoutePathHandle(result.props, options.legId, options.anchorId)
+        ? findGuideRoutePathHandle(result.props, options.anchorId)
         : null
       if (!result || !handle) {
         return null
@@ -20523,7 +20428,6 @@ export const useSceneStore = defineStore('scene', {
     },
 
     addGuideRouteStopAtRoute(nodeId: string, options: {
-      legId: string
       anchor: Vector3Like
       anchorIndex?: number | null
     }): { stopId: string } | null {
@@ -20537,9 +20441,12 @@ export const useSceneStore = defineStore('scene', {
       const current = clampGuideRouteComponentProps(component.props)
       let nextProps: GuideRouteComponentProps | null = null
       let stopId: string | null = null
-      if (typeof options.anchorIndex === 'number' && Number.isFinite(options.anchorIndex)) {
+      if (
+        current.geometry.kind === 'path'
+        && typeof options.anchorIndex === 'number'
+        && Number.isFinite(options.anchorIndex)
+      ) {
         const inserted = insertGuideRoutePathStop(current, {
-          legId: options.legId,
           anchorIndex: options.anchorIndex,
           anchor: options.anchor,
         })
@@ -20549,13 +20456,10 @@ export const useSceneStore = defineStore('scene', {
         }
       } else {
         const added = addGuideRouteStop(current, {
-          legId: options.legId,
           anchor: options.anchor,
         })
-        if (added) {
-          nextProps = added.props
-          stopId = added.stopId
-        }
+        nextProps = added.props
+        stopId = added.stopId
       }
       if (!nextProps || !stopId) {
         return null
@@ -20583,12 +20487,11 @@ export const useSceneStore = defineStore('scene', {
       }
       const current = clampGuideRouteComponentProps(component.props)
       const stop = current.stops.find((entry) => entry.id === stopId)
-      const leg = stop ? current.legs.find((entry) => entry.id === stop.legId) : null
-      if (!stop || !leg || leg.kind === 'road') {
+      if (!stop || current.geometry.kind === 'road') {
         return false
       }
       const controlAnchor = stop.controlAnchorId
-        ? findGuideRoutePathHandle(current, stop.legId, stop.controlAnchorId)
+        ? findGuideRoutePathHandle(current, stop.controlAnchorId)
         : null
       if (controlAnchor?.locked) {
         return false
@@ -20714,12 +20617,8 @@ export const useSceneStore = defineStore('scene', {
       }
       const current = clampGuideRouteComponentProps(component.props)
       const nextProps = options.endpoint === 'start'
-        ? prependGuideRoutePathExtension(current, options.endpointPoint, options.points, {
-            surfaceProviderNodeId: options.surfaceProviderNodeId,
-          })
-        : appendGuideRoutePathExtension(current, options.endpointPoint, options.points, {
-            surfaceProviderNodeId: options.surfaceProviderNodeId,
-          })
+        ? prependGuideRoutePathExtension(current, options.endpointPoint, options.points)
+        : appendGuideRoutePathExtension(current, options.endpointPoint, options.points)
       const updated = this.updateNodeComponentProps(
         nodeId,
         component.id,
@@ -20749,23 +20648,23 @@ export const useSceneStore = defineStore('scene', {
       if (!stop) {
         return null
       }
-      const sourceLeg = parentProps.legs.find((leg) => leg.id === stop.legId)
-      if (!sourceLeg) {
-        return null
-      }
+      const sourceGeometry = parentProps.geometry
       const branchProps = createGuideRouteBranchProps({
         parentRouteNodeId: parent.id,
         sourceStop: stop,
         points: options.points,
-        travelMode: sourceLeg.travelMode,
-        surfaceProviderNodeId: sourceLeg.kind === 'road'
-          ? sourceLeg.providerNodeId
-          : sourceLeg.surfaceProviderNodeId,
+        travelMode: parentProps.travelMode,
+        speedProfile: parentProps.speedProfile,
+        surfaceProviderNodeId: sourceGeometry.kind === 'road'
+          ? sourceGeometry.providerNodeId
+          : sourceGeometry.surfaceProviderNodeId,
       })
       const created = this.createGuideRouteNode({
         points: options.points,
         name: options.name?.trim() || `${parent.name?.trim() || 'Guide Route'} 分支`,
-        legs: branchProps.legs,
+        geometry: branchProps.geometry,
+        travelMode: branchProps.travelMode,
+        speedProfile: branchProps.speedProfile,
         loop: false,
         branchOrigin: branchProps.branchOrigin,
       })
@@ -20782,7 +20681,6 @@ export const useSceneStore = defineStore('scene', {
 
     createGuideRouteBranchFromRoute(options: {
       parentRouteNodeId: string
-      legId: string
       anchor: Vector3Like
       anchorIndex: number | null
       points: Vector3Like[]
@@ -20810,12 +20708,8 @@ export const useSceneStore = defineStore('scene', {
         return null
       }
       const originalProps = clampGuideRouteComponentProps(parentComponent.props)
-      const sourceLeg = originalProps.legs.find((leg) => leg.id === options.legId)
-      if (!sourceLeg) {
-        return null
-      }
       if (
-        sourceLeg.kind === 'path'
+        originalProps.geometry.kind === 'path'
         && (
           typeof options.anchorIndex !== 'number'
           || !Number.isFinite(options.anchorIndex)
@@ -20833,25 +20727,15 @@ export const useSceneStore = defineStore('scene', {
       let parentChanged = false
       try {
         let sourceStop = parentProps.stops.find((stop) => (
-          stop.legId === sourceLeg.id
-          && pointsEqual(stop.anchor, options.anchor)
+          pointsEqual(stop.anchor, options.anchor)
         )) ?? null
         if (!sourceStop) {
-          const prepared = sourceLeg.kind === 'path'
+          const prepared = originalProps.geometry.kind === 'path'
             ? insertGuideRoutePathStop(parentProps, {
-                legId: sourceLeg.id,
                 anchorIndex: options.anchorIndex!,
                 anchor: options.anchor,
               })
-            : (() => {
-                const added = addGuideRouteStop(parentProps, {
-                  legId: sourceLeg.id,
-                  anchor: options.anchor,
-                })
-                return added
-                  ? { props: added.props, stopId: added.stopId }
-                  : null
-              })()
+            : addGuideRouteStop(parentProps, { anchor: options.anchor })
           if (!prepared) {
             return null
           }
@@ -20871,23 +20755,23 @@ export const useSceneStore = defineStore('scene', {
           this.refreshGuideRoutePathDisplay(parent.id)
         }
 
-        const preparedLeg = parentProps.legs.find((leg) => leg.id === sourceLeg.id)
-        if (!preparedLeg) {
-          return null
-        }
+        const preparedGeometry = parentProps.geometry
         const branchProps = createGuideRouteBranchProps({
           parentRouteNodeId: parent.id,
           sourceStop,
           points: options.points,
-          travelMode: preparedLeg.travelMode,
-          surfaceProviderNodeId: preparedLeg.kind === 'road'
-            ? preparedLeg.providerNodeId
-            : preparedLeg.surfaceProviderNodeId,
+          travelMode: parentProps.travelMode,
+          speedProfile: parentProps.speedProfile,
+          surfaceProviderNodeId: preparedGeometry.kind === 'road'
+            ? preparedGeometry.providerNodeId
+            : preparedGeometry.surfaceProviderNodeId,
         })
         const created = this.createGuideRouteNode({
           points: options.points,
           name: options.name?.trim() || `${parent.name?.trim() || 'Guide Route'} 分支`,
-          legs: branchProps.legs,
+          geometry: branchProps.geometry,
+          travelMode: branchProps.travelMode,
+          speedProfile: branchProps.speedProfile,
           loop: false,
           branchOrigin: branchProps.branchOrigin,
         })
@@ -20936,9 +20820,9 @@ export const useSceneStore = defineStore('scene', {
       if (!fromEndpoint || !toEndpoint) {
         return null
       }
-      const endpointKey = (endpoint: GuideRouteConnectionEndpoint) => endpoint.kind === 'stop'
-        ? `stop\0${endpoint.routeNodeId}\0${endpoint.stopId}`
-        : `anchor\0${endpoint.routeNodeId}\0${endpoint.legId}\0${endpoint.anchorId}`
+      const endpointKey = (endpoint: GuideRouteConnectionEndpoint) => (
+        `stop\0${endpoint.routeNodeId}\0${endpoint.stopId}`
+      )
       const fromKey = endpointKey(fromEndpoint)
       const toKey = endpointKey(toEndpoint)
       if (fromKey === toKey) {
@@ -20956,13 +20840,7 @@ export const useSceneStore = defineStore('scene', {
       const endpointExists = (
         props: GuideRouteComponentProps,
         endpoint: GuideRouteConnectionEndpoint,
-      ) => endpoint.kind === 'stop'
-        ? props.stops.some((stop) => stop.id === endpoint.stopId)
-        : props.legs.some((leg) => (
-            leg.kind === 'path'
-            && leg.id === endpoint.legId
-            && leg.anchors.some((anchor) => anchor.id === endpoint.anchorId)
-          ))
+      ) => props.stops.some((stop) => stop.id === endpoint.stopId)
       const source = resolveProps(fromEndpoint.routeNodeId)
       const target = resolveProps(toEndpoint.routeNodeId)
       if (
@@ -21069,19 +20947,15 @@ export const useSceneStore = defineStore('scene', {
         return false
       }
       const props = clampGuideRouteComponentProps(component.props)
-      if (!props.legs.length || props.legs.some((leg) => leg.kind !== 'path')) {
+      if (props.geometry.kind !== 'path') {
         return false
       }
       const origin = target.position ?? { x: 0, y: 0, z: 0 }
-      const vertices = props.legs.flatMap((leg) => (
-        leg.kind === 'path'
-          ? leg.anchors.map((anchor) => ({
-              x: anchor.x - origin.x,
-              y: anchor.y - origin.y,
-              z: anchor.z - origin.z,
-            }))
-          : []
-      ))
+      const vertices = props.geometry.anchors.map((anchor) => ({
+        x: anchor.x - origin.x,
+        y: anchor.y - origin.y,
+        z: anchor.z - origin.z,
+      }))
       return vertices.length >= 2
         ? this.setGuideRouteDisplayVertices(nodeId, vertices)
         : false
@@ -21113,8 +20987,7 @@ export const useSceneStore = defineStore('scene', {
           continue
         }
         const props = clampGuideRouteComponentProps(component.props)
-        const firstLeg = props.legs[0]
-        const firstAnchor = firstLeg?.kind === 'path' ? firstLeg.anchors[0] : null
+        const firstAnchor = props.geometry.kind === 'path' ? props.geometry.anchors[0] : null
         if (!firstAnchor) {
           continue
         }
@@ -21243,9 +21116,10 @@ export const useSceneStore = defineStore('scene', {
         )
         const nextProps = clampGuideRouteComponentProps({
           loop: providerProps.road.routing.termination === 'loop',
-          legs: [createGuideRoadRouteLeg({ providerNodeId })],
+          geometry: createGuideRouteRoadGeometry({ providerNodeId }),
+          travelMode: oldProps.travelMode,
+          speedProfile: oldProps.speedProfile,
           stops: [],
-          transitions: [],
           origin: {
             kind: 'procedural-landscape-road',
             providerNodeId,

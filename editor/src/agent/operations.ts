@@ -2152,18 +2152,14 @@ async function executeDomainOperation(
               throw new AgentBridgeError('VALIDATION_FAILED', `${key} endpoint is required`)
             }
             const routeNodeId = readString(raw, 'routeNodeId')
-            return raw.kind === 'path-anchor'
-              ? {
-                  kind: 'path-anchor' as const,
-                  routeNodeId,
-                  legId: readString(raw, 'legId'),
-                  anchorId: readString(raw, 'anchorId'),
-                }
-              : {
-                  kind: 'stop' as const,
-                  routeNodeId,
-                  stopId: readString(raw, 'stopId'),
-                }
+            if (raw.kind !== 'stop') {
+              throw new AgentBridgeError('VALIDATION_FAILED', `${key} endpoint must be a Stop`)
+            }
+            return {
+              kind: 'stop' as const,
+              routeNodeId,
+              stopId: readString(raw, 'stopId'),
+            }
           }
           const connection = store.createGuideRouteStopConnection({
             from: readEndpoint('from'),

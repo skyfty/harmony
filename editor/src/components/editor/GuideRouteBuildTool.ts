@@ -20,7 +20,6 @@ export type GuideRouteBuildToolSession = {
   extensionEndpoint: 'start' | 'end' | null
   branchStopId: string | null
   branchRouteAnchor: {
-    legId: string
     anchor: Vector3Like
     anchorIndex: number | null
   } | null
@@ -51,7 +50,6 @@ export type GuideRouteBuildToolHandle = {
   }) => boolean
   beginBranchFromRoute: (options: {
     nodeId: string
-    legId: string
     anchor: Vector3Like
     anchorIndex: number | null
     surfaceProviderNodeId: string | null
@@ -544,14 +542,13 @@ export function createGuideRouteBuildTool(options: {
       options.showStartIndicator?.(point, { height: 0.2 })
       return true
     },
-    beginBranchFromRoute: ({ nodeId, legId, anchor, anchorIndex, surfaceProviderNodeId }) => {
+    beginBranchFromRoute: ({ nodeId, anchor, anchorIndex, surfaceProviderNodeId }) => {
       clearSession()
       const current = ensureSession()
       current.mode = 'branch'
       current.targetNodeId = nodeId
       current.branchStopId = null
       current.branchRouteAnchor = {
-        legId,
         anchor: { x: anchor.x, y: anchor.y, z: anchor.z },
         anchorIndex,
       }

@@ -550,7 +550,6 @@ import type {
 import type { EnvironmentSettings } from '@/types/environment'
 import {
   evaluateGuideRoute,
-  resolveCompiledGuideLegAtDistance,
   resolveGuideRoutePrimaryProviderNodeId,
 } from '@schema/guideRouteRuntime'
 import { buildPolylineMetricData, projectPointToPolyline } from '@schema/polylineProgress'
@@ -2096,7 +2095,7 @@ function resolveGuideRouteVisualDefinition(
   const overridesVisual = Boolean(propsOverride)
   if (
     !overridesVisual
-    && (!props || !props.legs?.some((leg) => leg.kind === 'road'))
+    && (!props || props.geometry?.kind !== 'road')
   ) {
     return fallback
   }
@@ -2149,7 +2148,7 @@ function syncGuideRouteStopOverlay(
       anchor: stop.definition.anchor,
       projected: stop.projectedPoint.toArray(),
       distance: stop.routeDistance,
-      legKind: effectiveProps.legs.find((leg) => leg.id === stop.definition.legId)?.kind ?? null,
+      geometryKind: effectiveProps.geometry.kind,
     })),
   })
   const group = existing instanceof THREE.Group ? existing : new THREE.Group()
@@ -2222,9 +2221,7 @@ function syncGuideRouteStopOverlay(
     anchorMarker.userData.nodeId = node.id
     anchorMarker.userData.stopId = stop.definition.id
     anchorMarker.userData.baseRadius = 0.35
-    anchorMarker.userData.isLockedToRoad = (
-      effectiveProps.legs.find((leg) => leg.id === stop.definition.legId)?.kind === 'road'
-    )
+    anchorMarker.userData.isLockedToRoad = effectiveProps.geometry.kind === 'road'
     group.add(anchorMarker)
 
     const projectedMarker = new THREE.Mesh(
@@ -2467,9 +2464,9 @@ function selectGuideRouteStopMarker(hit: GuideRouteStopMarkerHit): void {
     | Partial<GuideRouteComponentProps>
     | undefined
   const stop = props?.stops?.find((entry) => entry.id === hit.stopId) ?? null
-  const leg = stop ? props?.legs?.find((entry) => entry.id === stop.legId) : null
-  if (leg?.kind === 'path' && stop?.controlAnchorId) {
-    const index = leg.anchors.findIndex((anchor) => anchor.id === stop.controlAnchorId)
+  const geometry = props?.geometry
+  if (geometry?.kind === 'path' && stop?.controlAnchorId) {
+    const index = geometry.anchors.findIndex((anchor) => anchor.id === stop.controlAnchorId)
     if (index >= 0) {
       sceneStore.setSelectedGuideRouteWaypoint(hit.nodeId, index)
     }
@@ -2486,12 +2483,15 @@ function activateGuideRouteEndpointSelection(
   const props = node?.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as
     | Partial<GuideRouteComponentProps>
     | undefined
-  if (!node || !props?.legs?.length) {
+  if (
+    !node
+    || props?.geometry?.kind !== 'path'
+    || !Array.isArray(props.geometry.anchors)
+    || props.geometry.anchors.length < 2
+  ) {
     return false
   }
-  const leg = endpoint === 'start'
-    ? props.legs[0]
-    : props.legs[props.legs.length - 1]
+  const geometry = props.geometry
   const endpointHandle = resolveGuideRouteEndpointHandle(props, endpoint)
   const locked = !endpointHandle || endpointHandle.locked
   sceneStore.selectNode(nodeId)
@@ -2501,11 +2501,7 @@ function activateGuideRouteEndpointSelection(
   guideRouteEndpointSelection.value = {
     nodeId,
     endpoint,
-    surfaceProviderNodeId: leg?.kind === 'road'
-      ? leg.providerNodeId
-      : leg?.kind === 'path'
-        ? leg.surfaceProviderNodeId
-        : null,
+    surfaceProviderNodeId: geometry.surfaceProviderNodeId,
   }
   showLandscapeRoadPlacementNotice(
     locked
@@ -4117,14 +4113,6 @@ watch(
     syncSelectedGuideRouteVertexHandle()
   },
   { deep: true },
-)
-
-watch(
-  () => sceneStore.selectedGuideRouteLegId,
-  () => {
-    ensureGuideRouteVertexHandlesForSelectedNode({ force: true })
-    syncSelectedGuideRouteVertexHandle()
-  },
 )
 
 const buildToolsDisabled = computed(() => false)
@@ -6737,7 +6725,6 @@ type GuideRouteVertexDragState = {
   nodeId: string
   handleKey: string
   vertexIndex: number
-  legId: string
   anchorId: string
   endpoint: 'start' | 'end' | null
   locked: boolean
@@ -7918,9 +7905,7 @@ function resolveGuideRouteVertexHandleDescriptors(
   )
   runtime.updateMatrixWorld(true)
   const inverse = new THREE.Matrix4().copy(runtime.matrixWorld).invert()
-  const selectedLegId = sceneStore.selectedGuideRouteLegId
   return resolveGuideRoutePathHandles(props)
-    .filter((handle) => !selectedLegId || handle.legId === selectedLegId)
     .map((handle) => {
       const local = new THREE.Vector3(
         handle.anchor.x,
@@ -7930,7 +7915,6 @@ function resolveGuideRouteVertexHandleDescriptors(
       return {
         key: handle.key,
         vertexIndex: handle.vertexIndex,
-        legId: handle.legId,
         anchorId: handle.anchorId,
         point: { x: local.x, y: local.y, z: local.z },
         endpoint: handle.endpoint,
@@ -8081,44 +8065,15 @@ function resolveGuideRouteConnectionPointWorldPoint(
     | Partial<GuideRouteComponentProps>
     | undefined
   const evaluation = object ? evaluateGuideRouteWithProps(node, object) : null
-  if (endpoint.kind === 'stop') {
-    const stop = props?.stops?.find((entry) => entry.id === endpoint.stopId)
-    if (!stop) {
-      return null
-    }
-    const projected = evaluation?.stops.find((entry) => entry.definition.id === endpoint.stopId)?.projectedPoint
-    if (projected) {
-      target.copy(projected)
-    } else {
-      target.set(stop.anchor.x, stop.anchor.y, stop.anchor.z)
-    }
+  const stop = props?.stops?.find((entry) => entry.id === endpoint.stopId)
+  if (!stop) {
+    return null
+  }
+  const projected = evaluation?.stops.find((entry) => entry.definition.id === endpoint.stopId)?.projectedPoint
+  if (projected) {
+    target.copy(projected)
   } else {
-    const leg = props?.legs?.find((entry) => entry.kind === 'path' && entry.id === endpoint.legId)
-    const anchor = leg?.kind === 'path'
-      ? leg.anchors.find((entry) => entry.id === endpoint.anchorId)
-      : null
-    if (!anchor) {
-      return null
-    }
-    const compiled = evaluation?.legs.find((entry) => entry.definition.id === endpoint.legId)
-    let nearest: THREE.Vector3 | null = null
-    let nearestDistanceSq = Number.POSITIVE_INFINITY
-    for (const point of compiled?.points ?? []) {
-      const distanceSq = (
-        (point.x - anchor.x) ** 2
-        + (point.y - anchor.y) ** 2
-        + (point.z - anchor.z) ** 2
-      )
-      if (distanceSq < nearestDistanceSq) {
-        nearestDistanceSq = distanceSq
-        nearest = point
-      }
-    }
-    if (nearest) {
-      target.copy(nearest)
-    } else {
-      target.set(anchor.x, anchor.y, anchor.z)
-    }
+    target.set(stop.anchor.x, stop.anchor.y, stop.anchor.z)
   }
   target.y += 0.12
   // Route evaluation points, Stop anchors and authored path anchors are
@@ -8144,14 +8099,12 @@ function rebuildGuideRouteConnectionGroup(): void {
       | Partial<GuideRouteComponentProps>
       | undefined
     if (guideRouteConnectionMode.value) {
-      const stopPoints: THREE.Vector3[] = []
       for (const stop of props?.stops ?? []) {
         const endpoint: GuideRouteConnectionEndpoint = { kind: 'stop', routeNodeId: node.id, stopId: stop.id }
         const position = resolveGuideRouteConnectionPointWorldPoint(endpoint, node.id)
         if (!position) {
           continue
         }
-        stopPoints.push(position.clone())
         const marker = new THREE.Mesh(
           new THREE.SphereGeometry(0.3, 12, 9),
           new THREE.MeshBasicMaterial({ color: 0xffd54f, depthTest: false, depthWrite: false, toneMapped: false }),
@@ -8162,36 +8115,6 @@ function rebuildGuideRouteConnectionGroup(): void {
         marker.userData.isGuideRouteConnectionTarget = true
         marker.userData.endpoint = endpoint
         guideRouteConnectionGroup.add(marker)
-      }
-      for (const leg of props?.legs ?? []) {
-        if (leg.kind !== 'path') {
-          continue
-        }
-        for (const anchor of leg.anchors) {
-          if (!anchor.id) {
-            continue
-          }
-          const endpoint: GuideRouteConnectionEndpoint = {
-            kind: 'path-anchor',
-            routeNodeId: node.id,
-            legId: leg.id,
-            anchorId: anchor.id,
-          }
-          const position = resolveGuideRouteConnectionPointWorldPoint(endpoint, node.id)
-          if (!position || stopPoints.some((point) => point.distanceToSquared(position) <= 0.0025)) {
-            continue
-          }
-          const marker = new THREE.Mesh(
-            new THREE.OctahedronGeometry(0.3, 0),
-            new THREE.MeshBasicMaterial({ color: 0x55d6ff, depthTest: false, depthWrite: false, toneMapped: false }),
-          )
-          marker.position.copy(position)
-          marker.renderOrder = 10020
-          marker.raycast = () => {}
-          marker.userData.isGuideRouteConnectionTarget = true
-          marker.userData.endpoint = endpoint
-          guideRouteConnectionGroup.add(marker)
-        }
       }
     }
     for (const connection of props?.stopConnections ?? []) {
@@ -8452,16 +8375,16 @@ function tryBeginGuideRouteStopDrag(event: PointerEvent): boolean {
     | Partial<GuideRouteComponentProps>
     | undefined
   const stop = props?.stops?.find((entry) => entry.id === hit.stopId)
-  const leg = stop ? props?.legs?.find((entry) => entry.id === stop.legId) : null
-  const surfaceProviderNodeId = leg?.kind === 'road'
-    ? leg.providerNodeId
-    : leg?.kind === 'path'
-      ? leg.surfaceProviderNodeId
+  const geometry = props?.geometry
+  const surfaceProviderNodeId = geometry?.kind === 'road'
+    ? geometry.providerNodeId
+    : geometry?.kind === 'path'
+      ? geometry.surfaceProviderNodeId
       : null
-  if (!stop || !leg) {
+  if (!stop || !geometry) {
     return true
   }
-  if (leg.kind === 'road') {
+  if (geometry.kind === 'road') {
     return true
   }
   guideRouteStopDragState = {
@@ -8517,11 +8440,11 @@ function resolveGuideRouteRoadStopDragPosition(
     | Partial<GuideRouteComponentProps>
     | undefined
   const stop = props?.stops?.find((entry) => entry.id === state.stopId)
-  const leg = stop ? props?.legs?.find((entry) => entry.id === stop.legId) : null
-  if (!node || !props || leg?.kind !== 'road') {
+  const geometry = props?.geometry
+  if (!node || !props || !stop || geometry?.kind !== 'road') {
     return state.workingWorldPosition.clone()
   }
-  const providerObject = objectMap.get(leg.providerNodeId) ?? null
+  const providerObject = objectMap.get(geometry.providerNodeId) ?? null
   const routeObject = objectMap.get(state.nodeId) ?? null
   const evaluation = evaluateGuideRoute({
     routeNode: node,
@@ -9221,23 +9144,22 @@ function buildBoundaryWallPreviewFromLocalPoints(nodeId: string, points: Array<[
 
 function resolveGuideRouteDraggedAnchor(
   props: GuideRouteComponentProps,
-  legId: string,
   anchorId: string,
   x: number,
   z: number,
 ): THREE.Vector3 | null {
-  const leg = props.legs.find((entry) => entry.id === legId)
-  if (leg?.kind !== 'path') {
+  const geometry = props.geometry
+  if (geometry.kind !== 'path') {
     return null
   }
-  const anchor = leg.anchors.find((entry) => entry.id === anchorId)
+  const anchor = geometry.anchors.find((entry) => entry.id === anchorId)
   if (!anchor) {
     return null
   }
   let y = anchor.y
-  if (leg.surfaceProviderNodeId && !leg.preserveAuthoredY) {
+  if (geometry.surfaceProviderNodeId && !geometry.preserveAuthoredY) {
     const sampled = sampleProceduralLandscapeGuideRouteSurface(
-      leg.surfaceProviderNodeId,
+      geometry.surfaceProviderNodeId,
       x,
       z,
       0,
@@ -9313,7 +9235,6 @@ function removeSelectedGuideRoutePathAnchor(): boolean {
     return false
   }
   const removed = sceneStore.removeGuideRoutePathAnchorByHandle(node.id, {
-    legId: handle.legId,
     anchorId: handle.anchorId,
   })
   if (removed) {
@@ -9417,11 +9338,11 @@ function pickAnyGuideRouteSegmentAtPointer(
   return best ? { nodeId: best.nodeId, worldPoint: best.worldPoint } : null
 }
 
-function resolveGuideRouteStopPlacementLeg(
+function resolveGuideRouteStopPlacement(
   node: SceneNode,
   worldPoint: THREE.Vector3,
 ): {
-  leg: GuideRouteComponentProps['legs'][number]
+  geometryKind: GuideRouteComponentProps['geometry']['kind']
   anchor: THREE.Vector3
   anchorIndex: number | null
 } | null {
@@ -9431,7 +9352,7 @@ function resolveGuideRouteStopPlacementLeg(
   if (!component?.props) {
     return null
   }
-  const props = component.props as GuideRouteComponentProps
+  const props = clampGuideRouteComponentProps(component.props as Partial<GuideRouteComponentProps>)
   const providerNodeId = resolveGuideRoutePrimaryProviderNodeId(props)
   const evaluation = evaluateGuideRoute({
     routeNode: node,
@@ -9451,29 +9372,15 @@ function resolveGuideRouteStopPlacementLeg(
     worldPoint,
     new THREE.Vector3(),
   )
-  const compiled = resolveCompiledGuideLegAtDistance(evaluation, routeProjection.s)
-  if (!compiled) {
-    return null
-  }
-  const legMetric = buildPolylineMetricData(compiled.points, { closed: false, mode: '3d' })
-  if (!legMetric) {
-    return null
-  }
-  const legProjection = projectPointToPolyline(
-    compiled.points,
-    legMetric,
-    worldPoint,
-    new THREE.Vector3(),
-  )
-  const anchor = legProjection.closestPoint.clone()
-  if (compiled.definition.kind !== 'path') {
+  const anchor = routeProjection.closestPoint.clone()
+  if (props.geometry.kind !== 'path') {
     return {
-      leg: compiled.definition,
+      geometryKind: props.geometry.kind,
       anchor,
       anchorIndex: null,
     }
   }
-  const anchors = compiled.definition.anchors
+  const anchors = props.geometry.anchors
   let bestIndex = 1
   let bestDistance = Number.POSITIVE_INFINITY
   for (let index = 0; index + 1 < anchors.length; index += 1) {
@@ -9491,7 +9398,7 @@ function resolveGuideRouteStopPlacementLeg(
     }
   }
   return {
-    leg: compiled.definition,
+    geometryKind: 'path',
     anchor,
     anchorIndex: bestIndex,
   }
@@ -9515,12 +9422,11 @@ function tryCreateGuideRouteStopOnRouteClick(event: PointerEvent): boolean {
   }
   enterGuideRouteEditMode(nodeId)
   const worldPoint = segmentHit.worldPoint
-  const placement = resolveGuideRouteStopPlacementLeg(node, worldPoint)
+  const placement = resolveGuideRouteStopPlacement(node, worldPoint)
   if (!placement || placement.anchor.distanceTo(worldPoint) > 40) {
     return false
   }
   const result = sceneStore.addGuideRouteStopAtRoute(nodeId, {
-    legId: placement.leg.id,
     anchor: {
       x: placement.anchor.x,
       y: placement.anchor.y,
@@ -9532,7 +9438,7 @@ function tryCreateGuideRouteStopOnRouteClick(event: PointerEvent): boolean {
     return false
   }
   sceneStore.setSelectedGuideRouteStop(nodeId, result.stopId)
-  if (placement.leg.kind === 'road') {
+  if (placement.geometryKind === 'road') {
     showLandscapeRoadPlacementNotice(
       '已创建公路停靠点：可编辑、删除或创建分支，但不能拖动。',
       'info',
@@ -9683,7 +9589,6 @@ function tryBeginGuideRouteVertexDrag(event: PointerEvent): boolean {
     nodeId: selectedId,
     handleKey: hit.handleKey,
     vertexIndex: hit.vertexIndex,
-    legId: hit.legId,
     anchorId: hit.anchorId,
     endpoint: hit.endpoint,
     startX: event.clientX,
@@ -11827,19 +11732,14 @@ function resolveGuideRouteEndpointDrawingContext(
   if (evaluation.status !== 'ready' || evaluation.points.length < 2) {
     return null
   }
-  const leg = endpoint === 'start'
-    ? props.legs[0]
-    : props.legs[props.legs.length - 1]
   return {
     point: (endpoint === 'start'
       ? evaluation.points[0]!
       : evaluation.points[evaluation.points.length - 1]!
     ).clone(),
-    surfaceProviderNodeId: leg?.kind === 'road'
-      ? leg.providerNodeId
-      : leg?.kind === 'path'
-        ? leg.surfaceProviderNodeId
-        : null,
+    surfaceProviderNodeId: props.geometry.kind === 'road'
+      ? props.geometry.providerNodeId
+      : props.geometry.surfaceProviderNodeId,
   }
 }
 
@@ -11865,8 +11765,7 @@ function resolveGuideRouteBranchSource(): GuideRouteBranchSource | null {
   }
   const props = component.props as GuideRouteComponentProps
   const stop = props.stops.find((entry) => entry.id === selection.stopId)
-  const leg = stop ? props.legs.find((entry) => entry.id === stop.legId) : null
-  if (!stop || !leg) {
+  if (!stop) {
     return null
   }
   return {
@@ -11874,9 +11773,9 @@ function resolveGuideRouteBranchSource(): GuideRouteBranchSource | null {
     stopId: stop.id,
     stopName: stop.id,
     point: new THREE.Vector3(stop.anchor.x, stop.anchor.y, stop.anchor.z),
-    surfaceProviderNodeId: leg.kind === 'road'
-      ? leg.providerNodeId
-      : leg.surfaceProviderNodeId,
+    surfaceProviderNodeId: props.geometry.kind === 'road'
+      ? props.geometry.providerNodeId
+      : props.geometry.surfaceProviderNodeId,
   }
 }
 
@@ -11975,13 +11874,16 @@ function beginGuideRouteBranchFromRouteAtPointer(event: PointerEvent): boolean {
   if (!node || node.dynamicMesh?.type !== 'GuideRoute') {
     return false
   }
-  const placement = resolveGuideRouteStopPlacementLeg(node, segmentHit.worldPoint)
+  const placement = resolveGuideRouteStopPlacement(node, segmentHit.worldPoint)
   if (!placement || placement.anchor.distanceTo(segmentHit.worldPoint) > 40) {
     return false
   }
-  const surfaceProviderNodeId = placement.leg.kind === 'road'
-    ? placement.leg.providerNodeId
-    : placement.leg.surfaceProviderNodeId
+  const sourceNodeProps = clampGuideRouteComponentProps(
+    node.components?.[GUIDE_ROUTE_COMPONENT_TYPE]?.props as Partial<GuideRouteComponentProps>,
+  )
+  const surfaceProviderNodeId = sourceNodeProps.geometry.kind === 'road'
+    ? sourceNodeProps.geometry.providerNodeId
+    : sourceNodeProps.geometry.surfaceProviderNodeId
   sceneStore.selectNode(node.id)
   guideRouteEndpointSelection.value = null
   sceneStore.clearSelectedGuideRouteStop()
@@ -11989,7 +11891,6 @@ function beginGuideRouteBranchFromRouteAtPointer(event: PointerEvent): boolean {
   enterGuideRouteEditMode(node.id)
   guideRouteBuildTool.beginBranchFromRoute({
     nodeId: node.id,
-    legId: placement.leg.id,
     anchor: placement.anchor,
     anchorIndex: placement.anchorIndex,
     surfaceProviderNodeId,
@@ -22314,7 +22215,6 @@ function handlePointerMove(event: PointerEvent) {
 
     const nextAnchor = resolveGuideRouteDraggedAnchor(
       state.baseProps,
-      state.legId,
       state.anchorId,
       world.x,
       world.z,
@@ -22324,7 +22224,6 @@ function handlePointerMove(event: PointerEvent) {
     }
     const nextProps = moveGuideRoutePathAnchorInProps(
       state.baseProps,
-      state.legId,
       state.anchorId,
       { x: nextAnchor.x, y: nextAnchor.y, z: nextAnchor.z },
     )
@@ -23182,7 +23081,6 @@ async function handlePointerUp(event: PointerEvent) {
             )
           } else {
             const committed = sceneStore.moveGuideRoutePathAnchorByHandle(state.nodeId, {
-              legId: state.legId,
               anchorId: state.anchorId,
               anchor: {
                 x: state.workingAnchorWorld.x,

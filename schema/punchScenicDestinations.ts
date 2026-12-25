@@ -11,7 +11,6 @@ export type PunchScenicDestination = {
 
 export type GuideRouteNavigationStop = {
   routeNodeId: string
-  legId: string
   stopId: string
   travelMode: 'character' | 'vehicle' | 'both'
   position: { x: number; y: number; z: number }

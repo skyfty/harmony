@@ -3,7 +3,6 @@ import * as THREE from 'three'
 import {
   sampleEvaluatedGuideRouteAtDistance,
   type CompiledGuideStop,
-  type CompiledGuideTransition,
   type EvaluatedGuideRoute,
 } from './guideRouteRuntime'
 
@@ -251,25 +250,22 @@ function createWindowRoute(
       ? []
       : [{ ...stop, routeDistance: mappedDistance }]
   }).sort((left, right) => left.routeDistance - right.routeDistance)
-  const transitions = route.transitions.flatMap((transition): CompiledGuideTransition[] => {
-    const mappedDistance = mapRouteDistance(transition.routeDistance)
-    return mappedDistance === null
-      ? []
-      : [{ ...transition, routeDistance: mappedDistance }]
-  }).sort((left, right) => left.routeDistance - right.routeDistance)
   return {
     ...route,
     points,
     normals,
     cumulativeLengths,
     totalLength,
-    legs: route.legs.map((leg) => ({
-      ...leg,
-      routeStartDistance: 0,
-      routeEndDistance: totalLength,
-    })),
+    segment: route.segment
+      ? {
+          ...route.segment,
+          points,
+          normals,
+          cumulativeLengths,
+          totalLength,
+        }
+      : null,
     stops,
-    transitions,
   }
 }
 

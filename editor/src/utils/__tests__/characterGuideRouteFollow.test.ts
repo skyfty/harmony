@@ -1,6 +1,10 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
-import { resolveCharacterRouteFollowSample } from '@schema/characterAutoTourRuntime'
+import {
+  resolveCharacterGroundOffsetY,
+  resolveCharacterRouteFollowSample,
+} from '@schema/characterAutoTourRuntime'
+import { clampCharacterControllerComponentProps } from '@schema/components/definitions/characterControllerComponent'
 
 describe('character Guide Route following', () => {
   it('projects progress in 3D when two floors share the same footprint', () => {
@@ -27,5 +31,14 @@ describe('character Guide Route following', () => {
     expect(closest.y).toBeCloseTo(5)
     expect(lookahead.y).toBeCloseTo(5)
     expect(lookahead.x).toBeCloseTo(8)
+  })
+
+  it('keeps the capsule centre at half height above the route surface', () => {
+    const props = clampCharacterControllerComponentProps({
+      colliderHeight: 1.7,
+      colliderRadius: 0.35,
+    })
+
+    expect(resolveCharacterGroundOffsetY(props)).toBeCloseTo(0.85)
   })
 })

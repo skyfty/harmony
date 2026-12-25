@@ -12,6 +12,7 @@ export type GuideRouteTopologyPoint = {
 }
 
 export type GuideRouteTopologyTraveler = 'character' | 'vehicle'
+export type GuideRouteTopologyTravelMode = GuideRouteTopologyTraveler | 'both'
 
 export type GuideRouteStopLinkKind = 'physical' | 'teleport'
 
@@ -28,15 +29,9 @@ export type GuideRouteStopLink = {
 }
 
 export type GuideRouteTopologyStop = GuideRouteStopRef & {
-  kind?: 'stop' | 'path-anchor'
+  kind?: 'stop'
   position: GuideRouteTopologyPoint
   routeDistanceM: number
-}
-
-export type GuideRouteTopologyTravelInterval = {
-  startDistanceM: number
-  endDistanceM: number
-  travelers: readonly GuideRouteTopologyTraveler[]
 }
 
 export type GuideRouteTopologySample = {
@@ -51,7 +46,7 @@ export type GuideRouteTopologyRoute = {
   /** Existing authored route branching remains a physical route relationship. */
   branchOrigin?: GuideRouteStopRef | null
   stops: readonly GuideRouteTopologyStop[]
-  travelIntervals: readonly GuideRouteTopologyTravelInterval[]
+  travelMode: GuideRouteTopologyTravelMode
   samples: readonly GuideRouteTopologySample[]
 }
 
@@ -188,53 +183,16 @@ function directionDistance(
   return direct >= -EPSILON ? Math.max(0, direct) : (loop ? direct + totalLengthM : Number.POSITIVE_INFINITY)
 }
 
-function rangeSupportsTraveler(
-  route: GuideRouteTopologyRoute,
-  startDistanceM: number,
-  endDistanceM: number,
-  traveler: GuideRouteTopologyTraveler,
-): boolean {
-  if (endDistanceM - startDistanceM <= EPSILON) {
-    return true
-  }
-  let cursor = startDistanceM
-  const intervals = route.travelIntervals
-    .filter((interval) => (
-      interval.endDistanceM > startDistanceM + EPSILON
-      && interval.startDistanceM < endDistanceM - EPSILON
-    ))
-    .slice()
-    .sort((left, right) => left.startDistanceM - right.startDistanceM)
-  for (const interval of intervals) {
-    if (interval.startDistanceM > cursor + EPSILON || !interval.travelers.includes(traveler)) {
-      return false
-    }
-    cursor = Math.max(cursor, Math.min(endDistanceM, interval.endDistanceM))
-  }
-  return cursor >= endDistanceM - EPSILON
-}
-
 function routeMovementSupportsTraveler(
-  route: GuideRouteTopologyRoute,
-  startDistanceM: number,
-  endDistanceM: number,
-  direction: -1 | 1,
-  traveler: GuideRouteTopologyTraveler,
+  _route: GuideRouteTopologyRoute,
+  _startDistanceM: number,
+  _endDistanceM: number,
+  _direction: -1 | 1,
+  _traveler: GuideRouteTopologyTraveler,
 ): boolean {
-  const total = Math.max(0, route.totalLengthM)
-  const from = Math.max(0, Math.min(total, startDistanceM))
-  const to = Math.max(0, Math.min(total, endDistanceM))
-  if (direction > 0 && to + EPSILON < from) {
-    return route.loop
-      && rangeSupportsTraveler(route, from, total, traveler)
-      && rangeSupportsTraveler(route, 0, to, traveler)
-  }
-  if (direction < 0 && from + EPSILON < to) {
-    return route.loop
-      && rangeSupportsTraveler(route, 0, to, traveler)
-      && rangeSupportsTraveler(route, from, total, traveler)
-  }
-  return rangeSupportsTraveler(route, Math.min(from, to), Math.max(from, to), traveler)
+  // Travel type now causes a controller handoff instead of removing a route
+  // edge. Keep the traveler argument for the existing graph algorithm shape.
+  return true
 }
 
 function projectToRoute(
@@ -694,7 +652,7 @@ export function planGuideRouteNetworkJourney(
   if (!result) {
     for (const [key, candidate] of best) {
       const stop = stopByKey.get(key)
-      if (!stop || stop.kind === 'path-anchor') {
+      if (!stop) {
         continue
       }
       if (!result) {

@@ -1,12 +1,13 @@
 import type { Vector3Like } from './core'
 import {
+  clampGuideRouteComponentProps,
   cloneGuideRouteComponentProps,
-  createGuidePathRouteLeg,
-  type GuidePathRouteLeg,
+  createGuideRoutePathGeometry,
+  type GuidePathGeometry,
   type GuideRouteBranchOrigin,
   type GuideRouteComponentProps,
-  type GuideRouteLeg,
   type GuideRoutePathAnchor,
+  type GuideRouteSpeedProfile,
   type GuideRouteStop,
   type GuideRouteTravelMode,
 } from './components/definitions/guideRouteComponent'
@@ -32,8 +33,8 @@ export function pointsEqual(a: Vector3Like, b: Vector3Like, epsilon = 1e-5): boo
   )
 }
 
-function createUniqueAnchorId(leg: GuidePathRouteLeg, preferred?: string): string {
-  const existing = new Set(leg.anchors.map((anchor) => anchor.id).filter(Boolean))
+function createUniqueAnchorId(geometry: GuidePathGeometry, preferred?: string): string {
+  const existing = new Set(geometry.anchors.map((anchor) => anchor.id).filter(Boolean))
   if (preferred && !existing.has(preferred)) {
     return preferred
   }
@@ -62,91 +63,48 @@ function trimDuplicatePoints(points: readonly Vector3Like[]): Vector3Like[] {
   return result
 }
 
-function resolveDefaultSurfaceProvider(
-  leg: GuideRouteLeg | null | undefined,
-  explicit: string | null | undefined,
-): string | null {
-  if (explicit !== undefined) {
-    return explicit?.trim() || null
-  }
-  if (!leg) {
-    return null
-  }
-  return leg.kind === 'road' ? leg.providerNodeId : leg.surfaceProviderNodeId
-}
-
 export function appendGuideRoutePathExtension(
   source: GuideRouteComponentProps,
-  endpoint: Vector3Like,
+  _endpoint: Vector3Like,
   extensionPoints: readonly Vector3Like[],
-  options: { surfaceProviderNodeId?: string | null } = {},
 ): GuideRouteComponentProps {
   const props = cloneGuideRouteComponentProps(source)
-  const newPoints = trimDuplicatePoints(extensionPoints)
-  if (!newPoints.length) {
+  if (props.geometry.kind !== 'path') {
     return props
   }
-  const lastLeg = props.legs[props.legs.length - 1] ?? null
-  if (lastLeg?.kind === 'path') {
-    for (const point of newPoints) {
-      const lastAnchor = lastLeg.anchors[lastLeg.anchors.length - 1]
-      if (!lastAnchor || !pointsEqual(lastAnchor, point)) {
-        lastLeg.anchors.push(createGuideRoutePathAnchor(
-          point,
-          createUniqueAnchorId(lastLeg),
-        ))
-      }
+  for (const point of trimDuplicatePoints(extensionPoints)) {
+    const lastAnchor = props.geometry.anchors[props.geometry.anchors.length - 1]
+    if (!lastAnchor || !pointsEqual(lastAnchor, point)) {
+      props.geometry.anchors.push(createGuideRoutePathAnchor(
+        point,
+        createUniqueAnchorId(props.geometry),
+      ))
     }
-    return props
   }
-  const providerNodeId = resolveDefaultSurfaceProvider(lastLeg, options.surfaceProviderNodeId)
-  const anchors = [
-    createGuideRoutePathAnchor(endpoint),
-    ...newPoints.map((point) => createGuideRoutePathAnchor(point)),
-  ]
-  props.legs.push(createGuidePathRouteLeg({
-    travelMode: lastLeg?.travelMode ?? 'character',
-    speedProfile: lastLeg?.speedProfile,
-    surfaceProviderNodeId: providerNodeId,
-    preserveAuthoredY: !providerNodeId,
-    anchors,
-  }))
   return props
 }
 
 export function prependGuideRoutePathExtension(
   source: GuideRouteComponentProps,
-  endpoint: Vector3Like,
+  _endpoint: Vector3Like,
   extensionPoints: readonly Vector3Like[],
-  options: { surfaceProviderNodeId?: string | null } = {},
 ): GuideRouteComponentProps {
   const props = cloneGuideRouteComponentProps(source)
-  const outward = trimDuplicatePoints(extensionPoints)
-  if (!outward.length) {
+  if (props.geometry.kind !== 'path') {
     return props
   }
-  const firstLeg = props.legs[0] ?? null
-  if (firstLeg?.kind === 'path') {
-    const prepended = outward
-      .slice()
-      .reverse()
-      .filter((point) => !firstLeg.anchors[0] || !pointsEqual(firstLeg.anchors[0], point))
-      .map((point) => createGuideRoutePathAnchor(point))
-    firstLeg.anchors.unshift(...prepended)
-    return props
-  }
-  const providerNodeId = resolveDefaultSurfaceProvider(firstLeg, options.surfaceProviderNodeId)
-  const anchors = [
-    ...outward.slice().reverse().map((point) => createGuideRoutePathAnchor(point)),
-    createGuideRoutePathAnchor(endpoint),
-  ]
-  props.legs.unshift(createGuidePathRouteLeg({
-    travelMode: firstLeg?.travelMode ?? 'character',
-    speedProfile: firstLeg?.speedProfile,
-    surfaceProviderNodeId: providerNodeId,
-    preserveAuthoredY: !providerNodeId,
-    anchors,
-  }))
+  const geometry = props.geometry
+  const prepended = trimDuplicatePoints(extensionPoints)
+    .reverse()
+    .filter((point) => (
+      !geometry.anchors[0]
+      || !pointsEqual(geometry.anchors[0], point)
+    ))
+    .map((point) => createGuideRoutePathAnchor(
+      point,
+      createUniqueAnchorId(geometry),
+    ))
+  geometry.anchors.unshift(...prepended)
   return props
 }
 
@@ -155,6 +113,7 @@ export function createGuideRouteBranchProps(options: {
   sourceStop: GuideRouteStop
   points: readonly Vector3Like[]
   travelMode: GuideRouteTravelMode
+  speedProfile?: Partial<GuideRouteSpeedProfile>
   surfaceProviderNodeId: string | null
 }): GuideRouteComponentProps {
   const points = trimDuplicatePoints(options.points)
@@ -162,27 +121,25 @@ export function createGuideRouteBranchProps(options: {
     routeNodeId: options.parentRouteNodeId,
     stopId: options.sourceStop.id,
   }
-  return {
+  return clampGuideRouteComponentProps({
     loop: false,
-    legs: points.length >= 2
-      ? [createGuidePathRouteLeg({
-          travelMode: options.travelMode,
-          surfaceProviderNodeId: options.surfaceProviderNodeId,
-          preserveAuthoredY: !options.surfaceProviderNodeId,
-          anchors: points.map((point) => createGuideRoutePathAnchor(point)),
-        })]
-      : [],
+    travelMode: options.travelMode,
+    speedProfile: (options.speedProfile ?? {}) as GuideRouteSpeedProfile,
+    geometry: createGuideRoutePathGeometry({
+      surfaceProviderNodeId: options.surfaceProviderNodeId,
+      preserveAuthoredY: !options.surfaceProviderNodeId,
+      anchors: points.map((point) => createGuideRoutePathAnchor(point)),
+    }),
     stops: [],
-    transitions: [],
+    stopConnections: [],
     origin: null,
     branchOrigin,
-  }
+  })
 }
 
 export function insertGuideRoutePathStop(
   source: GuideRouteComponentProps,
   options: {
-    legId: string
     anchorIndex: number
     anchor: Vector3Like
   },
@@ -192,21 +149,17 @@ export function insertGuideRoutePathStop(
   anchorId: string
 } | null {
   const props = cloneGuideRouteComponentProps(source)
-  const leg = props.legs.find((entry): entry is GuidePathRouteLeg => (
-    entry.id === options.legId && entry.kind === 'path'
-  ))
-  if (!leg) {
+  if (props.geometry.kind !== 'path') {
     return null
   }
-  const anchorIndex = Math.max(0, Math.min(leg.anchors.length, Math.trunc(options.anchorIndex)))
-  const anchorId = createUniqueAnchorId(leg)
+  const anchorIndex = Math.max(0, Math.min(props.geometry.anchors.length, Math.trunc(options.anchorIndex)))
+  const anchorId = createUniqueAnchorId(props.geometry)
   const anchor = createGuideRoutePathAnchor(options.anchor, anchorId)
-  leg.anchors.splice(anchorIndex, 0, anchor)
+  props.geometry.anchors.splice(anchorIndex, 0, anchor)
   const stopId = createGuideRouteEntityId('stop')
   props.stops.push({
     id: stopId,
     anchor: copyGuideRoutePoint(options.anchor),
-    legId: leg.id,
     controlAnchorId: anchorId,
   })
   return { props, stopId, anchorId }
@@ -215,19 +168,14 @@ export function insertGuideRoutePathStop(
 export function addGuideRouteStop(
   source: GuideRouteComponentProps,
   options: {
-    legId: string
     anchor: Vector3Like
   },
-): { props: GuideRouteComponentProps; stopId: string } | null {
+): { props: GuideRouteComponentProps; stopId: string } {
   const props = cloneGuideRouteComponentProps(source)
-  if (!props.legs.some((leg) => leg.id === options.legId)) {
-    return null
-  }
   const stopId = createGuideRouteEntityId('stop')
   props.stops.push({
     id: stopId,
     anchor: copyGuideRoutePoint(options.anchor),
-    legId: options.legId,
     controlAnchorId: null,
   })
   return { props, stopId }
@@ -236,7 +184,6 @@ export function addGuideRouteStop(
 export function addGuideRouteStopAtPathAnchor(
   source: GuideRouteComponentProps,
   options: {
-    legId: string
     anchorId: string
   },
 ): {
@@ -245,16 +192,14 @@ export function addGuideRouteStopAtPathAnchor(
   created: boolean
 } | null {
   const props = cloneGuideRouteComponentProps(source)
-  const leg = props.legs.find((entry): entry is GuidePathRouteLeg => (
-    entry.id === options.legId && entry.kind === 'path'
-  ))
-  const anchor = leg?.anchors.find((entry) => entry.id === options.anchorId)
-  if (!leg || !anchor) {
+  if (props.geometry.kind !== 'path') {
     return null
   }
-  const existing = props.stops.find((stop) => (
-    stop.legId === leg.id && stop.controlAnchorId === anchor.id
-  ))
+  const anchor = props.geometry.anchors.find((entry) => entry.id === options.anchorId)
+  if (!anchor) {
+    return null
+  }
+  const existing = props.stops.find((stop) => stop.controlAnchorId === anchor.id)
   if (existing) {
     return {
       props,
@@ -266,7 +211,6 @@ export function addGuideRouteStopAtPathAnchor(
   props.stops.push({
     id: stopId,
     anchor: copyGuideRoutePoint(anchor),
-    legId: leg.id,
     controlAnchorId: anchor.id,
   })
   return {
@@ -287,11 +231,8 @@ export function moveGuideRouteStop(
     return null
   }
   stop.anchor = copyGuideRoutePoint(anchor)
-  if (stop.controlAnchorId) {
-    const leg = props.legs.find((entry): entry is GuidePathRouteLeg => (
-      entry.id === stop.legId && entry.kind === 'path'
-    ))
-    const controlAnchor = leg?.anchors.find((entry) => entry.id === stop.controlAnchorId)
+  if (stop.controlAnchorId && props.geometry.kind === 'path') {
+    const controlAnchor = props.geometry.anchors.find((entry) => entry.id === stop.controlAnchorId)
     if (controlAnchor) {
       controlAnchor.x = anchor.x
       controlAnchor.y = anchor.y
@@ -320,7 +261,6 @@ export function removeGuideRouteStop(
 export function removeGuideRoutePathAnchor(
   source: GuideRouteComponentProps,
   options: {
-    legId: string
     anchorId: string
   },
 ): {
@@ -328,22 +268,20 @@ export function removeGuideRoutePathAnchor(
   removedAnchorId: string
 } | null {
   const props = cloneGuideRouteComponentProps(source)
-  const legIndex = props.legs.findIndex((leg) => leg.id === options.legId && leg.kind === 'path')
-  const leg = legIndex >= 0 ? props.legs[legIndex] : null
-  if (leg?.kind !== 'path' || leg.anchors.length <= 2) {
+  if (props.geometry.kind !== 'path' || props.geometry.anchors.length <= 2) {
     return null
   }
-  const anchorIndex = leg.anchors.findIndex((anchor) => anchor.id === options.anchorId)
+  const anchorIndex = props.geometry.anchors.findIndex((anchor) => anchor.id === options.anchorId)
   if (anchorIndex < 0) {
     return null
   }
-  const [removedAnchor] = leg.anchors.splice(anchorIndex, 1)
+  const [removedAnchor] = props.geometry.anchors.splice(anchorIndex, 1)
   for (const stop of props.stops) {
-    if (stop.legId === leg.id && stop.controlAnchorId === removedAnchor?.id) {
+    if (stop.controlAnchorId === removedAnchor?.id) {
       stop.controlAnchorId = null
     }
   }
-  if (legIndex === 0 && anchorIndex === 0) {
+  if (anchorIndex === 0) {
     props.branchOrigin = null
   }
   return {
@@ -354,23 +292,22 @@ export function removeGuideRoutePathAnchor(
 
 export function moveGuideRoutePathAnchor(
   source: GuideRouteComponentProps,
-  legId: string,
   anchorId: string,
   point: Vector3Like,
 ): GuideRouteComponentProps | null {
   const props = cloneGuideRouteComponentProps(source)
-  const leg = props.legs.find((entry): entry is GuidePathRouteLeg => (
-    entry.id === legId && entry.kind === 'path'
-  ))
-  const anchor = leg?.anchors.find((entry) => entry.id === anchorId)
-  if (!leg || !anchor) {
+  if (props.geometry.kind !== 'path') {
+    return null
+  }
+  const anchor = props.geometry.anchors.find((entry) => entry.id === anchorId)
+  if (!anchor) {
     return null
   }
   anchor.x = point.x
   anchor.y = point.y
   anchor.z = point.z
   for (const stop of props.stops) {
-    if (stop.legId === legId && stop.controlAnchorId === anchorId) {
+    if (stop.controlAnchorId === anchorId) {
       stop.anchor = copyGuideRoutePoint(point)
     }
   }

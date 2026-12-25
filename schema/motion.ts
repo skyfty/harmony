@@ -4,34 +4,22 @@ export type { AutoTourRuntime, AutoTourRuntimeDeps, AutoTourRouteSnapResult } fr
 export { buildGuideRouteTravelWindow } from './guideRouteTourTarget'
 export type { GuideRouteTourTargetOptions, GuideRouteTravelWindow } from './guideRouteTourTarget'
 export {
-  GUIDE_ROUTE_HANDOFF_STOP_PREFIX,
-  buildGuideRouteRecoveryCandidates,
-  buildGuideRouteJourneySpanWindow,
-  planGuideRouteJourney,
-} from './guideRouteNetwork'
-export type {
-  GuideRouteJourneyActor,
-  GuideRouteJourneyControlSpan,
-  GuideRouteJourneyHandoff,
-  GuideRouteJourneyPlan,
-  GuideRouteJourneySegment,
-  GuideRouteRecoveryCandidate,
-  PlanGuideRouteJourneyOptions,
-} from './guideRouteNetwork'
-export {
   evaluateGuideRoute,
   sampleEvaluatedGuideRouteAtDistance,
-  resolveCompiledGuideLegAtDistance,
   resolveGuideRoutePrimaryProviderNodeId,
 } from './guideRouteRuntime'
 export type {
-  CompiledGuideLeg,
+  CompiledGuideRouteSegment,
   CompiledGuideStop,
-  CompiledGuideTransition,
   EvaluatedGuideRoute,
   EvaluatedGuideRouteStatus,
   GuideRouteStopEventContext,
 } from './guideRouteRuntime'
+export { resolveGuideRouteControllerHandoffs } from './guideRouteControllerHandoff'
+export type {
+  GuideRouteControllerHandoff,
+  GuideRouteControllerKind,
+} from './guideRouteControllerHandoff'
 export { AutoTourCameraAvoidanceController } from './autoTourCameraAvoidanceController'
 export { CharacterAutoTourRuntimeManager } from './characterAutoTourRuntime'
 export type {

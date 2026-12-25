@@ -9,12 +9,11 @@ export type GuideRouteEndpointKind = 'start' | 'end'
 export type GuideRoutePathHandle = {
   key: string
   vertexIndex: number
-  legId: string
   anchorId: string
   anchor: Vector3Like
   endpoint: GuideRouteEndpointKind | null
   locked: boolean
-  lockReason: 'road-boundary' | 'branch-origin' | null
+  lockReason: 'branch-origin' | null
 }
 
 /**
@@ -25,43 +24,24 @@ export function resolveGuideRoutePathHandles(
   props: Partial<GuideRouteComponentProps> | null | undefined,
 ): GuideRoutePathHandle[] {
   const normalized = clampGuideRouteComponentProps(props)
+  if (normalized.geometry.kind !== 'path') {
+    return []
+  }
+  const geometry = normalized.geometry
   const handles: GuideRoutePathHandle[] = []
-  let vertexIndex = 0
-  const lastLegIndex = normalized.legs.length - 1
-
-  normalized.legs.forEach((leg, legIndex) => {
-    if (leg.kind !== 'path') {
-      return
-    }
-    const previousLeg = legIndex > 0 ? normalized.legs[legIndex - 1] : null
-    const nextLeg = legIndex < lastLegIndex ? normalized.legs[legIndex + 1] : null
-    leg.anchors.forEach((anchor, anchorIndex) => {
-      const anchorId = anchor.id?.trim() || `anchor-${anchorIndex + 1}`
-      const isOverallStart = legIndex === 0 && anchorIndex === 0
-      const isOverallEnd = legIndex === lastLegIndex && anchorIndex === leg.anchors.length - 1
-      const branchLocked = isOverallStart && normalized.branchOrigin !== null
-      const previousRoadLocked = anchorIndex === 0 && previousLeg?.kind === 'road'
-      const nextRoadLocked = (
-        anchorIndex === leg.anchors.length - 1
-        && nextLeg?.kind === 'road'
-      )
-      const lockReason = branchLocked
-        ? 'branch-origin'
-        : previousRoadLocked || nextRoadLocked
-          ? 'road-boundary'
-          : null
-
-      handles.push({
-        key: `${leg.id}:${anchorId}`,
-        vertexIndex,
-        legId: leg.id,
-        anchorId,
-        anchor: { x: anchor.x, y: anchor.y, z: anchor.z },
-        endpoint: isOverallStart ? 'start' : isOverallEnd ? 'end' : null,
-        locked: lockReason !== null,
-        lockReason,
-      })
-      vertexIndex += 1
+  geometry.anchors.forEach((anchor, anchorIndex) => {
+    const anchorId = anchor.id?.trim() || `anchor-${anchorIndex + 1}`
+    const isStart = anchorIndex === 0
+    const isEnd = anchorIndex === geometry.anchors.length - 1
+    const branchLocked = isStart && normalized.branchOrigin !== null
+    handles.push({
+      key: anchorId,
+      vertexIndex: anchorIndex,
+      anchorId,
+      anchor: { x: anchor.x, y: anchor.y, z: anchor.z },
+      endpoint: isStart ? 'start' : isEnd ? 'end' : null,
+      locked: branchLocked,
+      lockReason: branchLocked ? 'branch-origin' : null,
     })
   })
 
@@ -70,11 +50,10 @@ export function resolveGuideRoutePathHandles(
 
 export function findGuideRoutePathHandle(
   props: Partial<GuideRouteComponentProps> | null | undefined,
-  legId: string,
   anchorId: string,
 ): GuideRoutePathHandle | null {
   return resolveGuideRoutePathHandles(props).find((handle) => (
-    handle.legId === legId && handle.anchorId === anchorId
+    handle.anchorId === anchorId
   )) ?? null
 }
 
