@@ -304,12 +304,6 @@
                   {{ isGuideWaypointMenuItemDisabled(selectedGuideWaypointItem) ? '暂不可前往' : '前往' }}
                 </text>
               </view>
-              <text
-                v-if="selectedGuideWaypointUnavailableReason"
-                class="viewer-guide-spot-popover__unavailable"
-              >
-                {{ selectedGuideWaypointUnavailableReason }}
-              </text>
             </view>
           </view>
         </view>
@@ -5674,22 +5668,6 @@ const selectedGuideWaypointItem = computed<GuideWaypointMenuItem | null>(() => {
 const selectedGuideSpotChecked = computed(() => (
   Boolean(selectedGuideSpotNodeId.value && punchedNodeIds.value.has(selectedGuideSpotNodeId.value))
 ));
-const selectedGuideWaypointUnavailableReason = computed(() => {
-  const item = selectedGuideWaypointItem.value;
-  if (!item) {
-    return '';
-  }
-  if (vehicleDrivePromptBusy.value) {
-    return '正在切换导览载具，请稍后再试。';
-  }
-  if (!item.navigationStop) {
-    return '该 Punch 节点附近没有可用的 Guide Route Stop。';
-  }
-  if (!resolveGuideWaypointActorForDestination(item.navigationStop.travelMode)) {
-    return '当前场景没有可用的角色或车辆完成这段导览。';
-  }
-  return '';
-});
 const scenicSpotHeartsAriaLabel = computed(() => {
   const lit = scenicSpotHearts.value.filter((item) => item.checked).length;
   return `景点打卡，已点亮 ${lit}/${scenicSpotHearts.value.length}`;
@@ -28352,7 +28330,6 @@ function handleGuideWaypointAutoTourStart(item: GuideWaypointMenuItem): void {
   guideRouteJourneyActivationRetryCount = 0;
   const navigationStop = item.navigationStop;
   if (!navigationStop) {
-    uni.showToast({ title: '该 Punch 节点附近没有可用的 Stop', icon: 'none' });
     return;
   }
   const actorNodeId = resolveGuideWaypointActorNodeId();

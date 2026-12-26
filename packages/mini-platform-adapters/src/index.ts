@@ -388,10 +388,10 @@ function installUpdateManagerByUni(): void {
     const updateManager = uni.getUpdateManager();
     updateManager.onUpdateReady(() => {
       uni.showModal({
+        showCancel: false,
         title: '发现新版本',
         content: '建议更新到最新版本后继续使用。',
         confirmText: '立即重启',
-        cancelText: '稍后再说',
         success: (result: { confirm?: boolean }) => {
           if (result.confirm) {
             updateManager.applyUpdate();
