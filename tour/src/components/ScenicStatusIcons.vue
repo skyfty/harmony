@@ -35,9 +35,13 @@
         <view class="checkin-icon__check-short" />
         <view class="checkin-icon__check-long" />
       </view>
-      <view v-else class="checkin-icon__pin" aria-hidden="true">
-        <view class="checkin-icon__pin-dot" />
-      </view>
+      <image
+        v-else
+        class="checkin-icon__image"
+        src="/static/images/real-scene-checkin.png"
+        mode="aspectFit"
+        aria-hidden="true"
+      />
     </view>
   </view>
 </template>
@@ -69,18 +73,13 @@ function couponTypeInitial(couponType: ScenicCouponTypeIcon): string {
 <style scoped lang="scss">
 .status-dock {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 5px;
-  padding: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.78);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  box-shadow: 0 3px 10px rgba(28, 42, 68, 0.16);
 }
 
 .status-group {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-end;
 }
 
 .coupon-group {
@@ -124,38 +123,23 @@ function couponTypeInitial(couponType: ScenicCouponTypeIcon): string {
 .checkin-icon {
   position: relative;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 1.5px solid #8190a5;
-  border-radius: 50%;
-  color: #66758a;
-  background: #f8fafc;
+  width: 22px;
+  height: 22px;
 }
 
 .checkin-icon--completed {
+  width: 22px;
+  height: 22px;
   border-color: #0e9b65;
   color: #ffffff;
   background: linear-gradient(145deg, #20c17f 0%, #078653 100%);
   box-shadow: 0 2px 6px rgba(7, 134, 83, 0.28);
 }
 
-.checkin-icon__pin {
-  position: relative;
-  width: 10px;
-  height: 10px;
-  border: 1.5px solid currentColor;
-  border-radius: 50% 50% 50% 0;
-  transform: rotate(-45deg) translate(1px, 1px);
-}
-
-.checkin-icon__pin-dot {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: currentColor;
+.checkin-icon__image {
+  display: block;
+  width: 22px;
+  height: 22px;
 }
 
 .checkin-icon__check {

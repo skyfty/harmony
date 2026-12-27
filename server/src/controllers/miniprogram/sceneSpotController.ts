@@ -404,6 +404,12 @@ export async function listHomepageSceneSpots(ctx: Context): Promise<void> {
       interactionBySpotId.set(String(interaction.sceneSpotId), interaction)
     }
   }
+  const couponTypesBySpot = await listAvailableCouponTypesBySpot(
+    ordered.map((spot) => ({
+      spotId: String(spot._id),
+      packageId: String(spot.sceneId),
+    })),
+  )
 
   const rowsDto = ordered
     .map((spot) => {
@@ -413,7 +419,11 @@ export async function listHomepageSceneSpots(ctx: Context): Promise<void> {
       // annotate which homepage bucket this spot came from
       const tag = homepageTagById.get(String(spot._id))
       if (tag) (dto as any).homepageTag = tag
-      return withInteractionState(dto, interactionBySpotId.get(String(spot._id)))
+      return withInteractionState(
+        dto,
+        interactionBySpotId.get(String(spot._id)),
+        couponTypesBySpot.get(String(spot._id)) ?? [],
+      )
     })
     .filter(Boolean)
 

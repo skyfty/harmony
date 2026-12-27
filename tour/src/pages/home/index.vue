@@ -46,6 +46,8 @@
             :is-featured="scenic.isFeatured"
             :is-hot="scenic.isHot"
             :real-scene-checked-in="scenic.realSceneCheckedIn"
+            :show-status-icons="true"
+            :available-coupon-types="scenic.availableCouponTypes"
             variant="list"
             :progress-percent="resolveScenicProgress(scenic.id).percent"
             :progress-text="resolveScenicProgress(scenic.id).description"

@@ -32,12 +32,6 @@
         <view v-if="scenic.slides.length > 1" class="page-indicator">
           <text class="page-indicator__text">{{ currentSlide + 1 }}/{{ scenic.slides.length }}</text>
         </view>
-        <view class="hero-status-dock">
-          <ScenicStatusIcons
-            :checked-in="scenic.realSceneCheckedIn"
-            :coupon-types="scenic.availableCouponTypes"
-          />
-        </view>
       </view>
 
       <!-- Content body overlapping hero image -->
@@ -46,22 +40,6 @@
         <view class="title-row">
           <view class="title-left">
             <text class="scenic-name">{{ scenic.title }}</text>
-            <view class="badge-wrap-detail">
-              <view v-if="scenic.isHot" class="badge badge-hot">热门</view>
-              <view v-if="scenic.isHome || scenic.isFeatured" class="badge badge-featured">精选</view>
-            </view>
-            <view class="rating-row">
-              <view class="stars-inline">
-                <text
-                  v-for="n in 5"
-                  :key="'s' + n"
-                  class="star-char"
-                  :class="{ filled: n <= Math.round(scenic.averageRating || 0) }"
-                >★</text>
-              </view>
-              <text class="rating-num">{{ ratingLabel }}</text>
-              <text class="rating-count">({{ formatFavoriteCount(scenic.favoriteCount) }}点赞)</text>
-            </view>
           </view>
           <view class="title-actions">
             <view
@@ -86,6 +64,29 @@
               <text class="favorite-btn__icon">{{ scenic.favorited ? '❤' : '♡' }}</text>
             </view>
           </view>
+        </view>
+        <view class="detail-badges-row">
+          <view class="badge-wrap-detail">
+            <view v-if="scenic.isHot" class="badge badge-hot">热门</view>
+            <view v-if="scenic.isHome || scenic.isFeatured" class="badge badge-featured">精选</view>
+          </view>
+          <ScenicStatusIcons
+            class="detail-status-icons"
+            :checked-in="scenic.realSceneCheckedIn"
+            :coupon-types="scenic.availableCouponTypes"
+          />
+        </view>
+        <view class="rating-row">
+          <view class="stars-inline">
+            <text
+              v-for="n in 5"
+              :key="'s' + n"
+              class="star-char"
+              :class="{ filled: n <= Math.round(scenic.averageRating || 0) }"
+            >★</text>
+          </view>
+          <text class="rating-num">{{ ratingLabel }}</text>
+          <text class="rating-count">({{ formatFavoriteCount(scenic.favoriteCount) }}点赞)</text>
         </view>
 
         <view class="progress-section">
@@ -475,13 +476,6 @@ function cloneScenicDetail(detail: ScenicDetailWithFlags): ScenicDetailWithFlags
   color: #ffffff;
 }
 
-.hero-status-dock {
-  position: absolute;
-  right: 12px;
-  bottom: 32px;
-  z-index: 2;
-}
-
 /* ---- Content body (overlaps hero) ---- */
 .detail-body {
   position: relative;
@@ -520,6 +514,19 @@ function cloneScenicDetail(detail: ScenicDetailWithFlags): ScenicDetailWithFlags
   gap: 4px;
   margin-top: 8px;
   flex-wrap: wrap;
+}
+
+.detail-badges-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  margin-top: 6px;
+}
+
+.detail-status-icons {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .stars-inline {
@@ -740,7 +747,6 @@ function cloneScenicDetail(detail: ScenicDetailWithFlags): ScenicDetailWithFlags
 
 /* Badges for scenic detail */
 .badge-wrap-detail {
-  margin-top: 6px;
   display: flex;
   gap: 8px;
   align-items: center;

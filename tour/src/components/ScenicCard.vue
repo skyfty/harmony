@@ -1,10 +1,6 @@
 <template>
   <view
-    :class="[
-      'card',
-      variant === 'list' ? 'list' : 'card-bg',
-      { 'list--with-status': variant === 'list' && showStatusIcons },
-    ]"
+    :class="['card', variant === 'list' ? 'list' : 'card-bg']"
     @tap="emit('tap')"
   >
     <template v-if="variant === 'list'">
@@ -24,7 +20,7 @@
 
       <view class="list-row">
         <image class="thumb" :src="coverUrl" mode="aspectFill" />
-        <view class="body-list">
+        <view :class="['body-list', { 'body-list--with-status': showStatusIcons }]">
           <view class="meta-row">
             <view class="badge-wrap">
               <view v-if="isHot" class="badge badge-hot">热门</view>
@@ -54,13 +50,13 @@
               <text class="progress-perc">{{ Math.max(0, Math.min(100, Math.round(progressPercent))) }}%</text>
             </view>
           </view>
+          <view v-if="showStatusIcons" class="status-dock-row">
+            <ScenicStatusIcons
+              :checked-in="realSceneCheckedIn"
+              :coupon-types="availableCouponTypes"
+            />
+          </view>
         </view>
-      </view>
-      <view v-if="showStatusIcons" class="status-dock-anchor">
-        <ScenicStatusIcons
-          :checked-in="realSceneCheckedIn"
-          :coupon-types="availableCouponTypes"
-        />
       </view>
     </template>
 
@@ -176,15 +172,13 @@ const emit = defineEmits<{ (event: 'tap'): void }>()
   box-sizing: border-box;
 }
 
-.list--with-status {
-  padding-bottom: 42px;
-}
-
-.status-dock-anchor {
-  position: absolute;
-  right: 10px;
-  bottom: 9px;
-  z-index: 2;
+.status-dock-row {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  min-height: 22px;
+  margin-top: auto;
+  padding-top: 6px;
 }
 
 .title-row {
@@ -202,7 +196,7 @@ const emit = defineEmits<{ (event: 'tap'): void }>()
   display: grid;
   grid-template-columns: 124px minmax(0, 1fr);
   column-gap: 12px;
-  align-items: start;
+  align-items: stretch;
   width: 100%;
   min-width: 0;
 }
@@ -263,7 +257,13 @@ const emit = defineEmits<{ (event: 'tap'): void }>()
   justify-content: flex-start;
   padding-top: 4px;
   padding-bottom: 6px;
+  min-height: 124px;
+  box-sizing: border-box;
   min-width: 0;
+}
+
+.body-list--with-status {
+  padding-bottom: 0;
 }
 
 .meta-row {
