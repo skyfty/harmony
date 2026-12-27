@@ -283,10 +283,18 @@
           "label": "地址"
         },
         "location": {
-          "label": "坐标（经度,纬度）",
-          "placeholder": "例如 116.33,39.92",
+          "label": "坐标",
+          "longitude": "经度（GCJ-02）",
+          "latitude": "纬度（GCJ-02）",
+          "longitudePlaceholder": "例如 116.397428",
+          "latitudePlaceholder": "例如 39.90923",
+          "placeholder": "粘贴百度坐标，例如 116.404,39.915",
           "openMap": "打开百度取点",
-          "invalid": "请输入正确的坐标格式，例如 116.33,39.92"
+          "convert": "转换为 GCJ-02",
+          "convertSuccess": "已转换并填入 GCJ-02 经纬度",
+          "invalidBaidu": "请输入有效的百度经纬度，例如 116.404,39.915",
+          "invalidPair": "经度和纬度必须同时填写，且经度范围为 -180 至 180、纬度范围为 -90 至 90",
+          "baiduHelp": "经度和纬度可同时留空。两种都填写后将用于 5 公里范围的实景打卡校验。"
         },
         "order": {
           "label": "排序"
@@ -348,7 +356,7 @@
       "help": {
         "coverImageSize": "上传时按 1:1 裁剪，最终生成 {width}×{height} 图片；原图至少需要 {width}×{height}。",
         "slideImageSize": "上传时按 {ratio} 裁剪，最大输出 {width}×{height}，最多 {max} 张；点击卡片可预览，保存后生效。",
-        "location": "可以先在百度取点页按地址定位，再复制坐标粘贴到这里；也支持直接粘贴经度,纬度，例如 116.33,39.92。"
+        "location": "所有景点坐标统一使用 GCJ-02。可在百度取点页按地址定位后复制坐标，通过下方转换工具换算并填入。"
       }
     },
     "detail": {

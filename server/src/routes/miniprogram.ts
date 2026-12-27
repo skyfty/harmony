@@ -97,6 +97,7 @@ import {
   createFeedback,
 } from '@/controllers/miniprogram/feedbackController'
 import { trackAnalyticsEvent } from '@/controllers/miniprogram/analyticsController'
+import { submitRealSceneCheckin } from '@/controllers/miniprogram/realSceneCheckinController'
 import { createMiniPunchRecord } from '@/controllers/miniprogram/punchRecordController'
 import {
   completeMiniTravelLeaveRecord,
@@ -164,6 +165,7 @@ miniRouter.post('/privacy/consent', acceptMiniPlatformPrivacyConsentHandler)
 // scenic interactions
 miniRouter.post('/scene-spots/:id/favorite', toggleSceneSpotFavorite)
 miniRouter.post('/scene-spots/:id/rate', rateSceneSpot)
+miniRouter.post('/scene-spots/:id/real-scene-checkin', submitRealSceneCheckin)
 miniRouter.post('/scene-spots/:id/comments', createSceneSpotComment)
 miniRouter.delete('/scene-spots/:id/comments/:commentId', deleteSceneSpotComment)
 miniRouter.get('/punch-records/progress', getMiniPunchProgress)

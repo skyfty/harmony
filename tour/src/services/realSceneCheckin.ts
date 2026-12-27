@@ -1,4 +1,4 @@
-import { trackAnalyticsEvent } from '@harmony/utils'
+import { miniRequest } from '@harmony/utils'
 import { ensureMiniAuth } from '@/api/mini/session'
 import { ensureMiniCapability } from '@/platform/runtime'
 
@@ -9,19 +9,10 @@ export interface CurrentLocation {
   longitude: number
 }
 
-export interface RealSceneCheckinResult extends CurrentLocation {
-  matchedSceneSpotId: string | null
-  matchedSceneSpotTitle: string | null
-  matchedSceneId: string | null
-  matchedDistanceMeters: number | null
-}
-
-type RealSceneCheckinEventResponse = {
-  success: boolean
-  matchedSceneSpotId?: string
-  matchedSceneSpotTitle?: string
-  matchedSceneId?: string
-  matchedDistanceMeters?: number
+export interface RealSceneCheckinResult {
+  checkedIn: boolean
+  newlyCheckedIn: boolean
+  reason: 'checked_in' | 'already_checked_in' | 'outside_range' | 'disabled' | 'target_unavailable'
 }
 
 function getLocationValue(value: unknown): number | null {
@@ -151,45 +142,26 @@ export function formatLocationText(location: CurrentLocation | null | undefined)
   return `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`
 }
 
-export async function startRealSceneCheckin(
-  source: {
-    path: string
-    sceneId?: string
-    sceneSpotId?: string
-    metadata?: Record<string, unknown>
-  },
-  options?: {
-    permissionGranted?: boolean
-  },
-): Promise<RealSceneCheckinResult> {
+export async function submitRealSceneCheckin(input: {
+  sceneId: string
+  sceneSpotId: string
+  location: CurrentLocation
+}): Promise<RealSceneCheckinResult> {
   await ensureMiniAuth()
-  const capabilityEnabled = await ensureMiniCapability('locationPicker')
-  if (!capabilityEnabled) {
-    throw new Error('当前平台暂不支持定位')
-  }
+  return await miniRequest<RealSceneCheckinResult>(
+    `/scene-spots/${encodeURIComponent(input.sceneSpotId)}/real-scene-checkin`,
+    {
+      method: 'POST',
+      body: {
+        sceneId: input.sceneId,
+        latitude: input.location.latitude,
+        longitude: input.location.longitude,
+      },
+    },
+  )
+}
 
-  const permission = options?.permissionGranted === true ? 'granted' : await requestLocationPermission()
-  if (permission !== 'granted') {
-    throw new Error(permission === 'denied' ? '定位权限已关闭' : '需要授予定位权限')
-  }
-
-  const location = await getCurrentLocation()
-  const response = (await trackAnalyticsEvent({
-    eventType: 'real_scene_location',
-    sceneId: source.sceneId,
-    sceneSpotId: source.sceneSpotId,
-    source: 'tour-miniapp',
-    path: source.path,
-    latitude: location.latitude,
-    longitude: location.longitude,
-    metadata: source.metadata,
-  })) as RealSceneCheckinEventResponse
-
-  return {
-    ...location,
-    matchedSceneSpotId: typeof response?.matchedSceneSpotId === 'string' ? response.matchedSceneSpotId : null,
-    matchedSceneSpotTitle: typeof response?.matchedSceneSpotTitle === 'string' ? response.matchedSceneSpotTitle : null,
-    matchedSceneId: typeof response?.matchedSceneId === 'string' ? response.matchedSceneId : null,
-    matchedDistanceMeters: typeof response?.matchedDistanceMeters === 'number' ? response.matchedDistanceMeters : null,
-  }
+export async function canAttemptAutomaticRealSceneCheckin(): Promise<boolean> {
+  await ensureMiniAuth()
+  return await ensureMiniCapability('locationPicker')
 }

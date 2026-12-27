@@ -22,6 +22,10 @@ import {
 } from './miniDtoUtils'
 import type { ProductDocument, SceneDocument } from '@/types/models'
 import { isProductListable } from '@/services/characterProductPolicy'
+import {
+  listAvailableCouponTypesBySpot,
+  type AvailableSceneSpotCouponType,
+} from '@/services/sceneSpotCouponPreviewService'
 
 const COMMENT_CONTENT_MAX_LENGTH = 500
 
@@ -264,12 +268,14 @@ type SceneSpotInteractionLean = {
 function withInteractionState(
   dto: ReturnType<typeof buildSceneSpotSummaryDto>,
   interaction?: SceneSpotInteractionLean | null,
+  availableCouponTypes: AvailableSceneSpotCouponType[] = [],
 ) {
   return {
     ...dto,
     favorited: interaction?.favorited === true,
     userRating: typeof interaction?.rating === 'number' ? interaction.rating : null,
     realSceneCheckedIn: interaction?.realSceneCheckedInAt != null,
+    availableCouponTypes,
   }
 }
 
@@ -486,6 +492,9 @@ export async function listSceneSpots(ctx: Context): Promise<void> {
       interactionBySpotId.set(String(interaction.sceneSpotId), interaction)
     }
   }
+  const couponTypesBySpot = await listAvailableCouponTypesBySpot(
+    spots.map((spot) => ({ spotId: String(spot._id), packageId: String(spot.sceneId) })),
+  )
 
   const rows = spots
     .map((spot) => {
@@ -494,7 +503,11 @@ export async function listSceneSpots(ctx: Context): Promise<void> {
         return null
       }
       const dto = buildSceneSpotSummaryDto(ctx, spot, scene)
-      return withInteractionState(dto, interactionBySpotId.get(String(spot._id)))
+      return withInteractionState(
+        dto,
+        interactionBySpotId.get(String(spot._id)),
+        couponTypesBySpot.get(String(spot._id)) ?? [],
+      )
     })
     .filter(Boolean)
 
@@ -524,11 +537,15 @@ export async function getSceneSpot(ctx: Context): Promise<void> {
   const interaction = userId
     ? await SceneSpotInteractionModel.findOne({ sceneSpotId: id, userId }).lean().exec()
     : null
+  const couponTypesBySpot = await listAvailableCouponTypesBySpot([
+    { spotId: String(spot._id), packageId: String(spot.sceneId) },
+  ])
 
   ctx.body = {
     sceneSpot: withInteractionState(
       buildSceneSpotSummaryDto(ctx, spot, scene),
       interaction as SceneSpotInteractionLean | null,
+      couponTypesBySpot.get(String(spot._id)) ?? [],
     ),
   }
 }

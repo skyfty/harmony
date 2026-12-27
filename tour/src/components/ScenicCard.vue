@@ -1,5 +1,12 @@
 <template>
-  <view :class="['card', variant === 'list' ? 'list' : 'card-bg']" @tap="emit('tap')">
+  <view
+    :class="[
+      'card',
+      variant === 'list' ? 'list' : 'card-bg',
+      { 'list--with-status': variant === 'list' && showStatusIcons },
+    ]"
+    @tap="emit('tap')"
+  >
     <template v-if="variant === 'list'">
       <view class="title-row title-row--list">
         <view class="name-fav">
@@ -22,7 +29,7 @@
             <view class="badge-wrap">
               <view v-if="isHot" class="badge badge-hot">热门</view>
               <view v-if="isFeatured" class="badge badge-featured">精选</view>
-              <view v-if="realSceneCheckedIn" class="badge badge-checkin">实景打卡</view>
+              <view v-if="realSceneCheckedIn && !showStatusIcons" class="badge badge-checkin">实景打卡</view>
             </view>
             <text v-if="address" class="address">{{ address }}</text>
           </view>
@@ -48,6 +55,12 @@
             </view>
           </view>
         </view>
+      </view>
+      <view v-if="showStatusIcons" class="status-dock-anchor">
+        <ScenicStatusIcons
+          :checked-in="realSceneCheckedIn"
+          :coupon-types="availableCouponTypes"
+        />
       </view>
     </template>
 
@@ -87,7 +100,7 @@
           </view>
         </view>
 
-        <view v-if="realSceneCheckedIn" class="checkin-chip">
+        <view v-if="realSceneCheckedIn && !showStatusIcons" class="checkin-chip">
           <text class="checkin-chip__text">实景打卡</text>
         </view>
 
@@ -98,6 +111,9 @@
 </template>
 
 <script setup lang="ts">
+import ScenicStatusIcons from '@/components/ScenicStatusIcons.vue';
+import type { ScenicCouponTypeIcon } from '@/types/scenic';
+
 defineProps<{
   name: string
   summary: string | null
@@ -105,6 +121,8 @@ defineProps<{
   isFeatured?: boolean
   isHot?: boolean
   realSceneCheckedIn?: boolean
+  showStatusIcons?: boolean
+  availableCouponTypes?: ScenicCouponTypeIcon[]
   rating?: number
   ratingCount?: number
   favoriteCount?: number
@@ -156,6 +174,17 @@ const emit = defineEmits<{ (event: 'tap'): void }>()
   height: auto;
   padding: 10px;
   box-sizing: border-box;
+}
+
+.list--with-status {
+  padding-bottom: 42px;
+}
+
+.status-dock-anchor {
+  position: absolute;
+  right: 10px;
+  bottom: 9px;
+  z-index: 2;
 }
 
 .title-row {

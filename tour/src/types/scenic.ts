@@ -16,6 +16,7 @@ export interface ScenicSummary {
   favorited: boolean;
   userRating: number | null;
   realSceneCheckedIn?: boolean;
+  availableCouponTypes?: ScenicCouponTypeIcon[];
   scene: {
     id: string;
     name: string;
@@ -23,6 +24,12 @@ export interface ScenicSummary {
     fileKey: string;
     fileSize: number;
   };
+}
+
+export interface ScenicCouponTypeIcon {
+  id: string;
+  name: string;
+  iconUrl: string;
 }
 
 export interface ScenicDetail extends ScenicSummary {}

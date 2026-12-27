@@ -68,6 +68,21 @@ function parseCoordinate(value: unknown): number {
   return NaN
 }
 
+function isEmptyCoordinate(value: unknown): boolean {
+  return value === undefined
+    || value === null
+    || (typeof value === 'string' && value.trim() === '')
+}
+
+function isValidCoordinatePair(longitude: number, latitude: number): boolean {
+  return Number.isFinite(longitude)
+    && Number.isFinite(latitude)
+    && longitude >= -180
+    && longitude <= 180
+    && latitude >= -90
+    && latitude <= 90
+}
+
 function isDataUrl(value: string): boolean {
   return /^data:/i.test(value.trim())
 }
@@ -477,10 +492,15 @@ export async function createSceneSpot(ctx: Context): Promise<void> {
 
     // attach location only when both coordinates are present
     const createLocation = ((): any => {
-      const lat = parseCoordinate(body.locationLat ?? (body.location && (body.location as any).lat))
-      const lng = parseCoordinate(body.locationLng ?? (body.location && (body.location as any).lng))
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        return { type: 'Point', coordinates: [Number(lng), Number(lat)] }
+      const latRaw = body.locationLat ?? (body.location && typeof body.location === 'object' ? (body.location as any).lat : undefined)
+      const lngRaw = body.locationLng ?? (body.location && typeof body.location === 'object' ? (body.location as any).lng : undefined)
+      const lat = parseCoordinate(latRaw)
+      const lng = parseCoordinate(lngRaw)
+      if (isValidCoordinatePair(lng, lat)) {
+        return { type: 'Point', coordinates: [lng, lat] }
+      }
+      if (!isEmptyCoordinate(latRaw) || !isEmptyCoordinate(lngRaw)) {
+        ctx.throw(400, 'Location longitude and latitude must both be valid and in range')
       }
       if (typeof body.location === 'string') {
         try {
@@ -488,12 +508,13 @@ export async function createSceneSpot(ctx: Context): Promise<void> {
           if (parsed && Array.isArray(parsed.coordinates) && parsed.coordinates.length === 2) {
             const px = parseCoordinate(parsed.coordinates[0])
             const py = parseCoordinate(parsed.coordinates[1])
-            if (Number.isFinite(px) && Number.isFinite(py)) {
-              return { type: 'Point', coordinates: [Number(px), Number(py)] }
+            if (isValidCoordinatePair(px, py)) {
+              return { type: 'Point', coordinates: [px, py] }
             }
+            ctx.throw(400, 'Location longitude and latitude must both be valid and in range')
           }
         } catch {
-          // ignore
+          if (body.location.trim()) ctx.throw(400, 'Invalid location coordinates')
         }
       }
       return undefined
@@ -654,8 +675,8 @@ export async function updateSceneSpot(ctx: Context): Promise<void> {
       const latEmpty = latRaw === undefined || latRaw === null || (typeof latRaw === 'string' && latRaw.trim() === '')
       const lngEmpty = lngRaw === undefined || lngRaw === null || (typeof lngRaw === 'string' && lngRaw.trim() === '')
 
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        return { type: 'Point', coordinates: [Number(lng), Number(lat)] }
+      if (isValidCoordinatePair(lng, lat)) {
+        return { type: 'Point', coordinates: [lng, lat] }
       }
       // explicit both empty -> clear location
       if ((hasLatProp && latEmpty) && (hasLngProp && lngEmpty)) {
@@ -675,8 +696,8 @@ export async function updateSceneSpot(ctx: Context): Promise<void> {
           if (parsed && Array.isArray(parsed.coordinates) && parsed.coordinates.length === 2) {
             const px = parseCoordinate(parsed.coordinates[0])
             const py = parseCoordinate(parsed.coordinates[1])
-            if (Number.isFinite(px) && Number.isFinite(py)) {
-              return { type: 'Point', coordinates: [Number(px), Number(py)] }
+            if (isValidCoordinatePair(px, py)) {
+              return { type: 'Point', coordinates: [px, py] }
             }
           }
         } catch {

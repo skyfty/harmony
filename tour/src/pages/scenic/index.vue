@@ -53,6 +53,8 @@
             :is-featured="scenic.isFeatured"
             :is-hot="scenic.isHot"
             :real-scene-checked-in="scenic.realSceneCheckedIn"
+            :show-status-icons="true"
+            :available-coupon-types="scenic.availableCouponTypes"
             variant="list"
             :progress-percent="resolveScenicProgress(scenic.id).percent"
             :progress-text="resolveScenicProgress(scenic.id).description"
@@ -72,7 +74,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onLoad, onShow } from '@dcloudio/uni-app'
 import { guardedNavigateTo } from '@/utils/navigationGuard'
 
 import BottomNav from '@/components/BottomNav.vue'
@@ -138,6 +140,13 @@ async function loadInitialData() {
 onMounted(() => {
   void loadInitialData()
   void loadScenicCheckinProgresses()
+})
+
+onShow(() => {
+  if (!isInitialLoading.value) {
+    void reload(keyword.value).catch(() => undefined)
+    void loadScenicCheckinProgresses()
+  }
 })
 
 const filtered = computed(() => {

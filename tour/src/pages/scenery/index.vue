@@ -69,6 +69,13 @@ import { onLoad, onShow, onUnload } from '@dcloudio/uni-app';
 import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue';
 import SceneLoadOverlay from './uni_modules/scenery/components/SceneLoadOverlay.vue';
 import { getProfile } from '@/api/mini/profile';
+import {
+  canAttemptAutomaticRealSceneCheckin,
+  getCurrentLocation,
+  getLocationPermissionState,
+  requestLocationPermission,
+  submitRealSceneCheckin,
+} from '@/services/realSceneCheckin';
 import { getDownloadCdnBaseUrl } from '@harmony/utils/http';
 import {
   completeTravelLeaveRecord,
@@ -407,10 +414,62 @@ async function loadRewardRuntimeContext(): Promise<void> {
 
 function handleViewerLoaded(): void {
   sceneryLoadError.value = '';
+  viewerLoaded.value = true;
+  void attemptAutomaticRealSceneCheckin();
 }
 
 function handleViewerError(message: string): void {
   sceneryLoadError.value = message || '当前场景预览加载失败';
+  viewerLoaded.value = false;
+}
+
+const viewerLoaded = ref(false);
+let realSceneCheckinAttempting = false;
+let realSceneCheckinSettled = false;
+let locationPermissionPromptedThisEntry = false;
+
+async function attemptAutomaticRealSceneCheckin(): Promise<void> {
+  if (
+    !viewerLoaded.value
+    || realSceneCheckinAttempting
+    || realSceneCheckinSettled
+    || !sceneId.value
+    || !sceneSpotId.value
+  ) {
+    return;
+  }
+
+  realSceneCheckinAttempting = true;
+  try {
+    const profile = await getProfile();
+    if (profile.realSceneCheckinEnabled === false) {
+      realSceneCheckinSettled = true;
+      return;
+    }
+    if (!await canAttemptAutomaticRealSceneCheckin()) {
+      realSceneCheckinSettled = true;
+      return;
+    }
+
+    let permission = await getLocationPermissionState();
+    if (permission === 'not_requested' && !locationPermissionPromptedThisEntry) {
+      locationPermissionPromptedThisEntry = true;
+      permission = await requestLocationPermission();
+    }
+    if (permission !== 'granted') return;
+
+    const location = await getCurrentLocation();
+    await submitRealSceneCheckin({
+      sceneId: sceneId.value,
+      sceneSpotId: sceneSpotId.value,
+      location,
+    });
+    realSceneCheckinSettled = true;
+  } catch {
+    // Automatic check-in is silent. A failed request can retry after returning to foreground.
+  } finally {
+    realSceneCheckinAttempting = false;
+  }
 }
 
 async function loadPunchProgress(): Promise<void> {
@@ -647,6 +706,7 @@ onLoad((query: Record<string, unknown> | undefined) => {
 
 onShow(() => {
   syncBackButtonTop();
+  void attemptAutomaticRealSceneCheckin();
 });
 
 onUnload(() => {

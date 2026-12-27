@@ -17,13 +17,6 @@
       <view class="hero-content">
         <view class="hero-copy">
           <text class="hero-title">探索你想去的景点</text>
-          <view
-            class="location-entry"
-            :class="{ 'location-entry--active': realSceneCheckinEnabled }"
-            @tap="handleLocationTap"
-          >
-            <text class="location-entry__text">{{ locationLabel }}</text>
-          </view>
         </view>
 
         <view class="search-box" @tap="openScenicSearch">
@@ -76,21 +69,12 @@ import BottomNav from '@/components/BottomNav.vue';
 import MiniAuthRecovery from '@/components/MiniAuthRecovery.vue';
 import RouteLoadingOverlay from '@/components/RouteLoadingOverlay.vue';
 import ScenicCard from '@/components/ScenicCard.vue';
-import { getProfile, listScenics } from '@/api/mini';
+import { listScenics } from '@/api/mini';
 import { listAchievements } from '@/api/mini/achievements';
 import { redirectToNav, type NavKey } from '@/utils/navKey';
 import { applyLightNavigationBar } from '@/utils/safeArea';
 import type { ScenicCheckinProgressItem } from '@/types/achievement';
-import type { UserProfile } from '@/types/profile';
 import type { ScenicSummary } from '@/types/scenic';
-import {
-  formatLocationText,
-  getLocationPermissionState,
-  promptOpenLocationSetting,
-  requestLocationPermission,
-  startRealSceneCheckin,
-  type LocationPermissionState,
-} from '@/services/realSceneCheckin';
 
 type HomeScenicSummary = ScenicSummary & {
   isFeatured?: boolean;
@@ -102,16 +86,11 @@ const keyword = ref('');
 const scenics = ref<HomeScenicSummary[]>([]);
 const scenicCheckinProgresses = ref<ScenicCheckinProgressItem[]>([]);
 const isInitialLoading = ref(true);
-const profile = ref<UserProfile | null>(null);
-const locationLabel = ref('当前位置');
-const locationUpdating = ref(false);
-const locationPermissionState = ref<LocationPermissionState>('not_requested');
 const listScenicsSafe = listScenics as (query?: {
   featured?: boolean;
   homepage?: boolean;
   q?: string;
 }) => Promise<HomeScenicSummary[]>;
-const realSceneCheckinEnabled = computed(() => profile.value?.realSceneCheckinEnabled !== false);
 
 async function reload() {
   // request homepage-ordered list: featured -> hot -> others, each ordered by their `order` field
@@ -136,7 +115,6 @@ onMounted(() => {
 
 onShow(() => {
   applyLightNavigationBar();
-  void syncProfileAndAutoLocate();
   void loadScenicCheckinProgresses();
 });
 
@@ -153,72 +131,6 @@ function openDetail(id: string) {
 
 function openScenicSearch() {
   void guardedNavigateTo('/pages/scenic/index');
-}
-
-async function loadProfile(): Promise<void> {
-  try {
-    profile.value = await getProfile();
-  } catch {
-    profile.value = null;
-  }
-}
-
-async function syncProfileAndAutoLocate(): Promise<void> {
-  await loadProfile();
-  if (!realSceneCheckinEnabled.value) {
-    locationPermissionState.value = 'not_requested';
-    locationLabel.value = '请先在我的页面开启实景打卡';
-    return;
-  }
-
-  const permissionState = await getLocationPermissionState();
-  locationPermissionState.value = permissionState;
-  if (permissionState === 'granted') {
-    void handleLocationTap(true);
-    return;
-  }
-
-  locationLabel.value = permissionState === 'denied' ? '去设置开启定位' : '开启定位';
-}
-
-async function handleLocationTap(skipPermissionRequest = false): Promise<void> {
-  if (!realSceneCheckinEnabled.value) {
-    uni.showToast({ title: '请先在我的页面开启实景打卡', icon: 'none' });
-    return;
-  }
-
-  if (locationUpdating.value) {
-    return;
-  }
-
-  locationUpdating.value = true;
-  try {
-    if (!skipPermissionRequest) {
-      const permissionState = await requestLocationPermission();
-      locationPermissionState.value = permissionState;
-      if (permissionState !== 'granted') {
-        locationLabel.value = permissionState === 'denied' ? '去设置开启定位' : '开启定位';
-        await promptOpenLocationSetting(permissionState);
-        return;
-      }
-    }
-
-    const result = await startRealSceneCheckin({
-      path: '/pages/home/index',
-    }, {
-      permissionGranted: true,
-    });
-    locationLabel.value =  '';
-
-    if (result.matchedSceneSpotTitle) {
-      uni.showToast({ title: `已打卡 ${result.matchedSceneSpotTitle}`, icon: 'none' });
-    } 
-  } catch (error) {
-    const message = error instanceof Error && error.message ? error.message : '定位失败';
-    uni.showToast({ title: message, icon: 'none' });
-  } finally {
-    locationUpdating.value = false;
-  }
 }
 
 function resolveScenicProgress(_scenicId: string): { percent: number; description: string } {

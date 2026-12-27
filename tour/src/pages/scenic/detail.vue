@@ -32,6 +32,12 @@
         <view v-if="scenic.slides.length > 1" class="page-indicator">
           <text class="page-indicator__text">{{ currentSlide + 1 }}/{{ scenic.slides.length }}</text>
         </view>
+        <view class="hero-status-dock">
+          <ScenicStatusIcons
+            :checked-in="scenic.realSceneCheckedIn"
+            :coupon-types="scenic.availableCouponTypes"
+          />
+        </view>
       </view>
 
       <!-- Content body overlapping hero image -->
@@ -43,7 +49,6 @@
             <view class="badge-wrap-detail">
               <view v-if="scenic.isHot" class="badge badge-hot">热门</view>
               <view v-if="scenic.isHome || scenic.isFeatured" class="badge badge-featured">精选</view>
-              <view v-if="scenic.realSceneCheckedIn" class="badge badge-checkin">实景打卡</view>
             </view>
             <view class="rating-row">
               <view class="stars-inline">
@@ -117,9 +122,10 @@
 </template>
 
 <script setup lang="ts">
-import { onLoad } from '@dcloudio/uni-app';
+import { onLoad, onShow } from '@dcloudio/uni-app';
 import { computed, ref } from 'vue';
 import { trackAnalyticsEvent } from '@harmony/utils';
+import ScenicStatusIcons from '@/components/ScenicStatusIcons.vue';
 import {
   getScenic,
   listAchievements,
@@ -143,6 +149,7 @@ const currentSlide = ref(0);
 const scenicCheckinProgress = ref<ScenicCheckinProgressItem | null>(null);
 const heroAspectRatio = 16 / 9;
 const heroHeight = ref(getHeroHeight());
+let detailLoadedOnce = false;
 
 
 
@@ -201,7 +208,21 @@ onLoad((query) => {
       console.error('Failed to load scenic detail', e);
       scenic.value = null;
       uni.showToast({ title: '加载失败', icon: 'none' });
+    })
+    .finally(() => {
+      detailLoadedOnce = true;
     });
+});
+
+onShow(() => {
+  if (!detailLoadedOnce || !scenicId.value) return;
+  void getScenic(scenicId.value)
+    .then((scenicRes) => {
+      if (scenicRes) {
+        scenic.value = cloneScenicDetail(scenicRes);
+      }
+    })
+    .catch(() => undefined);
 });
 
 /* ---- Navigation ---- */
@@ -452,6 +473,13 @@ function cloneScenicDetail(detail: ScenicDetailWithFlags): ScenicDetailWithFlags
 .page-indicator__text {
   font-size: 12px;
   color: #ffffff;
+}
+
+.hero-status-dock {
+  position: absolute;
+  right: 12px;
+  bottom: 32px;
+  z-index: 2;
 }
 
 /* ---- Content body (overlaps hero) ---- */

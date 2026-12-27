@@ -279,10 +279,18 @@
           "label": "Address"
         },
         "location": {
-          "label": "Coordinates (lng,lat)",
-          "placeholder": "e.g. 116.33,39.92",
+          "label": "Coordinates",
+          "longitude": "Longitude (GCJ-02)",
+          "latitude": "Latitude (GCJ-02)",
+          "longitudePlaceholder": "e.g. 116.397428",
+          "latitudePlaceholder": "e.g. 39.90923",
+          "placeholder": "Paste Baidu coordinates, e.g. 116.404,39.915",
           "openMap": "Open Baidu point picker",
-          "invalid": "Please enter coordinates in lng,lat format, for example 116.33,39.92"
+          "convert": "Convert to GCJ-02",
+          "convertSuccess": "Converted and filled GCJ-02 longitude and latitude",
+          "invalidBaidu": "Enter valid Baidu coordinates, for example 116.404,39.915",
+          "invalidPair": "Enter both coordinates; longitude must be -180 to 180 and latitude -90 to 90",
+          "baiduHelp": "Leave both coordinates empty to disable real-scene check-in. A complete pair is checked against the 5 km radius."
         },
         "order": {
           "label": "Order"
@@ -343,7 +351,7 @@
       "help": {
         "coverImageSize": "Images are cropped to 1:1 and exported at {width}×{height}. The source must be at least {width}×{height}.",
         "slideImageSize": "Images are cropped to {ratio} and exported at up to {width}×{height}, with a maximum of {max} images. Click a card to preview. Changes take effect after saving.",
-        "location": "You can locate the place by address in Baidu Map first, then paste the coordinates here. Direct lng,lat pasting is also supported, for example 116.33,39.92."
+        "location": "All scene-spot coordinates use GCJ-02. Locate a place in Baidu Map, copy its coordinates, and convert them into these fields with the tool below."
       }
     },
     "detail": {
