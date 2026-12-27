@@ -77,6 +77,17 @@ try {
 } catch {
   vueRuntimeAlias = 'vue';
 }
+let h5VueRouterEntry: string | null = null;
+if (useWorkspaceSourceForH5) {
+  try {
+    const uniH5Require = createRequire(_require.resolve('@dcloudio/uni-h5'));
+    h5VueRouterEntry = uniH5Require
+      .resolve('vue-router/dist/vue-router.mjs')
+      .replaceAll('\\', '/');
+  } catch {
+    // Fall back to Uni's resolver when the bundled router package is unavailable.
+  }
+}
 
 const isWsl = Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP);
 const shouldUsePolling =
@@ -360,6 +371,9 @@ export default defineConfig({
       { find: 'event-target-shim', replacement: eventTargetShimPath },
       { find: 'fflate', replacement: fflatePath },
       { find: 'web-streams-polyfill', replacement: webStreamsPolyfillPath },
+      ...(h5VueRouterEntry
+        ? [{ find: /^vue-router$/, replacement: h5VueRouterEntry }]
+        : []),
       { find: 'vue', replacement: vueRuntimeAlias },
     ],
   },

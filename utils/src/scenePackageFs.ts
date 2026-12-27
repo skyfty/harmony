@@ -4,6 +4,9 @@ type WxFileSystemManagerLike = {
   accessSync?: (path: string) => void;
   mkdirSync?: (path: string, recursive?: boolean) => void;
   readFileSync?: (filePath: string, encoding?: string) => string | ArrayBuffer;
+  readdirSync?: (dirPath: string) => string[];
+  rmdirSync?: (dirPath: string, recursive?: boolean) => void;
+  statSync?: (filePath: string) => { isDirectory: () => boolean };
   writeFileSync?: (filePath: string, data: string | ArrayBuffer, encoding?: string) => void;
   unlinkSync?: (filePath: string) => void;
 };
@@ -238,4 +241,74 @@ export function removeScenePackageZipSync(filePath: string | null | undefined): 
     // Ignore cleanup failures.
   }
   removeScenePackageCacheMetaSync(trimmed);
+}
+
+function isMissingFileSystemPathError(error: unknown): boolean {
+  const message = error instanceof Error
+    ? error.message
+    : typeof (error as { errMsg?: unknown } | null)?.errMsg === 'string'
+      ? String((error as { errMsg: string }).errMsg)
+      : String(error ?? '');
+  return /ENOENT|no such file|not exist/i.test(message);
+}
+
+function removeFileSystemEntrySync(fs: WxFileSystemManagerLike, entryPath: string): void {
+  let stat: { isDirectory: () => boolean };
+  try {
+    stat = fs.statSync!(entryPath);
+  } catch (error) {
+    if (isMissingFileSystemPathError(error)) {
+      return;
+    }
+    throw error;
+  }
+
+  if (stat.isDirectory()) {
+    for (const childName of fs.readdirSync!(entryPath)) {
+      removeFileSystemEntrySync(fs, `${entryPath}/${childName}`);
+    }
+    fs.rmdirSync!(entryPath);
+    return;
+  }
+
+  fs.unlinkSync!(entryPath);
+}
+
+/**
+ * Removes every cached scene package artifact owned by Harmony. The caller
+ * must keep the lifecycle barrier closed until another runtime observes that
+ * this directory is gone.
+ */
+export function clearScenePackageCacheSync(): void {
+  const fs = getWxFileSystemManager();
+  if (
+    typeof fs.statSync !== 'function'
+    || typeof fs.readdirSync !== 'function'
+    || typeof fs.rmdirSync !== 'function'
+    || typeof fs.unlinkSync !== 'function'
+  ) {
+    throw new Error('当前微信文件系统不支持完整清理场景包缓存');
+  }
+
+  const cacheDir = resolveScenePackageDir();
+  try {
+    fs.statSync(cacheDir);
+  } catch (error) {
+    if (isMissingFileSystemPathError(error)) {
+      return;
+    }
+    throw error;
+  }
+
+  removeFileSystemEntrySync(fs, cacheDir);
+
+  try {
+    fs.statSync(cacheDir);
+  } catch (error) {
+    if (isMissingFileSystemPathError(error)) {
+      return;
+    }
+    throw error;
+  }
+  throw new Error('场景包缓存清理后仍存在，请重试');
 }

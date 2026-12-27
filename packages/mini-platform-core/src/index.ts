@@ -110,6 +110,15 @@ export interface UnifiedChooseFileOptions {
   extension?: string[];
 }
 
+export interface MiniProgramUpdateManagerOptions {
+  onUpdateReady?: () => void | Promise<void>;
+  modal?: {
+    title?: string;
+    content?: string;
+    confirmText?: string;
+  };
+}
+
 export interface MiniPlatformAdapter {
   platform: MiniPlatform;
   getLoginCode(): Promise<string>;
@@ -122,7 +131,7 @@ export interface MiniPlatformAdapter {
   readFileAsArrayBuffer?(file: unknown): Promise<ArrayBuffer>;
   registerPrivacyAuthorizationListener?(listener: (resolve: (granted?: boolean) => void) => void): void;
   installShareHooks?(app: unknown): void;
-  installUpdateManager?(): void;
+  installUpdateManager?(options?: MiniProgramUpdateManagerOptions): void;
   getSystemInfo(): Promise<UnifiedSystemInfo>;
 }
 

@@ -43,6 +43,7 @@
     "test:external-actor-fallback": "node --experimental-strip-types --test tests/externalActorFallback.test.mts",
     "test:punch-progress-authority": "node --experimental-strip-types --test tests/punchProgressAuthority.test.mts",
     "test:runtime-memory-guard": "node --experimental-strip-types --test tests/runtimeMemoryGuard.test.mts",
+    "test:asset-load-failure-cache": "node --experimental-strip-types --test tests/assetLoadFailureCache.test.mts",
     "test:wechat-watch-snapshot": "node --experimental-strip-types --test tests/wechatWatchSnapshot.test.mts",
     "test:texture-dimension": "node --experimental-strip-types --test tests/textureDimensionBudget.test.mts",
     "lint": "eslint --ext .ts,.vue common components",

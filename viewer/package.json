@@ -53,8 +53,6 @@
     "@dcloudio/uni-mp-toutiao": "3.0.0-alpha-4050320250224001",
     "@dcloudio/uni-mp-xhs": "3.0.0-alpha-4050320250224001",
     "@dcloudio/uni-mp-weixin": "3.0.0-alpha-4050320250224001",
-    "@harmony/physics-bridge": "file:../physics-bridge",
-    "@harmony/physics-core": "file:../physics-core",
     "@harmony/scenery": "file:../scenery",
     "@harmony/schema": "file:../schema",
     "@harmony/utils": "file:../utils",

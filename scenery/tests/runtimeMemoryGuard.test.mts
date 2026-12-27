@@ -32,6 +32,20 @@ test('does not call onMemoryWarning when canIUse reports it unsupported', () => 
   assert.equal(registered, false)
 })
 
+test('skips the compatibility facade in web runtimes before invoking its unsupported API', () => {
+  let registrationCount = 0
+  const registered = registerRuntimeMemoryWarning({
+    getSystemInfoSync: () => ({ uniPlatform: 'web', platform: 'windows' }),
+    canIUse: () => true,
+    onMemoryWarning() {
+      registrationCount += 1
+    },
+  }, () => {})
+
+  assert.equal(registrationCount, 0)
+  assert.equal(registered, false)
+})
+
 test('registers and removes a supported memory warning listener', () => {
   let registered: MemoryWarningListener | null = null
   let removed: MemoryWarningListener | null = null

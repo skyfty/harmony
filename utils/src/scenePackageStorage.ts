@@ -1,6 +1,7 @@
 declare const wx: any;
 
 import {
+  clearScenePackageCacheSync,
   normalizeScenePackageCacheKey,
   readScenePackageCacheMetaSync,
   readScenePackageZipSync,
@@ -12,6 +13,10 @@ import {
   writeScenePackageCacheMetaSyncAtPath,
   writeScenePackageZipSyncAtPath,
 } from './scenePackageFs';
+import {
+  ScenePackageCacheLifecycle,
+  type ScenePackageCacheLifecycleHost,
+} from './scenePackageCacheLifecycle';
 
 export type ScenePackagePointer =
   | { kind: 'wxfs'; ref: string }
@@ -34,6 +39,112 @@ function isWeChatFileSystemAvailable(): boolean {
 
 function isIndexedDbAvailable(): boolean {
   return typeof indexedDB !== 'undefined' && typeof indexedDB.open === 'function';
+}
+
+const SCENE_PACKAGE_CACHE_JOURNAL_STORAGE_KEY = 'HARMONY_SCENE_PACKAGE_CACHE_INVALIDATION_V1';
+const SCENE_PACKAGE_CACHE_MANAGED_STORAGE_KEY = 'HARMONY_SCENE_PACKAGE_CACHE_MANAGED_V1';
+
+type ScenePackageCacheLifecycleGlobal = typeof globalThis & {
+  __harmonyScenePackageCacheRuntimeIdV1?: string;
+  __harmonyScenePackageCacheLifecycleV1?: ScenePackageCacheLifecycle;
+};
+
+function getWxStorageApi(): {
+  getStorageSync: (key: string) => unknown;
+  setStorageSync: (key: string, value: unknown) => void;
+  removeStorageSync: (key: string) => void;
+} {
+  const wxAny = typeof wx !== 'undefined' ? wx : null;
+  if (
+    !wxAny
+    || typeof wxAny.getStorageSync !== 'function'
+    || typeof wxAny.setStorageSync !== 'function'
+    || typeof wxAny.removeStorageSync !== 'function'
+  ) {
+    throw new Error('当前微信环境不支持场景包缓存生命周期管理');
+  }
+  return wxAny;
+}
+
+function resolveScenePackageCacheRuntimeId(): string {
+  const root = globalThis as ScenePackageCacheLifecycleGlobal;
+  const existing = root.__harmonyScenePackageCacheRuntimeIdV1;
+  if (existing) {
+    return existing;
+  }
+  const runtimeId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  root.__harmonyScenePackageCacheRuntimeIdV1 = runtimeId;
+  return runtimeId;
+}
+
+function createWechatScenePackageCacheLifecycleHost(): ScenePackageCacheLifecycleHost {
+  return {
+    runtimeId: resolveScenePackageCacheRuntimeId(),
+    now: Date.now,
+    readInvalidationJournal: () => {
+      const raw = getWxStorageApi().getStorageSync(SCENE_PACKAGE_CACHE_JOURNAL_STORAGE_KEY);
+      if (raw === undefined || raw === null || raw === '') {
+        return null;
+      }
+      return typeof raw === 'string' ? raw : JSON.stringify(raw);
+    },
+    writeInvalidationJournal: (value) => {
+      getWxStorageApi().setStorageSync(SCENE_PACKAGE_CACHE_JOURNAL_STORAGE_KEY, value);
+    },
+    removeInvalidationJournal: () => {
+      getWxStorageApi().removeStorageSync(SCENE_PACKAGE_CACHE_JOURNAL_STORAGE_KEY);
+    },
+    clearCache: () => {
+      clearScenePackageCacheSync();
+    },
+    isManagedCacheInitialized: () => {
+      return getWxStorageApi().getStorageSync(SCENE_PACKAGE_CACHE_MANAGED_STORAGE_KEY) === '1';
+    },
+    markManagedCacheInitialized: () => {
+      getWxStorageApi().setStorageSync(SCENE_PACKAGE_CACHE_MANAGED_STORAGE_KEY, '1');
+    },
+  };
+}
+
+function getWechatScenePackageCacheLifecycle(): ScenePackageCacheLifecycle {
+  const root = globalThis as ScenePackageCacheLifecycleGlobal;
+  const existing = root.__harmonyScenePackageCacheLifecycleV1;
+  if (existing) {
+    return existing;
+  }
+  const lifecycle = new ScenePackageCacheLifecycle(createWechatScenePackageCacheLifecycleHost());
+  root.__harmonyScenePackageCacheLifecycleV1 = lifecycle;
+  return lifecycle;
+}
+
+function ensureWechatScenePackageCacheReady(): void {
+  if (!isWeChatFileSystemAvailable()) {
+    return;
+  }
+  getWechatScenePackageCacheLifecycle().ensureReady();
+}
+
+/**
+ * Completes an invalidation left by a previous runtime. Cache reads and writes
+ * also invoke this barrier lazily, so startup reconciliation is not required
+ * for correctness.
+ */
+export function reconcileWechatScenePackageCache(): void {
+  ensureWechatScenePackageCacheReady();
+}
+
+/**
+ * Durably invalidates every WeChat scene package cache before an update
+ * restart. A cleanup failure leaves the journal in place for the next runtime.
+ */
+export function prepareWechatScenePackageCacheForUpdate(): {
+  marked: boolean;
+  cleared: boolean;
+} {
+  if (!isWeChatFileSystemAvailable()) {
+    return { marked: false, cleared: false };
+  }
+  return getWechatScenePackageCacheLifecycle().prepareForUpdate();
 }
 
 const IDB_DB_NAME = 'harmony-scene-packages';
@@ -202,6 +313,7 @@ export async function saveScenePackageZipAtPointer(
   const buffer = toArrayBuffer(bytes);
   const normalizedMetadata = normalizeCacheMetadata(metadata ?? null);
   if (pointer.kind === 'wxfs') {
+    ensureWechatScenePackageCacheReady();
     writeScenePackageZipSyncAtPath(buffer, pointer.ref);
     writeScenePackageCacheMetaSyncAtPath(normalizedMetadata, pointer.ref);
     return;
@@ -232,6 +344,7 @@ export async function saveScenePackageZipByCacheKey(
 
 export async function loadScenePackageZipEntry(pointer: ScenePackagePointer): Promise<ScenePackageZipEntry> {
   if (pointer.kind === 'wxfs') {
+    ensureWechatScenePackageCacheReady();
     return {
       bytes: readScenePackageZipSync(pointer.ref),
       metadata: readScenePackageCacheMetaSync(pointer.ref),

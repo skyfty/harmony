@@ -12,8 +12,6 @@ import type {
 } from './core'
 import type { SeasonId, TimeOfDay } from './slowroads/core/environment'
 
-export const DEFAULT_ENVIRONMENT_PHYSICS_ENABLED = true
-export const DEFAULT_ENVIRONMENT_PHYSICS_ENGINE = 'cannon' as const
 export const DEFAULT_ENVIRONMENT_GRAVITY = 9.81
 export const DEFAULT_ENVIRONMENT_RESTITUTION = 0.2
 export const DEFAULT_ENVIRONMENT_FRICTION = 0.3
@@ -34,8 +32,6 @@ export const DEFAULT_SLOWROADS_ENVIRONMENT: import('./core').SlowroadsEnvironmen
 export const DEFAULT_ENVIRONMENT_SETTINGS: EnvironmentSettings = {
   northDirection: DEFAULT_ENVIRONMENT_NORTH_DIRECTION,
   slowroads: { ...DEFAULT_SLOWROADS_ENVIRONMENT },
-  physicsEnabled: DEFAULT_ENVIRONMENT_PHYSICS_ENABLED,
-  physicsEngine: DEFAULT_ENVIRONMENT_PHYSICS_ENGINE,
   viewportPerformanceMode: DEFAULT_ENVIRONMENT_VIEWPORT_PERFORMANCE_MODE,
   gravityStrength: DEFAULT_ENVIRONMENT_GRAVITY,
   collisionRestitution: DEFAULT_ENVIRONMENT_RESTITUTION,
@@ -124,14 +120,6 @@ export function cloneEnvironmentSettings(
   return {
     northDirection: normalizeNorthDirection((normalizedSource as any)?.northDirection),
     slowroads: normalizeSlowroadsEnvironment((normalizedSource as { slowroads?: unknown })?.slowroads),
-    physicsEnabled:
-      typeof (normalizedSource as any)?.physicsEnabled === 'boolean'
-        ? (normalizedSource as any).physicsEnabled
-        : DEFAULT_ENVIRONMENT_PHYSICS_ENABLED,
-    physicsEngine:
-      (normalizedSource as any)?.physicsEngine === 'ammo'
-        ? 'ammo'
-        : 'cannon',
     viewportPerformanceMode:
       typeof (normalizedSource as any)?.viewportPerformanceMode === 'boolean'
         ? (normalizedSource as any).viewportPerformanceMode

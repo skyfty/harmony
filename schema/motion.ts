@@ -107,7 +107,6 @@ export type {
   CameraFramingConstraintOptions,
   CameraFramingSafeArea,
 } from './followCameraFraming'
-export { updateVehicleSpeedAndApplyParkingHoldSafe, VEHICLE_PARKED_SPEED_EPSILON, VEHICLE_PARKING_HOLD_SPEED_EPSILON } from './vehicleParkingHold'
 export {
   createControlledNodeMotionRuntime,
   ControlledNodeMotionRuntime,

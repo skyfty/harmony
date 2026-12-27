@@ -6,5 +6,4 @@ export type {
   EnvironmentSettings,
   EnvironmentSettingsPatch,
   EnvironmentNorthDirection,
-  EnvironmentPhysicsEngine,
 } from '@schema/core'

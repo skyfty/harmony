@@ -705,7 +705,6 @@ export interface HarmonyPreviewPerformanceSnapshot {
   }
   simulation: {
     playing: boolean
-    physicsEnabled: boolean
     physicsNeedsStep: boolean
     physicsPending: boolean
     totalMs: number
@@ -818,8 +817,6 @@ export interface HarmonyPreviewRuntimeState {
   sceneUpdatedAt: string | null
   renderReady: boolean
   playing: boolean
-  physicsEnabled: boolean
-  physicsBridgeLoaded: boolean
   physics: HarmonyPreviewPhysicsRuntimeState
   performance: HarmonyPreviewPerformanceSnapshot
   controlledCharacter: HarmonyPreviewControlledCharacterState | null

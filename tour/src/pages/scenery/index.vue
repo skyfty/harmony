@@ -26,7 +26,6 @@
       :package-cache-key="packageCacheKey"
       :multiuser-identity="multiuserIdentity"
       :nominate-state-map="nominateStateMap"
-      :create-physics-bridge="createSceneryPhysicsBridge"
       :default-steer-identifier="selectedVehicleIdentifier"
       :default-steer-target-type="selectedControllableType"
       actor-resolution-mode="player"
@@ -39,7 +38,6 @@
       :debug-console-default-expanded="true"
       :debug-console-max-entries="200"
       :initial-punched-node-ids="initialPunchedNodeIds"
-      :physics-engine="resolvedPhysicsEngine"
       :reward-reporter="rewardReporter"
       :reward-spot-id="rewardSpotId"
       :reward-package-id="rewardPackageId"
@@ -62,16 +60,6 @@
         :resource-preload="runtimePreparationResourcePreload"
       />
     </view>
-
-    <view v-else-if="showSceneryFallback" class="scenery-fallback">
-      <view class="scenery-fallback__card">
-        <text class="scenery-fallback__title">{{ scenicTitle || '景区导览' }}</text>
-        <text class="scenery-fallback__message">
-          {{ sceneryFallbackMessage }}
-        </text>
-        <button class="scenery-fallback__button" @tap="handleBack">返回景区详情</button>
-      </view>
-    </view>
   </view>
 </template>
 
@@ -80,7 +68,6 @@ import { computed, ref } from 'vue';
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app';
 import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue';
 import SceneLoadOverlay from './uni_modules/scenery/components/SceneLoadOverlay.vue';
-import { createSceneryPhysicsBridge } from './createSceneryPhysicsBridge';
 import { getProfile } from '@/api/mini/profile';
 import { getDownloadCdnBaseUrl } from '@harmony/utils/http';
 import {
@@ -142,7 +129,6 @@ const backButtonTop = ref<number>(8);
 const initialPunchedNodeIds = ref<string[]>([]);
 const serverAssetBaseUrl = getDownloadCdnBaseUrl();
 const multiuserIdentity = ref<{ userId: string; displayName?: string | null } | null>(null);
-const resolvedPhysicsEngine = ref<'ammo' | 'cannon' | 'auto' | undefined>(undefined);
 const sceneryEnabled = ref(false);
 const sceneryRuntimeLoading = ref(false);
 const sceneryLoadError = ref('');
@@ -305,7 +291,6 @@ function syncSceneryShareContext(): void {
       scenicTitle: scenicTitle.value,
       sceneSpotId: sceneSpotId.value,
       sceneId: sceneId.value,
-      physicsEngine: resolvedPhysicsEngine.value || '',
       vehicleIdentifier: selectedVehicleIdentifier.value,
       prefabUrl: explicitPrefabUrl.value,
       prefabTargetNodeId: explicitPrefabTargetNodeId.value,
@@ -506,20 +491,6 @@ function decodeQueryValue(value: unknown): string {
   }
 }
 
-function resolvePhysicsEngineFromQuery(value: unknown): 'ammo' | 'cannon' | 'auto' | undefined {
-  if (value === 'ammo' || value === 'cannon' || value === 'auto') {
-    return value;
-  }
-  if (typeof value !== 'string') {
-    return undefined;
-  }
-  const normalized = value.trim().toLowerCase();
-  if (normalized === 'ammo' || normalized === 'cannon' || normalized === 'auto') {
-    return normalized;
-  }
-  return undefined;
-}
-
 let sceneryRuntimeLoadToken = 0;
 
 async function initializeSceneryRuntime(): Promise<void> {
@@ -612,7 +583,6 @@ onLoad((query: Record<string, unknown> | undefined) => {
   if (rewardSpotId.value && !rewardPackageId.value) {
     void loadRewardRuntimeContext();
   }
-  resolvedPhysicsEngine.value = resolvePhysicsEngineFromQuery(mergedRecord.physicsEngine);
   const requestedControllableType = normalizeSceneryControllableType(
     decodeQueryValue(mergedRecord.controllableType),
   );

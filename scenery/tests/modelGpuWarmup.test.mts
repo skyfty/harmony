@@ -14,6 +14,12 @@ import {
   warmModelGpuResources,
 } from '../common/utils/modelGpuWarmup.ts'
 
+const parallelShaderCompileExtensions = {
+  has(name: string) {
+    return name === 'KHR_parallel_shader_compile'
+  },
+}
+
 function createTexture(name: string): Texture {
   const texture = new Texture()
   texture.name = name
@@ -49,6 +55,7 @@ test('warms all compile targets and initializes each texture once', async () => 
   const compiled: Object3D[] = []
   const initialized: Texture[] = []
   const renderer = {
+    extensions: parallelShaderCompileExtensions,
     async compileAsync(target: Object3D) {
       compiled.push(target)
       return target
@@ -90,6 +97,7 @@ test('renders only the warmed asset targets and restores scene ownership', async
   const renderedChildren: Object3D[] = []
   const renderTargets: unknown[] = []
   const renderer = {
+    extensions: parallelShaderCompileExtensions,
     async compileAsync(target: Object3D) {
       return target
     },
@@ -163,6 +171,46 @@ test('reports compile and texture failures without aborting the remaining warmup
   })
 })
 
+test('uses synchronous compile when parallel shader compilation is unavailable', async () => {
+  const mesh = new Mesh(undefined, new MeshBasicMaterial())
+  const extensionChecks: string[] = []
+  let asyncCompileCalls = 0
+  let syncCompileCalls = 0
+  const renderer = {
+    extensions: {
+      has(name: string) {
+        extensionChecks.push(name)
+        return false
+      },
+    },
+    async compileAsync() {
+      asyncCompileCalls += 1
+    },
+    compile() {
+      syncCompileCalls += 1
+    },
+    initTexture() {},
+  } as unknown as Parameters<typeof warmModelGpuResources>[0]['renderer']
+
+  const result = await warmModelGpuResources({
+    renderer,
+    camera: new Object3D() as unknown as Parameters<typeof warmModelGpuResources>[0]['camera'],
+    object: mesh,
+    meshes: [mesh],
+  })
+
+  assert.deepEqual(extensionChecks, ['KHR_parallel_shader_compile'])
+  assert.equal(asyncCompileCalls, 0)
+  assert.equal(syncCompileCalls, 1)
+  assert.deepEqual(result, {
+    compiledObjects: 1,
+    initializedTextures: 0,
+    compileErrors: 0,
+    textureErrors: 0,
+    renderedFrames: 0,
+  })
+})
+
 test('yields between GPU upload slices when the per-frame operation budget is exhausted', async () => {
   const first = createTexture('first')
   const second = createTexture('second')
@@ -174,6 +222,7 @@ test('yields between GPU upload slices when the per-frame operation budget is ex
   let yieldCount = 0
   const initialized: Texture[] = []
   const renderer = {
+    extensions: parallelShaderCompileExtensions,
     async compileAsync(target: Object3D) {
       return target
     },

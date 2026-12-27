@@ -3,6 +3,7 @@ import type {
   MiniPlatformAdapter,
   MiniPaymentAction,
   MiniProfileGender,
+  MiniProgramUpdateManagerOptions,
   MiniUserProfile,
   UnifiedChooseFileOptions,
   UnifiedLoginPayload,
@@ -380,20 +381,40 @@ async function readBinaryFile(file: unknown): Promise<ArrayBuffer> {
   throw new Error('Binary file reading is not supported on the current platform');
 }
 
-function installUpdateManagerByUni(): void {
+function installUpdateManagerByUni(options: MiniProgramUpdateManagerOptions = {}): void {
   if (typeof uni.getUpdateManager !== 'function') {
     return;
   }
   try {
     const updateManager = uni.getUpdateManager();
-    updateManager.onUpdateReady(() => {
+    let readyHandled = false;
+    updateManager.onUpdateReady(async () => {
+      if (readyHandled) {
+        return;
+      }
+      readyHandled = true;
+      try {
+        await options.onUpdateReady?.();
+      } catch (error) {
+        console.warn('[MiniProgramUpdate] Update preparation failed', error);
+        uni.showModal({
+          showCancel: false,
+          title: '更新暂未准备好',
+          content: '为保证数据安全，请完全关闭小程序后重新打开，再次检查更新。',
+          confirmText: '知道了',
+        });
+        return;
+      }
+
+      let applying = false;
       uni.showModal({
         showCancel: false,
-        title: '发现新版本',
-        content: '建议更新到最新版本后继续使用。',
-        confirmText: '立即重启',
+        title: options.modal?.title ?? '发现新版本',
+        content: options.modal?.content ?? '建议更新到最新版本后继续使用。',
+        confirmText: options.modal?.confirmText ?? '立即重启',
         success: (result: { confirm?: boolean }) => {
-          if (result.confirm) {
+          if (result.confirm && !applying) {
+            applying = true;
             updateManager.applyUpdate();
           }
         },
@@ -489,8 +510,8 @@ function createAdapter(platform: MiniPlatform, provider: string | null): MiniPla
         wx.onNeedPrivacyAuthorization(listener as never);
       }
     },
-    installUpdateManager() {
-      installUpdateManagerByUni();
+    installUpdateManager(options) {
+      installUpdateManagerByUni(options);
     },
     async getSystemInfo() {
       return await getSystemInfo();

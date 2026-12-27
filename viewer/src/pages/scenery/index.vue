@@ -6,13 +6,11 @@
       :package-url="packageUrl"
       :package-cache-key="packageCacheKey"
       :nominate-state-map="nominateStateMap"
-      :create-physics-bridge="createSceneryPhysicsBridge"
       :default-steer-identifier="selectedVehicleIdentifier"
       :actor-resolution-mode="actorResolutionMode"
       :controllable-assets="controllableAssets"
       :server-asset-base-url="serverAssetBaseUrl"
       :initial-punched-node-ids="initialPunchedNodeIds"
-      :physics-engine="resolvedPhysicsEngine"
       :reward-simulation="true"
       @loaded="handleViewerLoaded"
       @error="handleViewerError"
@@ -37,7 +35,6 @@ import type { ExternalControllableAsset } from './schema/core';
 import { createPunchRecord, getPunchProgress, listControllableAssets } from './utils/miniClient';
 import { getDownloadCdnBaseUrl } from './utils/http';
 import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue?async';
-import { createSceneryPhysicsBridge } from './createSceneryPhysicsBridge';
 import { ensureSchemaRuntime } from './uni_modules/scenery/common/schemaRuntime';
 import { useSceneLoadingCopy } from './uni_modules/scenery/composables/useSceneLoadingCopy';
 
@@ -51,7 +48,6 @@ const selectedVehicleIdentifier = ref<string>('');
 const controllableAssets = ref<ExternalControllableAsset[]>([]);
 const initialPunchedNodeIds = ref<string[]>([]);
 const serverAssetBaseUrl = getDownloadCdnBaseUrl();
-const resolvedPhysicsEngine = ref<'ammo' | 'cannon' | 'auto' | undefined>(undefined);
 const loadError = ref<string>('');
 const pageReady = ref(false);
 const actorResolutionMode = ref<'player' | 'local-debug'>('local-debug');
@@ -94,20 +90,6 @@ function decodeQueryValue(value: unknown): string {
   } catch {
     return trimmed;
   }
-}
-
-function resolvePhysicsEngineFromQuery(value: unknown): 'ammo' | 'cannon' | 'auto' | undefined {
-  if (value === 'ammo' || value === 'cannon' || value === 'auto') {
-    return value;
-  }
-  if (typeof value !== 'string') {
-    return undefined;
-  }
-  const normalized = value.trim().toLowerCase();
-  if (normalized === 'ammo' || normalized === 'cannon' || normalized === 'auto') {
-    return normalized;
-  }
-  return undefined;
 }
 
 function handlePunch(payload: PunchEventPayload): void {
@@ -183,7 +165,6 @@ onLoad((query: Record<string, unknown> | undefined) => {
       sceneSpotId.value = typeof record.sceneSpotId === 'string' ? record.sceneSpotId : '';
       sceneId.value = typeof record.sceneId === 'string' ? record.sceneId : '';
       selectedVehicleIdentifier.value = typeof record.vehicleIdentifier === 'string' ? record.vehicleIdentifier : 'car1';
-      resolvedPhysicsEngine.value = resolvePhysicsEngineFromQuery(record.physicsEngine);
       actorResolutionMode.value = record.actorMode === 'player' ? 'player' : 'local-debug';
 
       if (actorResolutionMode.value === 'player') {

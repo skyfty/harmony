@@ -198,6 +198,11 @@ type PaperParticle = {
 class PaperRenderer extends MeshRenderer {
   private readonly paperProps: ParticleSystemComponentProps['render']
 
+  logRendererType(): void {
+    // three-nebula treats its bundled __DEV__ flag as true even in browser
+    // production bundles. Keep renderer initialization quiet.
+  }
+
   constructor(
     container: THREE.Object3D,
     THREE_API: typeof THREE,
@@ -300,6 +305,16 @@ class PaperRenderer extends MeshRenderer {
     }
     materialPool?.list && Object.keys(materialPool.list).forEach((key) => delete materialPool.list?.[key])
     targetPool?.list && Object.keys(targetPool.list).forEach((key) => delete targetPool.list?.[key])
+  }
+}
+
+class QuietSpriteRenderer extends SpriteRenderer {
+  constructor(container: THREE.Object3D, THREE_API: typeof THREE) {
+    super(container, THREE_API)
+  }
+
+  logRendererType(): void {
+    // See PaperRenderer.logRendererType.
   }
 }
 
@@ -577,7 +592,7 @@ class ParticleSystemRuntimeController implements ParticleSystemRuntimeHandle {
     this.system = new System()
     this.renderer = this.props.render.renderMode === 'paper'
       ? new PaperRenderer(this.renderGroup, THREE, this.props)
-      : new SpriteRenderer(this.renderGroup, THREE)
+      : new QuietSpriteRenderer(this.renderGroup, THREE)
     this.emitters = this.props.emitters.map((entry) => ({
       id: entry.id,
       emitter: buildEmitter(entry, this.props, this.currentTexture),

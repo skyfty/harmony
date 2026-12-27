@@ -124,12 +124,6 @@ import type {
 import { createWaterRuntime } from '@schema/water'
 import { isLightweightImportNode } from '@schema/core'
 import { resolveCharacterCollisionSource } from '@schema/characterCollisionSourcePolicy'
-import {
-	createPhysicsBridgeVehicleInputSyncState,
-	resetPhysicsBridgeVehicleInputSyncState,
-	syncPhysicsBridgeVehicleInput,
-} from '@schema/vehicleInput'
-import { buildPhysicsSceneAsset } from '@schema/physicsSceneAsset'
 import { resolveDeviceAdaptationPlatform, resolveDeviceAdaptationProfile } from '@schema/deviceAdaptation'
 import {
 	DEFAULT_PHYSICS_COLLISION_DEBUG_VISIBLE,
@@ -142,12 +136,8 @@ import {
 	type PhysicsCharacterGait,
 	type PhysicsCharacterMotorFrameState,
 	type PhysicsContactEvent,
-	type PhysicsSceneAsset,
-	type PhysicsStepFrame,
-	type PhysicsTransform,
-	resolvePhysicsCharacterMotorYawFromWorldQuaternion,
 } from '@harmony/physics-core'
-import { createScenePreviewPhysicsBridge } from '@/physics/createScenePreviewPhysicsBridge'
+import { resolveKinematicCharacterYawFromWorldQuaternion } from '@schema/kinematicCharacterOrientation'
 import { resolveEditorInstancedLodTarget } from '@/utils/instancedLodTarget'
 import { resolveGroundCollisionVehicleOwnerNodeId } from '@/utils/groundCollisionVehicleOwner'
  
@@ -245,8 +235,6 @@ import {
 	collectDemGroundCollisionSourceNodeIds,
 	isGroundCollisionCoverageReady,
 	resolveGroundCollisionSurfaceSampler,
-	resolveGroundedCharacterBodyCenterY,
-	waitForGroundCollisionSourceTerrainReady,
 } from '@schema/groundCollisionSourceRuntime'
 import { createPhysicsInitializationGate } from '@schema/physicsInitializationGate'
 import {
@@ -4306,9 +4294,7 @@ function resolveSignboardReference(): { position: THREE.Vector3; kind: 'camera' 
 	if (autoTourFollowNodeId.value) {
 		if (resolveVehicleOrObjectWorldPosition({
 			nodeId: autoTourFollowNodeId.value,
-			vehicleInstances,
 			nodeObjectMap,
-			isPhysicsEnabled: () => false,
 			target: signboardReferenceScratch,
 		})) {
 			return { position: signboardReferenceScratch, kind: 'vehicle', nodeId: autoTourFollowNodeId.value }
@@ -5380,7 +5366,6 @@ const vehicleDriveController = new VehicleDriveController(
 		nodeObjectMap,
 		resolveNodeById,
 	resolveVehicleComponent,
-	isPhysicsEnabled: () => physicsEnvironmentEnabled.value,
 	ensureVehicleBindingForNode,
 	normalizeNodeId,
 		setCameraViewState: (mode, targetId) => {
@@ -8589,20 +8574,6 @@ async function updateInstancedCullingAndLod(camera: THREE.PerspectiveCamera | nu
 	}
 }
 
-function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
-	const numeric = typeof value === 'number' ? value : Number(value)
-	if (!Number.isFinite(numeric)) {
-		return fallback
-	}
-	if (numeric < min) {
-		return min
-	}
-	if (numeric > max) {
-		return max
-	}
-	return numeric
-}
-
 function normalizeNodeId(value: unknown): string | null {
 	if (typeof value !== 'string') {
 		return null
@@ -10271,7 +10242,7 @@ async function spawnBehaviorRuntimePrefab(event: Extract<BehaviorRuntimeEvent, {
 		ensureSceneActorAutoTourComponents(currentDocument)
 		rebuildPreviewNodeMap(currentDocument)
 		registerSubtree(graph.root)
-		await syncPhysicsBodiesForDocument(currentDocument)
+		await syncKinematicBindingsForDocument(currentDocument)
 		await syncTerrainScatterInstances(currentDocument, editorResourceCache)
 		refreshBehaviorProximityCandidates()
 	}
@@ -10358,7 +10329,7 @@ async function restoreControlNodeRuntime(transitionPreset: Extract<BehaviorRunti
 	removeSceneNodeById(currentDocument.nodes, snapshot.temporaryNodeId)
 	removeNodeSubtree(snapshot.temporaryNodeId)
 	rebuildPreviewNodeMap(currentDocument)
-	await syncPhysicsBodiesForDocument(currentDocument)
+	await syncKinematicBindingsForDocument(currentDocument)
 	refreshAnimations()
 	refreshSkinRuntime()
 	if (snapshot.targetType === 'character') {
@@ -10459,7 +10430,7 @@ async function switchControlNodeRuntimePrefab(
 		binding.steerComponent.props = clampSteerComponentProps({ ...binding.steerComponent.props, targetType: event.targetType, targetNodeId: resolvedEffectiveNodeId })
 		syncSteerBindingIndexForNode(binding.steerNode); attachControlNodePrefabMetadata(effectiveNode, assetId)
 		latestControlNodeRestoreSnapshot!.temporaryNodeId = effectiveNodeId
-		await syncPhysicsBodiesForDocument(currentDocument)
+		await syncKinematicBindingsForDocument(currentDocument)
 		if (isCharacter) {
 			pendingDefaultCharacterControlNodeId.value = effectiveNodeId; resetCharacterControlInputs(); resetProtagonistPoseState()
 			refreshCharacterControllerAnimationRuntimeEntries(); refreshCharacterPathFollowRuntimeEntries()
@@ -12527,7 +12498,7 @@ function resolveScenePreviewCharacterInputYaw(deltaSeconds: number): number | nu
 		}
 		object.updateWorldMatrix(true, false)
 		object.getWorldQuaternion(characterInputYawQuaternionScratch)
-		characterInputYaw = resolvePhysicsCharacterMotorYawFromWorldQuaternion(
+		characterInputYaw = resolveKinematicCharacterYawFromWorldQuaternion(
 			characterInputYawQuaternionScratch,
 			props.forwardAxis,
 		)
@@ -13255,7 +13226,7 @@ function syncMoveToSubjectTargetToPhysicsBridge(
 function resolveMoveToCharacterTargetYaw(subjectNodeId: string, targetQuaternion: THREE.Quaternion): number {
 	const controller = resolveCharacterControllerComponent(resolveNodeById(subjectNodeId))
 	const forwardAxis = clampCharacterControllerComponentProps(controller?.props ?? null).forwardAxis
-	return resolvePhysicsCharacterMotorYawFromWorldQuaternion(targetQuaternion, forwardAxis)
+	return resolveKinematicCharacterYawFromWorldQuaternion(targetQuaternion, forwardAxis)
 }
 
 function syncMoveToCharacterControllerYaw(subjectNodeId: string, targetQuaternion: THREE.Quaternion): void {
@@ -15947,15 +15918,6 @@ function hasManualDrivePoseHandoff(nodeId: string): boolean {
 	)
 }
 
-function isManualDrivePoseHandoffFrameReached(
-	handoff: ManualDrivePoseHandoff,
-	frameState: PhysicsBridgeBodyFrameState,
-): boolean {
-	const positionDeltaSq = frameState.position.distanceToSquared(handoff.worldPosition)
-	return positionDeltaSq <= 2.5e-3
-		&& Math.abs(frameState.quaternion.dot(handoff.worldQuaternion)) >= 1 - 1e-5
-}
-
 function captureManualDrivePoseHandoff(
 	nodeId: string,
 	targetPose?: AutoTourTargetPose | null,
@@ -17345,22 +17307,6 @@ function clearPhysicsCharacterOrientationOverridesForManualInput(): void {
 	physicsCharacterWorldOrientationOverrides.clear()
 }
 
-function enforcePhysicsCharacterOrientationOverrides(): void {
-	if (!physicsCharacterWorldOrientationOverrides.size) return
-	physicsCharacterWorldOrientationOverrides.forEach((worldQuaternion, nodeId) => {
-		const object = resolveMoveToSubjectObject(nodeId)
-		if (!object) {
-			physicsCharacterWorldOrientationOverrides.delete(nodeId)
-			return
-		}
-		object.updateWorldMatrix(true, false)
-		const worldPosition = object.getWorldPosition(new THREE.Vector3())
-		applyMoveToObjectWorldPose(object, worldPosition, worldQuaternion)
-		syncMoveToCharacterControllerYaw(nodeId, worldQuaternion)
-		syncInstancedTransform(object)
-	})
-}
-
 /**
  * Per-frame simulation updates when playback is active.
  *
@@ -17415,17 +17361,12 @@ function updatePlaybackSystemsForFrame(delta: number): boolean {
 	autoTourRuntime.update(delta)
 	if (vehicleDriveState.active) {
 		applyVehicleDriveForces(delta)
-		transformDriveUpdated = !physicsEnvironmentEnabled.value
+		transformDriveUpdated = true
 	}
-	stepPhysicsWorld(delta)
-	syncScenePreviewPhysicsBridgeVehicleInput(delta)
-	// Integrate the current keyboard turn before sending the character input,
-	// otherwise physics receives the previous frame's yaw.
+	if (delta > 0) {
+		updateBehaviorCollisions('bounds')
+	}
 	characterResolvedInputYaw = resolveScenePreviewCharacterInputYaw(delta)
-	syncScenePreviewPhysicsBridgeCharacterInput()
-	syncScenePreviewPhysicsBridgeBodyTransforms()
-	stepScenePreviewPhysicsBridge(delta)
-	enforcePhysicsCharacterOrientationOverrides()
 	updateVehicleSpeedFromVehicle()
 	updateControlledCharacterMotionTelemetry(getVehicleSpeedDisplayNowMs())
 	updateVehicleWheelVisuals(delta)
@@ -18001,7 +17942,7 @@ function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
 	followCameraControlDirty = false
 	physicsBridgeContactsByNodeId.clear()
 	physicsBridgeCharacterMotorStateByCharacterId.clear()
-	resetPhysicsWorld()
+	resetSceneBindings()
 	clearGroundCollisionRuntimeHost(groundCollisionHostObject)
 	releaseScenePreviewMeshCollisionRuntime()
 	scenePreviewCollisionSourceNodeIdSetDocument = null
@@ -18074,15 +18015,9 @@ function applyFogSettings(_settings: EnvironmentSettings) {
 }
 
 function applyPhysicsEnvironmentSettings(settings: EnvironmentSettings) {
-	const gravity = clampNumber(settings.gravityStrength, 0, 100, DEFAULT_ENVIRONMENT_GRAVITY)
 	physicsEnvironmentEnabled.value = false
-	currentPhysicsBridgePreference.value = resolveScenePreviewPhysicsBridgePreference(settings)
-	physicsCollisionDebugRuntime.setEngine(
-		physicsEnvironmentEnabled.value
-			? resolveScenePreviewPhysicsCollisionDebugEngine(currentPhysicsBridgePreference.value)
-			: null,
-	)
-	physicsGravity.set(0, -gravity, 0)
+	currentPhysicsBridgePreference.value = undefined
+	void settings
 }
 
 function applyEnvironmentSettingsToScene(settings: EnvironmentSettings) {
@@ -18497,28 +18432,8 @@ function syncInstancedTransform(object: THREE.Object3D | null, skipMatrixWorldUp
 }
 
 
-function resetPhysicsWorld(): void {
-	void disposeScenePreviewPhysicsBridgeScene()
+function resetSceneBindings(): void {
 	clearLegacyPhysicsWorld()
-}
-
-function resolveScenePreviewPhysicsBridgePreference(
-	settings: Pick<EnvironmentSettings, 'physicsEngine'> | null | undefined,
-): PhysicsBackendPreference | undefined {
-	const preference = settings?.physicsEngine
-	return preference === 'ammo' || preference === 'cannon'
-		? preference
-		: undefined
-}
-
-function resolveScenePreviewPhysicsCollisionDebugEngine(
-	preference: PhysicsBackendPreference | undefined,
-): 'ammo' | 'cannon' {
-	return preference === 'ammo' ? 'ammo' : 'cannon'
-}
-
-function handleScenePreviewCannonWorldReady(world: unknown | null): void {
-	physicsCollisionDebugRuntime.setCannonWorld(world)
 }
 
 function resolveScenePreviewCompiledGroundTileLoader(): ((record: { path: string }) => Promise<ArrayBuffer | null>) | undefined {
@@ -19161,575 +19076,8 @@ function syncScenePreviewGroundCollisionRuntimeHost(
 	})
 }
 
-async function ensureScenePreviewPhysicsBridgeReady(): Promise<PhysicsBridge> {
-	if (physicsBridgeInitPromise) {
-		return physicsBridgeInitPromise
-	}
-	if (!physicsBridge) {
-		physicsBridge = createScenePreviewPhysicsBridge({
-			engine: currentPhysicsBridgePreference.value,
-			onCannonWorldReady: handleScenePreviewCannonWorldReady,
-		})
-	}
-	physicsCollisionDebugRuntime.setEngine(
-		physicsEnvironmentEnabled.value
-			? resolveScenePreviewPhysicsCollisionDebugEngine(currentPhysicsBridgePreference.value)
-			: null,
-	)
-	physicsBridgeInitPromise = physicsBridge.init({
-		world: {
-			gravity: [physicsGravity.x, physicsGravity.y, physicsGravity.z],
-			fixedTimeStepMs: PHYSICS_FIXED_TIMESTEP * 1000,
-			maxSubSteps: PHYSICS_MAX_SUB_STEPS,
-		},
-	}).then(() => physicsBridge!)
-		.catch((error) => {
-			physicsBridgeInitPromise = null
-			console.warn(`[ScenePreview] Failed to initialize physics bridge ${currentPhysicsBridgePreference.value}`, error)
-			throw error
-		})
-	return physicsBridgeInitPromise
-}
-
-function updateScenePreviewPhysicsBridgeIndex(document: SceneJsonExportDocument, asset: PhysicsSceneAsset): void {
-	physicsBridgeBodyIdByNodeId.clear()
-	physicsBridgeNodeIdByBodyId.clear()
-	physicsBridgeVehicleIdByNodeId.clear()
-	physicsBridgeCharacterIdByNodeId.clear()
-	physicsBridgeCharacterInputSnapshotByNodeId.clear()
-	physicsBridgeCharacterBodyNodeIdByControllerNodeId.clear()
-	physicsBridgeCharacterControllerNodeIdByBodyNodeId.clear()
-	nonPhysicsCharacterStates.clear()
-	physicsCharacterWorldOrientationOverrides.clear()
-	nonPhysicsCharacterFootIK.forEach((ik) => ik.dispose())
-	nonPhysicsCharacterFootIK.clear()
-	nonPhysicsCollisionWorld.clear()
-	clearNonPhysicsCollisionProxies()
-	nonPhysicsCollisionProxyDiagnosticKeys.clear()
-	nonPhysicsCollisionTrace.reset()
-	lastNonPhysicsCollisionTraceAppendAt = Number.NEGATIVE_INFINITY
-	nonPhysicsLandscapeCollisionRevisions.clear()
-	kinematicCharacterPhysicsCollisionSuppressedNodeIds.clear()
-	lastNonPhysicsLandscapeCollisionCheckAt = Number.NEGATIVE_INFINITY
-	lastNonPhysicsFootIKUpdateAt = Number.NEGATIVE_INFINITY
-	physicsBridgeFrameBodiesByNodeId.clear()
-	clearManualDrivePoseHandoff()
-	physicsBridgeContactsByNodeId.clear()
-	physicsBridgeCharacterMotorStateByCharacterId.clear()
-	behaviorCollisionState.clear()
-	physicsBridgeBodyTypeCounts.static = 0
-	physicsBridgeBodyTypeCounts.dynamic = 0
-	physicsBridgeBodyTypeCounts.kinematic = 0
-	lastPhysicsBridgeStepMs = 0
-	asset.bodies.forEach((body) => {
-		if (body.type === 'dynamic') {
-			physicsBridgeBodyTypeCounts.dynamic += 1
-		} else if (body.type === 'kinematic') {
-			physicsBridgeBodyTypeCounts.kinematic += 1
-		} else {
-			physicsBridgeBodyTypeCounts.static += 1
-		}
-		if (!body.userDataKey) {
-			return
-		}
-		physicsBridgeBodyIdByNodeId.set(body.userDataKey, body.id)
-		physicsBridgeNodeIdByBodyId.set(body.id, body.userDataKey)
-	})
-	asset.vehicles.forEach((vehicle) => {
-		const nodeId = physicsBridgeNodeIdByBodyId.get(vehicle.bodyId)
-		if (!nodeId) {
-			return
-		}
-		physicsBridgeVehicleIdByNodeId.set(nodeId, vehicle.id)
-	})
-	asset.characters.forEach((character) => {
-		const bodyNodeId = physicsBridgeNodeIdByBodyId.get(character.bodyId)
-		if (!bodyNodeId) {
-			return
-		}
-		physicsBridgeCharacterControllerNodeIdByBodyNodeId.set(bodyNodeId, bodyNodeId)
-		physicsBridgeCharacterBodyNodeIdByControllerNodeId.set(bodyNodeId, bodyNodeId)
-		physicsBridgeCharacterIdByNodeId.set(bodyNodeId, character.characterId)
-	})
-	const stack: SceneNode[] = Array.isArray(document.nodes) ? [...document.nodes] : []
-	while (stack.length) {
-		const node = stack.pop()
-		if (!node) {
-			continue
-		}
-		const component = resolveCharacterControllerComponent(node)
-		if (component) {
-			const bodyNodeId = node.id
-			const characterId = physicsBridgeCharacterIdByNodeId.get(bodyNodeId)
-			if (typeof characterId === 'number') {
-				physicsBridgeCharacterIdByNodeId.set(node.id, characterId)
-				physicsBridgeCharacterBodyNodeIdByControllerNodeId.set(node.id, bodyNodeId)
-				physicsBridgeCharacterControllerNodeIdByBodyNodeId.set(bodyNodeId, node.id)
-			}
-		}
-		if (Array.isArray(node.children) && node.children.length) {
-			stack.push(...node.children)
-		}
-	}
-	vehicleInstances.forEach((instance, nodeId) => {
-		if (instance.source !== 'bridge') {
-			return
-		}
-		instance.bridgeBodyId = physicsBridgeBodyIdByNodeId.get(nodeId) ?? null
-		instance.vehicleId = physicsBridgeVehicleIdByNodeId.get(nodeId) ?? null
-	})
-}
-
-async function initializeGroundedCharactersAtSpawn(
-	document: SceneJsonExportDocument,
-): Promise<number> {
-	const bridge = physicsBridge
-	if (!bridge) {
-		return 0
-	}
-	const sampler = resolveGroundCollisionSurfaceSampler(
-		document.nodes,
-		(nodeId) => nodeObjectMap.get(nodeId) ?? null,
-	)
-	if (!sampler) {
-		return 0
-	}
-
-	let correctedCount = 0
-	for (const node of collectCharacterNodes(document.nodes)) {
-		const controller = resolveCharacterControllerComponent(node)
-		const object = nodeObjectMap.get(node.id) ?? null
-		if (!controller || !object) {
-			continue
-		}
-		if (shouldUseLocalCharacterController(node)) {
-			continue
-		}
-		const props = clampCharacterControllerComponentProps(controller.props)
-		object.updateMatrixWorld(true)
-		const worldPosition = object.getWorldPosition(new THREE.Vector3())
-		const surfaceY = sampler.sampleHeightAt(worldPosition.x, worldPosition.z)
-		if (surfaceY == null) {
-			continue
-		}
-		const correctedY = resolveGroundedCharacterBodyCenterY(
-			surfaceY,
-			worldPosition.y,
-			props.colliderHeight,
-		)
-		if (Math.abs(correctedY - worldPosition.y) <= 1e-4) {
-			continue
-		}
-		const bodyNodeId = physicsBridgeCharacterBodyNodeIdByControllerNodeId.get(node.id) ?? node.id
-		const bodyId = physicsBridgeBodyIdByNodeId.get(bodyNodeId)
-		if (typeof bodyId !== 'number') {
-			continue
-		}
-		const worldQuaternion = object
-			.getWorldQuaternion(new THREE.Quaternion())
-			.normalize()
-		const correctedPosition = worldPosition.clone()
-		correctedPosition.y = correctedY
-		physicsBridgeFrameBodiesByNodeId.set(bodyNodeId, {
-			position: correctedPosition.clone(),
-			quaternion: worldQuaternion.clone(),
-			motionState: 0,
-		})
-		applyScenePreviewPhysicsBridgeTransformToObject(
-			object,
-			correctedPosition,
-			worldQuaternion,
-			null,
-			object.parent?.matrixWorld ?? null,
-		)
-		await bridge.setBodyTransform({
-			bodyId,
-			transform: {
-				position: [correctedPosition.x, correctedPosition.y, correctedPosition.z],
-				rotation: [worldQuaternion.x, worldQuaternion.y, worldQuaternion.z, worldQuaternion.w],
-			},
-			resetVelocity: true,
-		})
-		await bridge.setBodyVelocity({
-			bodyId,
-			linearVelocity: [0, 0, 0],
-			angularVelocity: [0, 0, 0],
-			wakeUp: true,
-		})
-		correctedCount += 1
-	}
-	return correctedCount
-}
-
-async function loadScenePreviewPhysicsBridgeScene(
-	document: SceneJsonExportDocument | null,
-	onProgress?: SceneSubsystemProgressReporter,
-): Promise<void> {
-	if (!document) {
-		await disposeScenePreviewPhysicsBridgeScene()
-		return
-	}
-	await ensureScenePreviewPhysicsBridgeReady()
-	await syncScenePreviewGroundChunkManifest(document)
-	const groundNode = resolveSharedDocumentGroundNode(document)
-	const groundMesh = groundNode?.dynamicMesh as GroundRuntimeDynamicMesh | null | undefined
-	const groundObject = groundNode ? (nodeObjectMap.get(groundNode.id) ?? null) : null
-	const hasDemGroundCollisionSources = collectDemGroundCollisionSourceNodeIds(document.nodes).length > 0
-	const hasGroundCollisionSources = collectGroundCollisionSourceNodeIds(document.nodes).length > 0
-	physicsBridgeSceneReloading = true
-	const requestId = ++physicsBridgeSceneRequestId
-	const collisionBootstrapLease = physicsBridgeCollisionBootstrapGate.begin()
-	let collisionBootstrapReady = !hasGroundCollisionSources
-
-	try {
-		const asset = await buildPhysicsSceneAsset(document, {
-			onProgress: (progress) => {
-				onProgress?.(createSceneSubsystemProgress('syncingPhysics', progress))
-			},
-		})
-		previewGroundCollisionRuntimeBodyIds.clear()
-		releaseScenePreviewMeshCollisionRuntime()
-		const activePhysicsBridge = physicsBridge
-		if (!activePhysicsBridge) {
-			return
-		}
-		physicsCollisionDebugRuntime.setSceneAsset(asset)
-		await activePhysicsBridge.loadScene(asset)
-		if (requestId !== physicsBridgeSceneRequestId) {
-			return
-		}
-		physicsBridgeSceneLoaded = true
-		updateScenePreviewPhysicsBridgeIndex(document, asset)
-		physicsBridgeSceneReloading = false
-		if (hasGroundCollisionSources && groundObject && isGroundDynamicMesh(groundMesh)) {
-			previewGroundCollisionBridgeMutationEpoch += 1
-			clearGroundCollisionRuntimeHost(groundObject)
-		}
-		if (hasDemGroundCollisionSources) {
-			// DEM terrain meshes are built asynchronously after the scene graph is attached.
-			// Keep the bridge's bootstrap gate closed until the source mesh can be indexed.
-			const terrainReadiness = await waitForGroundCollisionSourceTerrainReady({
-				nodes: document.nodes,
-				resolveSourceObject: (nodeId) => nodeObjectMap.get(nodeId) ?? null,
-				shouldAbort: () => requestId !== physicsBridgeSceneRequestId,
-				onPending: (pendingNodeIds) => {
-					const averageProgress = pendingNodeIds.length > 0
-						? pendingNodeIds.reduce(
-							(sum, nodeId) => sum + (getProceduralLandscapeStats(nodeId)?.progress ?? 0),
-							0,
-						) / pendingNodeIds.length
-						: 1
-					onProgress?.({
-						phase: 'syncingPhysics',
-						percent: 80 + Math.max(0, Math.min(1, averageProgress)) * 19,
-						detail: '等待 DEM 地形碰撞…',
-						currentIndex: 0,
-						currentTotal: pendingNodeIds.length,
-						currentLabel: pendingNodeIds.join(', '),
-					})
-				},
-			})
-			if (terrainReadiness.status === 'aborted') {
-				return
-			}
-			if (terrainReadiness.status === 'timeout') {
-				const details = terrainReadiness.pendingNodeIds
-					.map((nodeId) => `${nodeId} (${terrainReadiness.statuses[nodeId] ?? 'missing'})`)
-					.join(', ')
-				appendWarningMessage(
-					`DEM 地形构建停滞（${Math.round(DEM_GROUND_COLLISION_READY_TIMEOUT_MS / 1000)}s 无进展）：${details || 'unknown node'}。动态角色保持初始姿态。`,
-				)
-				return
-			}
-			if (terrainReadiness.skippedNodeIds.length > 0) {
-				const details = terrainReadiness.skippedNodeIds
-					.map((nodeId) => `${nodeId} (${terrainReadiness.statuses[nodeId] ?? 'error'})`)
-					.join(', ')
-				appendWarningMessage(
-					`DEM 地形碰撞初始化失败：${details}。动态角色保持初始姿态。`,
-				)
-				return
-			}
-		}
-		if (hasGroundCollisionSources) {
-			if (!resolveGroundCollisionReferenceWorld(groundCollisionReferencePositions)) {
-				appendWarningMessage('地面碰撞源缺少可用的 Ground Anchor，动态角色保持初始姿态。')
-				return
-			}
-			groundCollisionReferenceInitialized = false
-			collisionBootstrapReady = await bootstrapScenePreviewMeshCollisionRuntime(
-				document,
-				groundCollisionReferencePositions,
-				() => requestId !== physicsBridgeSceneRequestId || currentDocument !== document,
-			)
-			if (!collisionBootstrapReady) {
-				return
-			}
-			await initializeGroundedCharactersAtSpawn(document)
-		}
-		if (
-			hasGroundCollisionSources
-			&& currentDocument === document
-			&& requestId === physicsBridgeSceneRequestId
-		) {
-			syncScenePreviewGroundCollisionRuntimeHost(document, groundCollisionReferencePositions)
-			await flushScenePreviewGroundCollisionBridgeMutations()
-		}
-		const missingCharacterControllers: string[] = []
-		const stack: SceneNode[] = Array.isArray(document.nodes) ? [...document.nodes] : []
-		while (stack.length) {
-			const node = stack.pop()
-			if (!node) {
-				continue
-			}
-			if (
-				resolveCharacterControllerComponent(node)
-				&& !shouldUseLocalCharacterController(node)
-				&& !physicsBridgeCharacterIdByNodeId.has(node.id)
-				&& node.userData?.[GUIDE_ROUTE_ACTOR_SOURCE_USER_DATA_KEY] !== 'debug-proxy'
-			) {
-				missingCharacterControllers.push(node.name?.trim() || node.id)
-			}
-			if (Array.isArray(node.children) && node.children.length) {
-				stack.push(...node.children)
-			}
-		}
-		if (missingCharacterControllers.length > 0) {
-			appendWarningMessage(
-				`Physics-driven CharacterController nodes need a compatible bridge body to move in preview: ${missingCharacterControllers.join(', ')}`,
-			)
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Scene preview physics load failed'
-		statusMessage.value = message
-		warningMessages.value = [message]
-		console.warn('[ScenePreview] Failed to load physics bridge scene', error)
-	} finally {
-		physicsBridgeSceneReloading = false
-		if (collisionBootstrapReady || requestId !== physicsBridgeSceneRequestId) {
-			physicsBridgeCollisionBootstrapGate.finish(collisionBootstrapLease)
-		}
-	}
-}
-
-function syncScenePreviewBridgeVehicleFromFrame(nodeId: string, state: PhysicsBridgeBodyFrameState): void {
-	const instance = vehicleInstances.get(nodeId)
-	if (!instance || instance.source !== 'bridge') {
-		return
-	}
-	const chassisBody = instance.vehicle.chassisBody
-	const bridgeVelocity = state.linearVelocity ?? null
-	const lastPosition = instance.lastBridgeFramePosition ?? new THREE.Vector3()
-	if (bridgeVelocity) {
-		chassisBody.velocity.set(bridgeVelocity.x, bridgeVelocity.y, bridgeVelocity.z)
-	} else if (instance.hasBridgeFrameSample) {
-		const dx = state.position.x - lastPosition.x
-		const dy = state.position.y - lastPosition.y
-		const dz = state.position.z - lastPosition.z
-		const displacementSq = (dx * dx) + (dy * dy) + (dz * dz)
-		if (displacementSq > VEHICLE_BRIDGE_SYNC_POSITION_EPSILON_SQ) {
-			const invStep = PHYSICS_FIXED_TIMESTEP > 1e-6 ? 1 / PHYSICS_FIXED_TIMESTEP : 0
-			chassisBody.velocity.set(
-				dx * invStep,
-				dy * invStep,
-				dz * invStep,
-			)
-		}
-	}
-	chassisBody.angularVelocity.set(0, 0, 0)
-	chassisBody.position.set(state.position.x, state.position.y, state.position.z)
-	chassisBody.quaternion.x = state.quaternion.x
-	chassisBody.quaternion.y = state.quaternion.y
-	chassisBody.quaternion.z = state.quaternion.z
-	chassisBody.quaternion.w = state.quaternion.w
-	lastPosition.copy(state.position)
-	instance.lastBridgeFramePosition = lastPosition
-	instance.hasBridgeFrameSample = true
-}
-
-function consumeScenePreviewPhysicsBridgeStepFrame(frame: PhysicsStepFrame): void {
-	physicsBridgeCharacterMotorStateByCharacterId.clear()
-	frame.characterMotorStates?.forEach((state) => {
-		physicsBridgeCharacterMotorStateByCharacterId.set(state.characterId, state)
-	})
-	const nextContactsByNodeId = new Map<string, PhysicsContactEvent[]>()
-	if (frame.bodyCount > 0 && frame.bodyMeta?.length) {
-		for (let index = 0; index < frame.bodyCount; index += 1) {
-			const bodyId = frame.bodyMeta[index]
-			if (typeof bodyId !== 'number') {
-				continue
-			}
-			const nodeId = physicsBridgeNodeIdByBodyId.get(bodyId)
-			if (!nodeId) {
-				continue
-			}
-			nextContactsByNodeId.set(nodeId, [])
-		}
-	}
-	if (Array.isArray(frame.contacts) && frame.contacts.length) {
-		frame.contacts.forEach((contact) => {
-			const nodeIdA = physicsBridgeNodeIdByBodyId.get(contact.bodyIdA)
-			if (nodeIdA) {
-				const contacts = nextContactsByNodeId.get(nodeIdA) ?? []
-				contacts.push(contact)
-				nextContactsByNodeId.set(nodeIdA, contacts)
-			}
-			const nodeIdB = physicsBridgeNodeIdByBodyId.get(contact.bodyIdB)
-			if (nodeIdB) {
-				const contacts = nextContactsByNodeId.get(nodeIdB) ?? []
-				contacts.push(contact)
-				nextContactsByNodeId.set(nodeIdB, contacts)
-			}
-		})
-	}
-	physicsBridgeContactsByNodeId.clear()
-	nextContactsByNodeId.forEach((contacts, nodeId) => {
-		physicsBridgeContactsByNodeId.set(nodeId, contacts)
-	})
-	if (
-		frame.bodyCount <= 0
-		|| frame.bodyTransforms.length === 0
-		|| frame.bodyTransforms.length < frame.bodyCount * 8
-	) {
-		return
-	}
-	for (let index = 0; index < frame.bodyCount; index += 1) {
-		const bodyId = frame.bodyMeta?.[index]
-		if (typeof bodyId !== 'number') {
-			continue
-		}
-		const nodeId = physicsBridgeNodeIdByBodyId.get(bodyId)
-		if (!nodeId) {
-			continue
-		}
-		const base = index * 8
-		const nextPosition = new THREE.Vector3(
-			frame.bodyTransforms[base] ?? 0,
-			frame.bodyTransforms[base + 1] ?? 0,
-			frame.bodyTransforms[base + 2] ?? 0,
-		)
-		const nextQuaternion = new THREE.Quaternion(
-			frame.bodyTransforms[base + 3] ?? 0,
-			frame.bodyTransforms[base + 4] ?? 0,
-			frame.bodyTransforms[base + 5] ?? 0,
-			frame.bodyTransforms[base + 6] ?? 1,
-		).normalize()
-		const pendingHandoff = manualDrivePoseHandoff
-		if (pendingHandoff && hasManualDrivePoseHandoff(nodeId)) {
-			const reachedHandoff = pendingHandoff.bridgeTransformCommitted
-				&& isManualDrivePoseHandoffFrameReached(pendingHandoff, {
-					position: nextPosition,
-					quaternion: nextQuaternion,
-					motionState: frame.bodyTransforms[base + 7] ?? 0,
-				})
-			if (reachedHandoff) {
-				clearManualDrivePoseHandoff(pendingHandoff.nodeId)
-			} else {
-				continue
-			}
-		}
-		const existing = physicsBridgeFrameBodiesByNodeId.get(nodeId)
-		if (existing) {
-			existing.position.copy(nextPosition)
-			existing.quaternion.copy(nextQuaternion)
-			existing.motionState = frame.bodyTransforms[base + 7] ?? 0
-			if (frame.bodyLinearVelocities && frame.bodyLinearVelocities.length >= base + 3) {
-				existing.linearVelocity ??= new THREE.Vector3()
-				existing.linearVelocity.set(
-					frame.bodyLinearVelocities[base] ?? 0,
-					frame.bodyLinearVelocities[base + 1] ?? 0,
-					frame.bodyLinearVelocities[base + 2] ?? 0,
-				)
-			} else {
-				existing.linearVelocity = undefined
-			}
-			syncScenePreviewBridgeVehicleFromFrame(nodeId, existing)
-			continue
-		}
-		const createdState: PhysicsBridgeBodyFrameState = {
-			position: nextPosition,
-			quaternion: nextQuaternion,
-			motionState: frame.bodyTransforms[base + 7] ?? 0,
-		}
-		physicsBridgeFrameBodiesByNodeId.set(nodeId, createdState)
-		syncScenePreviewBridgeVehicleFromFrame(nodeId, createdState)
-	if (frame.bodyLinearVelocities && frame.bodyLinearVelocities.length >= base + 3) {
-		createdState.linearVelocity = new THREE.Vector3(
-			frame.bodyLinearVelocities[base] ?? 0,
-			frame.bodyLinearVelocities[base + 1] ?? 0,
-			frame.bodyLinearVelocities[base + 2] ?? 0,
-		)
-	}
-	}
-	applyScenePreviewPhysicsBridgeFrameToObjects()
-}
-
 const VEHICLE_BRIDGE_SYNC_POSITION_EPSILON_SQ = 1e-8
 const VEHICLE_BRIDGE_SYNC_QUATERNION_DOT_THRESHOLD = 1 - 1e-6
-
-function isPhysicsTransformClose(
-	currentPosition: { x: number; y: number; z: number },
-	currentQuaternion: { x: number; y: number; z: number; w: number },
-	frameState: PhysicsBridgeBodyFrameState | null | undefined,
-): boolean {
-	if (!frameState) {
-		return false
-	}
-	const dx = currentPosition.x - frameState.position.x
-	const dy = currentPosition.y - frameState.position.y
-	const dz = currentPosition.z - frameState.position.z
-	if ((dx * dx) + (dy * dy) + (dz * dz) > VEHICLE_BRIDGE_SYNC_POSITION_EPSILON_SQ) {
-		return false
-	}
-
-	const currentQuaternionLengthSq =
-		(currentQuaternion.x * currentQuaternion.x)
-		+ (currentQuaternion.y * currentQuaternion.y)
-		+ (currentQuaternion.z * currentQuaternion.z)
-		+ (currentQuaternion.w * currentQuaternion.w)
-	const frameQuaternionLengthSq =
-		(frameState.quaternion.x * frameState.quaternion.x)
-		+ (frameState.quaternion.y * frameState.quaternion.y)
-		+ (frameState.quaternion.z * frameState.quaternion.z)
-		+ (frameState.quaternion.w * frameState.quaternion.w)
-	if (currentQuaternionLengthSq <= 0 || frameQuaternionLengthSq <= 0) {
-		return false
-	}
-
-	const normalizedDot =
-		Math.abs(
-			(
-				(currentQuaternion.x * frameState.quaternion.x)
-				+ (currentQuaternion.y * frameState.quaternion.y)
-				+ (currentQuaternion.z * frameState.quaternion.z)
-				+ (currentQuaternion.w * frameState.quaternion.w)
-			) / Math.sqrt(currentQuaternionLengthSq * frameQuaternionLengthSq),
-		)
-	return normalizedDot >= VEHICLE_BRIDGE_SYNC_QUATERNION_DOT_THRESHOLD
-}
-
-function applyScenePreviewPhysicsBridgeFrameToObjects(): void {
-	if (!physicsBridgeFrameBodiesByNodeId.size) {
-		return
-	}
-	const transformSyncEntries: PhysicsBridgeTransformSyncEntry[] = []
-	physicsBridgeFrameBodiesByNodeId.forEach((state, nodeId) => {
-		if (isScenePreviewCharacterPoseLocked(nodeId)) {
-			return
-		}
-		if (hasManualDrivePoseHandoff(nodeId)) {
-			return
-		}
-		if (!vehicleMotionAuthority.shouldWritePhysicsToObject(nodeId)) {
-			return
-		}
-		const entry = resolveScenePreviewPhysicsBridgeTransformSyncEntry(nodeId, state)
-		if (entry) {
-			transformSyncEntries.push(entry)
-		}
-	})
-	applyScenePreviewPhysicsBridgeTransformSyncBatch(transformSyncEntries)
-}
 
 function isScenePreviewCharacterPoseLocked(nodeId: string): boolean {
 	if (isLocalKinematicCharacterNode(nodeId)) {
@@ -19887,53 +19235,6 @@ function applyScenePreviewPhysicsBridgeTransformSyncBatch(
 	})
 }
 
-function stepScenePreviewPhysicsBridge(delta: number): void {
-	// Bounds-based scripts are independent of the physics bridge. Evaluate them
-	// every frame so scenes without a physics environment still run collisions.
-	if (delta > 0) {
-		updateBehaviorCollisions('bounds')
-	}
-	const needsStep = physicsBridgeNeedsStep()
-	if (
-		delta <= 0
-		|| !physicsEnvironmentEnabled.value
-		|| !physicsBridge
-		|| !physicsBridgeSceneLoaded
-		|| physicsBridgeCollisionBootstrapGate.hasPending()
-		|| physicsBridgeStepPromise
-		|| !needsStep
-	) {
-		if (
-			delta > 0
-			&& physicsEnvironmentEnabled.value
-			&& physicsBridgeSceneLoaded
-			&& !physicsBridgeCollisionBootstrapGate.hasPending()
-			&& !needsStep
-		) {
-			updateBehaviorCollisions('physics')
-		}
-		return
-	}
-	const bridge = physicsBridge
-	const startedAtMs = performance.now()
-	physicsBridgeStepPromise = bridge.step(delta * 1000)
-		.then((frame) => {
-			if (bridge !== physicsBridge) {
-				return
-			}
-			lastPhysicsBridgeStepMs = performance.now() - startedAtMs
-			previewPerformanceMonitor.setPhase('physicsStep', lastPhysicsBridgeStepMs)
-			consumeScenePreviewPhysicsBridgeStepFrame(frame)
-			updateBehaviorCollisions('physics')
-		})
-		.catch((error) => {
-			console.warn('[ScenePreview] Failed to step physics bridge', error)
-		})
-		.finally(() => {
-			physicsBridgeStepPromise = null
-		})
-}
-
 function physicsBridgeNeedsStep(): boolean {
 	return shouldStepScenePreviewPhysics({
 		dynamicBodyCount: physicsBridgeBodyTypeCounts.dynamic,
@@ -19942,374 +19243,6 @@ function physicsBridgeNeedsStep(): boolean {
 		physicsCharacterNodeIds: physicsBridgeCharacterIdByNodeId.keys(),
 		locallyControlledCharacterNodeIds: nonPhysicsCharacterStates,
 	})
-}
-
-function syncScenePreviewPhysicsBridgeBodyTransforms(): void {
-	if (
-		!physicsBridge
-		|| !physicsBridgeSceneLoaded
-		|| physicsBridgeBodySyncPromise
-		|| !physicsBridgeBodyIdByNodeId.size
-		|| !physicsBridgeNeedsStep()
-	) {
-		return
-	}
-	const bridge = physicsBridge
-	const commands: Array<Promise<void>> = []
-	const syncedNodeIds = new Set<string>()
-	rigidbodyInstances.forEach((entry, nodeId) => {
-		if (!vehicleMotionAuthority.shouldWritePhysicsToObject(nodeId)) {
-			return
-		}
-		if (entry.bindingKind === 'character') {
-			if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId && entry.body) {
-			}
-			return
-		}
-		if (!entry.body || entry.body.type === LEGACY_STATIC_BODY_TYPE) {
-			return
-		}
-		const bodyId = physicsBridgeBodyIdByNodeId.get(nodeId)
-		if (typeof bodyId !== 'number') {
-			return
-		}
-		const frameState = physicsBridgeFrameBodiesByNodeId.get(nodeId)
-		if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
-		}
-		if (isPhysicsTransformClose(entry.body.position, entry.body.quaternion, frameState)) {
-			return
-		}
-		syncedNodeIds.add(nodeId)
-		commands.push(
-			bridge.setBodyTransform({
-				bodyId,
-				transform: {
-					position: [entry.body.position.x, entry.body.position.y, entry.body.position.z],
-					rotation: [entry.body.quaternion.x, entry.body.quaternion.y, entry.body.quaternion.z, entry.body.quaternion.w],
-				},
-			}),
-		)
-	})
-	physicsBridgeBodyIdByNodeId.forEach((bodyId, nodeId) => {
-		if (!vehicleMotionAuthority.shouldWritePhysicsToObject(nodeId)) {
-			return
-		}
-		if (syncedNodeIds.has(nodeId)) {
-			return
-		}
-		if (physicsBridgeCharacterControllerNodeIdByBodyNodeId.has(nodeId)) {
-			return
-		}
-		const node = resolveNodeById(nodeId)
-		const component = resolvePhysicsRigidbodyComponent(node)
-		if (!node || !component) {
-			return
-		}
-		const object = resolveRigidbodyBindingObject(component, nodeObjectMap.get(nodeId) ?? null)
-		if (!object) {
-			return
-		}
-		object.updateMatrixWorld(true)
-		object.getWorldPosition(physicsBridgeBodySyncPositionHelper)
-		object.getWorldQuaternion(physicsBridgeBodySyncQuaternionHelper).normalize()
-		const frameState = physicsBridgeFrameBodiesByNodeId.get(nodeId)
-		if (moveToRuntimeSession.active && moveToRuntimeSession.subjectNodeId === nodeId) {
-		}
-		if (isPhysicsTransformClose(physicsBridgeBodySyncPositionHelper, physicsBridgeBodySyncQuaternionHelper, frameState)) {
-			return
-		}
-		commands.push(
-			bridge.setBodyTransform({
-				bodyId,
-				transform: {
-					position: [
-						physicsBridgeBodySyncPositionHelper.x,
-						physicsBridgeBodySyncPositionHelper.y,
-						physicsBridgeBodySyncPositionHelper.z,
-					],
-					rotation: [
-						physicsBridgeBodySyncQuaternionHelper.x,
-						physicsBridgeBodySyncQuaternionHelper.y,
-						physicsBridgeBodySyncQuaternionHelper.z,
-						physicsBridgeBodySyncQuaternionHelper.w,
-					],
-				},
-			}),
-		)
-	})
-	if (!commands.length) {
-		return
-	}
-	physicsBridgeBodySyncPromise = Promise.allSettled(commands)
-		.catch(() => {
-			// Promise.allSettled should not reject, keep a guard anyway.
-		})
-		.then(() => undefined)
-		.finally(() => {
-			physicsBridgeBodySyncPromise = null
-		})
-}
-
-function resolveScenePreviewPhysicsBridgeVehicleStopTransform(
-	nodeId: string,
-): PhysicsTransform | null {
-	const frameState = physicsBridgeFrameBodiesByNodeId.get(nodeId)
-	if (frameState) {
-		return {
-			position: [frameState.position.x, frameState.position.y, frameState.position.z],
-			rotation: [frameState.quaternion.x, frameState.quaternion.y, frameState.quaternion.z, frameState.quaternion.w],
-		}
-	}
-	const instance = vehicleInstances.get(nodeId)
-	const chassisBody = instance?.vehicle.chassisBody ?? null
-	if (chassisBody) {
-		return {
-			position: [chassisBody.position.x, chassisBody.position.y, chassisBody.position.z],
-			rotation: [
-				chassisBody.quaternion.x,
-				chassisBody.quaternion.y,
-				chassisBody.quaternion.z,
-				chassisBody.quaternion.w,
-			],
-		}
-	}
-	const node = resolveNodeById(nodeId)
-	const component = resolvePhysicsRigidbodyComponent(node)
-	const object = node
-		? component
-			? resolveRigidbodyBindingObject(component, nodeObjectMap.get(nodeId) ?? null)
-			: nodeObjectMap.get(nodeId) ?? null
-		: null
-	if (!object) {
-		return null
-	}
-	object.updateMatrixWorld(true)
-	object.getWorldPosition(physicsBridgeBodySyncPositionHelper)
-	object.getWorldQuaternion(physicsBridgeBodySyncQuaternionHelper).normalize()
-	return {
-		position: [
-			physicsBridgeBodySyncPositionHelper.x,
-			physicsBridgeBodySyncPositionHelper.y,
-			physicsBridgeBodySyncPositionHelper.z,
-		],
-		rotation: [
-			physicsBridgeBodySyncQuaternionHelper.x,
-			physicsBridgeBodySyncQuaternionHelper.y,
-			physicsBridgeBodySyncQuaternionHelper.z,
-			physicsBridgeBodySyncQuaternionHelper.w,
-		],
-	}
-}
-
-function resetScenePreviewPhysicsBridgeVehicleLocalState(nodeId: string, transform: PhysicsTransform): void {
-	const instance = vehicleInstances.get(nodeId)
-	if (!instance) {
-		return
-	}
-	const chassisBody = instance.vehicle.chassisBody
-	if (!chassisBody) {
-		return
-	}
-	chassisBody.velocity.set(0, 0, 0)
-	chassisBody.angularVelocity.set(0, 0, 0)
-	instance.lastBridgeFramePosition = new THREE.Vector3(...transform.position)
-	instance.hasBridgeFrameSample = false
-	instance.lastWheelMotionPosition.set(...transform.position)
-	instance.hasWheelMotionSample = false
-	instance.wheelMotionSource = null
-}
-
-function syncScenePreviewPhysicsBridgeVehicleInput(deltaSeconds: number): void {
-	void deltaSeconds;
-	syncPhysicsBridgeVehicleInput({
-		state: physicsBridgeVehicleInputSyncState,
-		bridge: physicsBridge,
-		sceneLoaded: physicsBridgeSceneLoaded,
-		activeNodeId: vehicleDriveState.active ? vehicleDriveState.nodeId : null,
-		vehicleIdByNodeId: physicsBridgeVehicleIdByNodeId,
-		input: {
-			steering: vehicleDriveInput.steering,
-			throttle: vehicleDriveInput.throttle,
-			brake: vehicleDriveInput.brake,
-		},
-		resolveBodyId: (nodeId) => physicsBridgeBodyIdByNodeId.get(nodeId),
-		resolveStopTransform: resolveScenePreviewPhysicsBridgeVehicleStopTransform,
-		resetLocalVehicleState: resetScenePreviewPhysicsBridgeVehicleLocalState,
-		warningPrefix: '[ScenePreview]',
-	})
-}
-function isScenePreviewCharacterBridgeInputSnapshotClose(
-	current: PhysicsBridgeCharacterInputSnapshot,
-	next: PhysicsBridgeCharacterInputSnapshot,
-): boolean {
-	if (current.characterId !== next.characterId) {
-		return false
-	}
-	if (
-		Math.abs(current.moveX - next.moveX) > PHYSICS_BRIDGE_CHARACTER_INPUT_EPSILON
-		|| Math.abs(current.moveZ - next.moveZ) > PHYSICS_BRIDGE_CHARACTER_INPUT_EPSILON
-	) {
-		return false
-	}
-	if (current.yaw === null || next.yaw === null) {
-		if (current.yaw !== next.yaw) {
-			return false
-		}
-	} else if (Math.abs(current.yaw - next.yaw) > PHYSICS_BRIDGE_CHARACTER_INPUT_EPSILON) {
-		return false
-	}
-	if (current.turnRateRadiansPerSecond === null || next.turnRateRadiansPerSecond === null) {
-		if (current.turnRateRadiansPerSecond !== next.turnRateRadiansPerSecond) {
-			return false
-		}
-	} else if (
-		Math.abs(current.turnRateRadiansPerSecond - next.turnRateRadiansPerSecond)
-		> PHYSICS_BRIDGE_CHARACTER_INPUT_EPSILON
-	) {
-		return false
-	}
-	return (
-		current.jump === next.jump
-		&& current.gait === next.gait
-		&& current.crouch === next.crouch
-		&& current.interact === next.interact
-	)
-}
-
-function syncScenePreviewPhysicsBridgeCharacterInput(): void {
-	if (!physicsBridge || !physicsBridgeSceneLoaded || !physicsBridgeCharacterIdByNodeId.size) {
-		return
-	}
-	const bridge = physicsBridge
-	const controlledNodeId = resolveDefaultControlledCharacterNodeId()
-	const nextSnapshotNodeIds = new Set<string>()
-	physicsBridgeCharacterBodyNodeIdByControllerNodeId.forEach((bodyNodeId, controllerNodeId) => {
-		if (!controllerNodeId || !bodyNodeId) {
-			return
-		}
-		const characterId = physicsBridgeCharacterIdByNodeId.get(bodyNodeId)
-		if (typeof characterId !== 'number') {
-			return
-		}
-		const input = resolveScenePreviewCharacterAnimationInput(controllerNodeId)
-		let yaw: number | null = null
-		let moveX = input.moveX
-		let moveZ = input.moveZ
-		let jump = input.jump
-		let gait = input.gait
-		let crouch = input.crouch
-		let interact = input.interact
-		const localKinematicOwnership = isLocalKinematicCharacterNode(controllerNodeId)
-			|| isLocalKinematicCharacterNode(bodyNodeId)
-		if (localKinematicOwnership) {
-			moveX = 0
-			moveZ = 0
-			yaw = null
-			jump = false
-			gait = 'analog'
-			crouch = false
-			interact = false
-		} else if (characterPoseLockRuntime.isNodeLocked(controllerNodeId)) {
-			// Keep the physics body at the authored pose while a behavior (for
-			// example SitDown) owns the character. The behavior override still
-			// observes raw input and releases the pose on the next deliberate move.
-			moveX = 0
-			moveZ = 0
-			jump = false
-			gait = 'analog'
-			crouch = false
-			interact = false
-		} else if (controllerNodeId === controlledNodeId) {
-			if (vehicleDriveState.active) {
-				// The player is driving a vehicle; the controlled character must
-				// stay put instead of walking along with the keyboard.
-				moveX = 0
-				moveZ = 0
-				jump = false
-				gait = 'analog'
-				crouch = false
-				interact = false
-			} else if (input.locallyControlled) {
-				yaw = characterResolvedInputYaw
-			} else if (typeof input.yaw === 'number' && Number.isFinite(input.yaw)) {
-				// An auto-tour path is currently driving the controlled
-				// character; follow the path's smoothed yaw.
-				yaw = input.yaw
-			}
-		} else if (typeof input.yaw === 'number' && Number.isFinite(input.yaw)) {
-			yaw = input.yaw
-		}
-		const snapshot: PhysicsBridgeCharacterInputSnapshot = {
-			characterId,
-			moveX,
-			moveZ,
-			yaw,
-			turnRateRadiansPerSecond: null,
-			jump,
-			gait,
-			crouch,
-			interact,
-		}
-		nextSnapshotNodeIds.add(controllerNodeId)
-		const previous = physicsBridgeCharacterInputSnapshotByNodeId.get(controllerNodeId) ?? null
-		if (previous && isScenePreviewCharacterBridgeInputSnapshotClose(previous, snapshot)) {
-			return
-		}
-		physicsBridgeCharacterInputSnapshotByNodeId.set(controllerNodeId, snapshot)
-		void bridge.setCharacterInput({
-			characterId: snapshot.characterId,
-			moveX: snapshot.moveX,
-			moveZ: snapshot.moveZ,
-			yaw: snapshot.yaw,
-			turnRateRadiansPerSecond: snapshot.turnRateRadiansPerSecond,
-			jump: snapshot.jump,
-			gait: snapshot.gait,
-			crouch: snapshot.crouch,
-			interact: snapshot.interact,
-			resetState: !previous,
-		})
-	})
-	// Drop snapshots for nodes that are no longer physics characters so the
-	// next drive of a re-added node always starts from a clean motor state.
-	physicsBridgeCharacterInputSnapshotByNodeId.forEach((_snapshot, nodeId) => {
-		if (!nextSnapshotNodeIds.has(nodeId)) {
-			physicsBridgeCharacterInputSnapshotByNodeId.delete(nodeId)
-		}
-	})
-}
-
-async function disposeScenePreviewPhysicsBridgeScene(): Promise<void> {
-	physicsBridgeSceneRequestId += 1
-	physicsBridgeCollisionBootstrapGate.clear()
-	physicsBridgeBodyIdByNodeId.clear()
-	physicsBridgeNodeIdByBodyId.clear()
-	physicsBridgeVehicleIdByNodeId.clear()
-	physicsBridgeCharacterIdByNodeId.clear()
-	physicsBridgeCharacterInputSnapshotByNodeId.clear()
-	physicsBridgeCharacterBodyNodeIdByControllerNodeId.clear()
-	physicsBridgeCharacterControllerNodeIdByBodyNodeId.clear()
-	physicsBridgeFrameBodiesByNodeId.clear()
-	clearManualDrivePoseHandoff()
-	resetPhysicsBridgeVehicleInputSyncState(physicsBridgeVehicleInputSyncState)
-	if (!physicsBridge || !physicsBridgeSceneLoaded) {
-		physicsBridgeStepPromise = null
-		physicsBridgeBodySyncPromise = null
-		resetPhysicsBridgeVehicleInputSyncState(physicsBridgeVehicleInputSyncState)
-		return
-	}
-	try {
-		previewGroundCollisionRuntimeBodyIds.clear()
-		await physicsBridge.disposeScene()
-	} catch (error) {
-		console.warn('[ScenePreview] Failed to dispose physics bridge scene', error)
-	} finally {
-		physicsBridgeSceneLoaded = false
-		physicsBridgeStepPromise = null
-		physicsBridgeBodySyncPromise = null
-		resetPhysicsBridgeVehicleInputSyncState(physicsBridgeVehicleInputSyncState)
-		physicsBridgeFrameBodiesByNodeId.clear()
-		physicsCollisionDebugRuntime.setSceneAsset(null)
-	}
 }
 
 async function destroyScenePreviewPhysicsBridge(): Promise<void> {
@@ -21332,38 +20265,19 @@ function createSceneSubsystemProgress(
 	}
 }
 
-async function syncPhysicsBodiesForDocument(
+async function syncKinematicBindingsForDocument(
 	document: SceneJsonExportDocument | null,
-	onProgress?: SceneSubsystemProgressReporter,
+	_onProgress?: SceneSubsystemProgressReporter,
 ): Promise<void> {
 	if (!document) {
-		resetPhysicsWorld()
+		resetSceneBindings()
 		syncVehicleBindingsForDocument(null)
 		syncCharacterBindingsForDocument(null)
 		return
 	}
-	if (!physicsEnvironmentEnabled.value) {
-		// The editor no longer owns a physics world. In particular, do not enter
-		// the legacy bridge's collision-bootstrap/flush pipeline: without a
-		// solver there is nothing to advance those mutations and scene loading
-		// would remain pending forever. Vehicle wheel visuals and local
-		// character bindings are still created from the scene graph.
-		physicsBridgeSceneRequestId += 1
-		physicsBridgeSceneReloading = false
-		physicsBridgeSceneLoaded = false
-		clearLegacyPhysicsWorld()
-		syncVehicleBindingsForDocument(document)
-		syncCharacterBindingsForDocument(document)
-		return
-	}
-	await loadScenePreviewPhysicsBridgeScene(document, onProgress)
 	clearLegacyPhysicsWorld()
 	syncVehicleBindingsForDocument(document)
 	syncCharacterBindingsForDocument(document)
-}
-
-function stepPhysicsWorld(delta: number): void {
-	void delta
 }
 
 function updateVehicleWheelVisuals(delta: number): void {
@@ -22512,16 +21426,7 @@ async function applyInitialDocumentGraph(
 		}, 16)
 		: null
 	try {
-		await syncPhysicsBodiesForDocument(document, (progress) => {
-			setSceneInitState({
-				stage: 'syncingPhysics',
-				label: progress.detail || 'Syncing physics...',
-				stagePercent: progress.percent,
-				currentIndex: progress.currentIndex ?? 0,
-				currentTotal: progress.currentTotal ?? 0,
-				active: true,
-			})
-		})
+		await syncKinematicBindingsForDocument(document)
 	} finally {
 		landscapeBuildPumpActive = false
 		if (landscapeBuildPump !== null) {
@@ -22891,7 +21796,6 @@ function buildPreviewPerformanceSnapshot(): HarmonyPreviewPerformanceSnapshot {
 		},
 		simulation: {
 			playing: isPlaying.value,
-			physicsEnabled: physicsEnvironmentEnabled.value,
 			physicsNeedsStep: physicsBridgeNeedsStep(),
 			physicsPending: Boolean(physicsBridgeStepPromise),
 			totalMs: phases.simulation,
@@ -23220,8 +22124,6 @@ function buildPreviewRuntimeState(): HarmonyPreviewRuntimeState {
 		sceneUpdatedAt: currentDocument?.updatedAt ?? null,
 		renderReady: Boolean(renderer && rootGroup),
 		playing: isPlaying.value,
-		physicsEnabled: physicsEnvironmentEnabled.value,
-		physicsBridgeLoaded: physicsBridgeSceneLoaded,
 		physics: physicsState,
 		performance: buildPreviewPerformanceSnapshot(),
 		controlledCharacter,

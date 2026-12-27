@@ -12,10 +12,18 @@ import { installMiniAuthRuntime } from '@/services/miniAuth/runtime'
 import { ensureMiniRuntimeConfig } from '@/platform/runtime'
 import MiniPrivacyConsent from '@/components/MiniPrivacyConsent.vue'
 import { installMiniProgramUpdateRuntime } from '@/services/update/runtime'
+import { reconcileWechatScenePackageCache } from '@harmony/utils/scene-package-storage'
 
 installMiniAuthRuntime()
 
 onLaunch(() => {
+  try {
+    reconcileWechatScenePackageCache()
+  } catch (error) {
+    // Cache access retries this barrier and stays blocked if cleanup still
+    // cannot complete, so the app shell can continue to start.
+    console.warn('[ScenePackageCache] Failed to reconcile cache on startup', error)
+  }
   void ensureMiniRuntimeConfig().finally(() => {
     installMiniProgramUpdateRuntime()
   })

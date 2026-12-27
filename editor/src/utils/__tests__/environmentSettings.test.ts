@@ -124,7 +124,6 @@ describe('runtime season/time control mode', () => {
           showSnow: false,
           exposureScale: 1.4,
         },
-        physicsEngine: 'cannon' as const,
         gravityStrength: 9.81,
         collisionRestitution: 0.2,
         collisionFriction: 0.3,

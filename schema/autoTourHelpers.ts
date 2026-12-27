@@ -6,35 +6,14 @@ export interface AutoTourRuntimeLike {
   stopTour(nodeId: string): void
 }
 
-type PhysicsVehicleReference = {
-  vehicle?: {
-    chassisBody?: {
-      position?: {
-        x: number
-        y: number
-        z: number
-      } | null
-    } | null
-  } | null
-}
-
-export function resolveVehicleOrObjectWorldPosition<T extends PhysicsVehicleReference>(options: {
+export function resolveVehicleOrObjectWorldPosition(options: {
   nodeId: string | null | undefined
-  vehicleInstances: Map<string, T>
   nodeObjectMap: Map<string, THREE.Object3D>
-  isPhysicsEnabled: () => boolean
   target: THREE.Vector3
 }): boolean {
-  const { nodeId, vehicleInstances, nodeObjectMap, isPhysicsEnabled, target } = options
+  const { nodeId, nodeObjectMap, target } = options
   if (!nodeId) {
     return false
-  }
-  if (isPhysicsEnabled()) {
-    const bodyPosition = vehicleInstances.get(nodeId)?.vehicle?.chassisBody?.position ?? null
-    if (bodyPosition) {
-      target.set(bodyPosition.x, bodyPosition.y, bodyPosition.z)
-      return true
-    }
   }
   const followObject = nodeObjectMap.get(nodeId) ?? null
   if (!followObject) {

@@ -29,12 +29,6 @@ importers:
       '@dcloudio/uni-mp-xhs':
         specifier: 3.0.0-alpha-4050320250224001
         version: 3.0.0-alpha-4050320250224001(postcss@8.5.15)(rollup@4.60.4)(vue@3.5.35(typescript@5.6.3))
-      '@harmony/physics-bridge':
-        specifier: file:../physics-bridge
-        version: file:../physics-bridge
-      '@harmony/physics-core':
-        specifier: file:../physics-core
-        version: file:../physics-core
       '@harmony/scenery':
         specifier: file:../scenery
         version: file:../scenery(three@0.186.0)

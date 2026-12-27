@@ -31,7 +31,10 @@ const forbiddenPatterns = [
   '@harmony/scenery',
   '@harmony/physics-ammo',
   '@harmony/physics-cannon',
+  '@harmony/physics-core',
+  '@harmony/physics-bridge',
   '@harmony/physics-bridge/wechat',
+  'createSceneryPhysicsBridge',
   'uni_modules/scenery',
 ];
 

@@ -63,7 +63,6 @@ function createDocument(nodes: SceneNode[], season: 'spring' | 'summer' | 'autum
         showSnow: true,
         exposureScale: 1,
       },
-      physicsEngine: 'cannon',
       gravityStrength: 9.81,
       collisionRestitution: 0.2,
       collisionFriction: 0.8,

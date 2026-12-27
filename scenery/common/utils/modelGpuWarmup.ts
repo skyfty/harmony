@@ -92,6 +92,12 @@ export async function warmModelGpuResources(
   const yieldToMainThread = input.yieldToMainThread
     ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
   const shouldContinue = input.shouldContinue ?? (() => true)
+  // compileAsync() asks for this extension internally and logs a warning when
+  // it is absent. Mini-program WebGL runtimes can omit it even though Three's
+  // synchronous compile path remains fully supported.
+  const supportsParallelShaderCompile = typeof renderer.compileAsync === 'function'
+    && typeof renderer.extensions?.has === 'function'
+    && renderer.extensions.has('KHR_parallel_shader_compile')
   let sliceStartedAt = now()
   let sliceOperations = 0
   const yieldIfNeeded = async (force = false): Promise<boolean> => {
@@ -116,7 +122,7 @@ export async function warmModelGpuResources(
       return result
     }
     try {
-      if (typeof renderer.compileAsync === 'function') {
+      if (supportsParallelShaderCompile) {
         await renderer.compileAsync(target, camera, input.renderScene)
       } else {
         renderer.compile(target, camera, input.renderScene)

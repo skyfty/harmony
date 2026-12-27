@@ -2,6 +2,7 @@ import { AssetLoader, type AssetCacheEntry, type AssetLoadPersistenceOptions, ty
 import { inferMimeTypeFromAssetId } from './assetTypeConversion';
 import { collectAssetRegistryLookupIds, getAssetRegistryCanonicalId } from './assetRegistryLookup';
 import { collectBuiltinAssetLookupIds } from './builtinAssetMapping';
+import { AssetLoadFailureCache } from './assetLoadFailureCache';
 import type { SceneGraphBuildOptions } from './sceneGraph';
 import { resolveServerAssetDownloadUrl } from './serverAssetUrl';
 import type {
@@ -26,8 +27,44 @@ type ResourceCacheHookOptions = {
   reportDownloadProgress?: AssetDownloadReporter | null;
 };
 
+function describeAssetSourceIdentity(source: AssetSource): string {
+  if (source.kind === 'remote-url') {
+    return `${source.kind}:${source.url ?? ''}`;
+  }
+  if (source.kind === 'data-url') {
+    const dataUrl = source.dataUrl ?? '';
+    return `${source.kind}:${dataUrl.length}:${dataUrl.slice(0, 96)}`;
+  }
+  if (source.kind === 'blob') {
+    return `${source.kind}:${source.blob?.size ?? 0}:${source.blob?.type ?? ''}`;
+  }
+  return `${source.kind}:${source.data?.byteLength ?? 0}`;
+}
+
+function describeAssetSourceForLog(source: AssetSource): Record<string, unknown> {
+  if (source.kind === 'remote-url') {
+    return { kind: source.kind, url: source.url ?? null };
+  }
+  return {
+    kind: source.kind,
+    filename: source.filename ?? null,
+    mimeType: source.mimeType ?? null,
+  };
+}
+
+function formatAssetLoadError(error: unknown): Record<string, unknown> {
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: error.message,
+    };
+  }
+  return { message: String(error) };
+}
+
 export default class ResourceCache {
   private readonly assetEntryCache = new Map<string, Promise<AssetCacheEntry | null>>();
+  private readonly assetLoadFailureCache = new AssetLoadFailureCache();
   private document: SceneJsonExportDocument;
   private options: SceneGraphBuildOptions;
   private readonly assetLoader: AssetLoader;
@@ -46,6 +83,7 @@ export default class ResourceCache {
   }
 
   setContext(document: SceneJsonExportDocument, options: SceneGraphBuildOptions): void {
+    const documentChanged = this.document !== document;
     const documentOverridesChanged =
       this.document?.assetRegistry !== document.assetRegistry ||
       this.document?.projectOverrideAssets !== document.projectOverrideAssets ||
@@ -57,8 +95,9 @@ export default class ResourceCache {
       this.options?.resolveBuiltinAssetPath !== options.resolveBuiltinAssetPath;
     this.document = document;
     this.options = options;
-    if (overridesChanged || documentOverridesChanged) {
+    if (documentChanged || overridesChanged || documentOverridesChanged) {
       this.assetEntryCache.clear();
+      this.assetLoadFailureCache.clear();
     }
   }
 
@@ -153,6 +192,10 @@ export default class ResourceCache {
         if (!source) {
           return null;
         }
+        const sourceIdentity = describeAssetSourceIdentity(source);
+        if (this.assetLoadFailureCache.shouldSkip(assetId, sourceIdentity)) {
+          return null;
+        }
         try {
           const entry = await this.assetLoader.load(assetId, source, {
             onProgress: (value) => {
@@ -167,9 +210,15 @@ export default class ResourceCache {
             persistence,
           });
           this.assetLoader.getCache().touch(assetId);
+          this.assetLoadFailureCache.clearAsset(assetId);
           return entry;
         } catch (error) {
-          console.warn('资源加载失败', assetId, error);
+          this.assetLoadFailureCache.record(assetId, sourceIdentity);
+          console.warn('[ResourceCache] Asset load failed', {
+            assetId,
+            source: describeAssetSourceForLog(source),
+            error: formatAssetLoadError(error),
+          });
           return null;
         }
       })

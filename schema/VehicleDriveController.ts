@@ -164,7 +164,6 @@ export type VehicleDriveControllerDeps = {
   nodeObjectMap: Map<string, THREE.Object3D>
   resolveNodeById: (id: string) => SceneNode | null | undefined
   resolveVehicleComponent: (node: SceneNode | null | undefined) => SceneNodeComponentState<VehicleComponentProps> | null | undefined
-  isPhysicsEnabled?: () => boolean
   ensureVehicleBindingForNode: (nodeId: string) => void
   normalizeNodeId: (id: string | null | undefined) => string | null
   setCameraViewState?: (mode: string, targetId?: string | null) => void

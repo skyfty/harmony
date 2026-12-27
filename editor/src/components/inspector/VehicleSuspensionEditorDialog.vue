@@ -186,10 +186,7 @@ const PREVIEW_GROUND_HEIGHT = -0.05
 const PREVIEW_FIXED_TIME_STEP_MS = 1000 / 60
 
 function resolvePreviewPhysicsBackendPreference(): PhysicsBackendPreference | undefined {
-  const preference = environmentSettings.value.physicsEngine
-  return preference === 'ammo' || preference === 'cannon'
-    ? preference
-    : undefined
+  return undefined
 }
 
 function isZeroVector(value: Vector3, epsilon = 1e-6): boolean {
@@ -1363,14 +1360,6 @@ watch(
     if (!props.visible) return
     rebuildModel()
     rebuildHandles()
-    rebuildPhysics()
-  },
-)
-
-watch(
-  () => environmentSettings.value.physicsEngine,
-  () => {
-    if (!props.visible) return
     rebuildPhysics()
   },
 )

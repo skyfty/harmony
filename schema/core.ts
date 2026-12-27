@@ -51,8 +51,6 @@ export {
 
 export {
   DEFAULT_SLOWROADS_ENVIRONMENT,
-  DEFAULT_ENVIRONMENT_PHYSICS_ENABLED,
-  DEFAULT_ENVIRONMENT_PHYSICS_ENGINE,
   DEFAULT_ENVIRONMENT_GRAVITY,
   DEFAULT_ENVIRONMENT_RESTITUTION,
   DEFAULT_ENVIRONMENT_FRICTION,
@@ -1987,16 +1985,12 @@ export interface SlowroadsEnvironmentSettings {
   exposureScale: number
 }
 export type EnvironmentNorthDirection = '+X' | '-X' | '+Z' | '-Z'
-export type EnvironmentPhysicsEngine = 'ammo' | 'cannon'
 
 export interface EnvironmentSettings {
   /** Which world axis should be treated as geographic north by viewers. */
   northDirection?: EnvironmentNorthDirection
   /** Slow Roads 季节/时间/天气环境（必填，读取时归一化补默认值）。 */
   slowroads: SlowroadsEnvironmentSettings
-  /** When false, runtime physics remains loaded but does not advance simulation steps. */
-  physicsEnabled?: boolean
-  physicsEngine: EnvironmentPhysicsEngine
   gravityStrength: number
   collisionRestitution: number
   collisionFriction: number

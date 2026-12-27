@@ -101,8 +101,6 @@ export function environmentSettingsEqual(a: EnvironmentSettings, b: EnvironmentS
     a.slowroads.showStars === b.slowroads.showStars &&
     a.slowroads.showSnow === b.slowroads.showSnow &&
     Math.abs(a.slowroads.exposureScale - b.slowroads.exposureScale) <= epsilon &&
-    Boolean(a.physicsEnabled ?? true) === Boolean(b.physicsEnabled ?? true) &&
-    (a.physicsEngine ?? 'cannon') === (b.physicsEngine ?? 'cannon') &&
     Math.abs(a.gravityStrength - b.gravityStrength) <= epsilon &&
     Math.abs(a.collisionRestitution - b.collisionRestitution) <= epsilon &&
     Math.abs(a.collisionFriction - b.collisionFriction) <= epsilon &&
