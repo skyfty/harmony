@@ -20,11 +20,14 @@ export interface SkinSelectionItem {
   description: string
   prefabUrl: string
   isActive: boolean
+  gender: 'female' | 'male' | 'unisex'
+  isSystemProvided: boolean
   productId: string | null
 }
 
 export interface UserSkinSelectionEntry {
   categoryId: string
+  source?: 'built-in' | 'default' | 'manual'
   skin: SkinSelectionItem
 }
 

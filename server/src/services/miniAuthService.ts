@@ -11,6 +11,7 @@ import {
   isProductAvailableForCharacterGender,
   resolveEffectiveCharacterGender,
 } from './characterProductPolicy'
+import { invalidateSkinOutfits } from '@/services/skinOutfitRevision'
 
 type AuthProvider = 'wechat-mini-program' | 'password'
 type MiniPlatform = 'wechat' | 'douyin' | 'xiaohongshu'
@@ -146,6 +147,7 @@ export async function ensureDefaultControllableSelections(
     })),
     { ordered: false },
   )
+  invalidateSkinOutfits()
 }
 
 export interface MiniSessionResponse {

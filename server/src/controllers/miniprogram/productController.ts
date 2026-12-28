@@ -11,7 +11,6 @@ import { getMiniPlatformPaymentProvider } from '@/services/miniPlatformProviders
 import { ControllableAssetModel } from '@/models/ControllableAsset'
 import { SkinModel } from '@/models/Skin'
 import { SkinCategoryModel } from '@/models/SkinCategory'
-import { UserSkinSelectionModel } from '@/models/UserSkinSelection'
 import { ProductCategoryModel } from '@/models/ProductCategory'
 import { settleFreeOrder } from '@/services/orderSettlementService'
 import { isFreeProductPrice } from '@/utils/commerce'
@@ -22,6 +21,8 @@ import {
   resolveUserCharacterGender,
 } from '@/services/characterProductPolicy'
 import { ensureDefaultControllableSelections } from '@/services/miniAuthService'
+import { getSkinEligibility } from '@/services/skinCompatibility'
+import { resolveSkinWardrobe } from '@/services/skinOutfitService'
 
 function computeUserProductState(entry: {
   state?: UserProductState
@@ -80,6 +81,13 @@ interface ProductResponse {
     slotKey: string | null
     prefabUrl?: string
     selected?: boolean
+    gender?: 'male' | 'female' | 'unisex'
+    isSystemProvided?: boolean
+    compatible?: boolean
+    incompatibleReason?: string | null
+    effective?: boolean
+    source?: 'manual' | 'default' | 'built-in'
+    savedStatus?: string
   } | null
 }
 
@@ -158,19 +166,28 @@ function buildProductResponse(product: ProductLean, userEntry?: {
           slotKey: skin.category?.slotKey ?? null,
           prefabUrl: skin.prefabUrl ?? '',
           selected: skinSelected,
+          gender: skin.gender,
+          isSystemProvided: skin.isSystemProvided === true,
+          compatible: skin.compatible,
+          incompatibleReason: skin.incompatibleReason ?? null,
+          effective: skin.effective === true,
+          source: skin.wearSource,
+          savedStatus: skin.savedStatus,
         }
       : null,
   }
 }
 
-async function buildCurrentProductResponse(product: ProductLean, userId: string): Promise<ProductResponse> {
+async function buildCurrentProductResponse(product: ProductLean, userId?: string): Promise<ProductResponse> {
   const [userEntry, controllableAsset, skin] = await Promise.all([
-    UserProductModel.findOne({ userId, productId: product._id }).lean().exec(),
+    userId
+      ? UserProductModel.findOne({ userId, productId: product._id }).lean().exec()
+      : Promise.resolve(null),
     ControllableAssetModel.findOne({ productId: product._id, isActive: true }).lean().exec(),
     SkinModel.findOne({ productId: product._id, isActive: true }).lean().exec(),
   ])
-  const [selectedRow, skinCategory, skinSelectedRow] = await Promise.all([
-    controllableAsset
+  const [selectedRow, skinCategory] = await Promise.all([
+    userId && controllableAsset
       ? UserControllableSelectionModel.findOne({
           userId,
           controllableType: controllableAsset.type,
@@ -178,14 +195,14 @@ async function buildCurrentProductResponse(product: ProductLean, userId: string)
         }).lean().exec()
       : Promise.resolve(null),
     skin?.categoryId ? SkinCategoryModel.findById(skin.categoryId).lean().exec() : Promise.resolve(null),
-    skin?.categoryId
-      ? UserSkinSelectionModel.findOne({
-          userId,
-          skinCategoryId: skin.categoryId,
-          skinId: skin._id,
-        }).lean().exec()
-      : Promise.resolve(null),
   ])
+  const wardrobe = skin && userId ? await resolveSkinWardrobe(userId) : null
+  const slot = skin && wardrobe
+    ? wardrobe.entries.find((entry) => entry.categoryId === skin.categoryId.toString())
+    : null
+  const genderEligibility = skin && wardrobe?.character
+    ? getSkinEligibility(skin.gender, wardrobe.character.gender)
+    : null
   return buildProductResponse(
     product,
     userEntry
@@ -198,8 +215,20 @@ async function buildCurrentProductResponse(product: ProductLean, userId: string)
       : null,
     controllableAsset,
     Boolean(selectedRow),
-    skin ? { ...skin, category: skinCategory } : null,
-    Boolean(skinSelectedRow),
+    skin
+      ? {
+          ...skin,
+          category: skinCategory,
+          compatible: Boolean(genderEligibility?.compatible),
+          incompatibleReason: genderEligibility?.compatible
+            ? null
+            : genderEligibility?.reason ?? 'invalid-character-gender',
+          effective: slot?.skin?._id?.toString?.() === skin._id.toString(),
+          wearSource: slot?.source,
+          savedStatus: slot?.savedStatus ?? 'not-selected',
+        }
+      : null,
+    slot?.savedSkin?._id?.toString?.() === skin?._id?.toString?.(),
   )
 }
 
@@ -271,7 +300,13 @@ export async function listProducts(ctx: Context): Promise<void> {
 
   const entriesByProductId = new Map<string, { acquiredAt: Date; state: UserProductState; expiresAt?: Date | null; usedAt?: Date | null }>()
   const selectedProductIds = new Set<string>()
-  const selectedSkinByCategory = new Map<string, string>()
+  const skinWardrobe = userId && skins.length
+    ? await resolveSkinWardrobe(userId)
+    : { character: null, entries: [] }
+  const skinWardrobeEntries = skinWardrobe.entries
+  const skinWardrobeByCategory = new Map(
+    skinWardrobeEntries.map((entry) => [entry.categoryId, entry]),
+  )
   if (userId && availableProducts.length) {
     const [entries, selectedRows] = await Promise.all([
       UserProductModel.find({ userId, productId: { $in: availableProducts.map((product) => product._id) } }).lean().exec(),
@@ -297,31 +332,35 @@ export async function listProducts(ctx: Context): Promise<void> {
         selectedProductIds.add(asset.productId.toString())
       }
     }
-    if (skinCategoryIds.length) {
-      const skinSelectionRows = await UserSkinSelectionModel.find({
-        userId,
-        skinCategoryId: { $in: skinCategoryIds },
-      })
-        .select({ skinCategoryId: 1, skinId: 1 })
-        .lean()
-        .exec()
-      for (const entry of skinSelectionRows as any[]) {
-        selectedSkinByCategory.set(entry.skinCategoryId.toString(), entry.skinId.toString())
-      }
-    }
   }
   ctx.body = {
     total: availableProducts.length,
     products: availableProducts.map((product: ProductLean) => {
       const productId = product._id.toString()
-      const skin = skinByProductId.get(productId) ?? null
+      const rawSkin = skinByProductId.get(productId) ?? null
+      const slot = rawSkin
+        ? skinWardrobeByCategory.get(rawSkin.categoryId?.toString?.() ?? '')
+        : null
+      const skinEligibility = rawSkin
+        ? getSkinEligibility(rawSkin.gender, skinWardrobe.character?.gender)
+        : null
+      const skin = rawSkin
+        ? {
+            ...rawSkin,
+            compatible: Boolean(skinEligibility?.compatible),
+            incompatibleReason: skinEligibility?.compatible ? null : skinEligibility?.reason,
+            effective: slot?.skin?._id?.toString?.() === rawSkin._id.toString(),
+            wearSource: slot?.source,
+            savedStatus: slot?.savedStatus ?? 'not-selected',
+          }
+        : null
       return buildProductResponse(
         product,
         entriesByProductId.get(productId) ?? null,
         controllableByProductId.get(productId) ?? null,
         selectedProductIds.has(productId),
         skin,
-        Boolean(skin && selectedSkinByCategory.get(skin.categoryId?.toString?.() ?? '') === skin._id.toString()),
+        Boolean(slot?.savedSkin?._id?.toString?.() === rawSkin?._id?.toString?.()),
       )
     }),
   }
@@ -340,36 +379,7 @@ export async function getProduct(ctx: Context): Promise<void> {
     return
   }
 
-  let userEntry: any | null = null
-  if (userId) {
-    userEntry = await UserProductModel.findOne({ userId, productId: product._id }).lean().exec()
-  }
-  const controllableAsset = await ControllableAssetModel.findOne({ productId: product._id, isActive: true }).lean().exec()
-  const selectedRow = userId && controllableAsset
-    ? await UserControllableSelectionModel.findOne({ userId, controllableType: controllableAsset.type, controllableAssetId: controllableAsset._id }).lean().exec()
-    : null
-  const skin = product?.skinId
-    ? await SkinModel.findOne({ _id: product.skinId, productId: product._id, isActive: true }).lean().exec()
-    : null
-  const skinCategory = skin?.categoryId ? await SkinCategoryModel.findById(skin.categoryId).lean().exec() : null
-  const skinSelectedRow = userId && skin
-    ? await UserSkinSelectionModel.findOne({ userId, skinCategoryId: skin.categoryId, skinId: skin._id }).lean().exec()
-    : null
-  ctx.body = buildProductResponse(
-    product,
-    userEntry
-      ? {
-          acquiredAt: userEntry.acquiredAt,
-          state: userEntry.state,
-          expiresAt: userEntry.expiresAt ?? null,
-          usedAt: userEntry.usedAt ?? null,
-        }
-      : null,
-    controllableAsset,
-    Boolean(selectedRow),
-    skin ? { ...skin, category: skinCategory } : null,
-    Boolean(skinSelectedRow),
-  )
+  ctx.body = await buildCurrentProductResponse(product, userId ?? undefined)
 }
 
 export async function listProductCategories(ctx: Context): Promise<void> {
@@ -415,6 +425,10 @@ export async function purchaseProduct(ctx: Context): Promise<void> {
   }
   if (isCharacterProduct(product.toObject())) {
     ctx.throw(409, '角色由玩家性别自动配置，不能购买')
+    return
+  }
+  if (await SkinModel.exists({ productId: product._id, isSystemProvided: true })) {
+    ctx.throw(409, '该皮肤由系统提供，无需购买', { code: 'SKIN_SYSTEM_PROVIDED' })
     return
   }
 

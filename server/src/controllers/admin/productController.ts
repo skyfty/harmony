@@ -6,6 +6,7 @@ import { VehicleModel } from '@/models/Vehicle'
 import { ControllableAssetModel } from '@/models/ControllableAsset'
 import { SkinModel } from '@/models/Skin'
 import type { CharacterGender } from '@/types/models'
+import { invalidateSkinOutfits } from '@/services/skinOutfitRevision'
 
 type ProductPayload = {
   name?: string
@@ -228,6 +229,9 @@ export async function updateProduct(ctx: Context): Promise<void> {
   if (nextPrice === null || nextPrice < 0) {
     ctx.throw(400, 'price must be greater than or equal to 0')
   }
+  if (nextPrice > 0 && await SkinModel.exists({ productId: id, isSystemProvided: true })) {
+    ctx.throw(409, '系统提供的皮肤不能同时作为收费商品', { code: 'SKIN_SYSTEM_PROVIDED_PRICE_CONFLICT' })
+  }
   if (nextSlug !== current.slug) {
     const exists = await ProductModel.findOne({ slug: nextSlug, _id: { $ne: id } }).lean().exec()
     if (exists) {
@@ -274,6 +278,7 @@ export async function updateProduct(ctx: Context): Promise<void> {
     }
     throw error
   }
+  invalidateSkinOutfits()
   ctx.body = mapProduct(updated)
 }
 

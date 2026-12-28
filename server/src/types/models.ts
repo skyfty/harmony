@@ -614,6 +614,7 @@ export interface WarehouseDocument extends Document<Types.ObjectId> {
 }
 
 export type CharacterGender = 'male' | 'female'
+export type SkinGender = CharacterGender | 'unisex'
 
 export interface ProductDocument extends Document<Types.ObjectId> {
   /** 中文：商品名称 */
@@ -724,6 +725,10 @@ export interface SkinDocument extends Document<Types.ObjectId> {
   description?: string
   /** 中文：是否启用 */
   isActive: boolean
+  /** 中文：适用角色性别。unisex 表示男女角色均可用。 */
+  gender: SkinGender
+  /** 中文：由系统直接提供给所有玩家使用，无需购买或获赠。 */
+  isSystemProvided: boolean
   /** 中文：关联商品 ID */
   productId: Types.ObjectId
   /** 中文：额外元数据 */
@@ -736,7 +741,17 @@ export interface SkinDocument extends Document<Types.ObjectId> {
 
 export interface UserSkinSelectionDocument extends Document<Types.ObjectId> {
   userId: Types.ObjectId
+  /** 中文：该手动搭配所属的角色可控资产。 */
+  controllableAssetId: Types.ObjectId
   skinCategoryId: Types.ObjectId
+  skinId: Types.ObjectId
+  createdAt: Date
+  updatedAt: Date
+}
+
+export interface SkinDefaultDocument extends Document<Types.ObjectId> {
+  skinCategoryId: Types.ObjectId
+  characterGender: CharacterGender
   skinId: Types.ObjectId
   createdAt: Date
   updatedAt: Date

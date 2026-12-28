@@ -2,6 +2,11 @@ import type { IncomingMessage } from 'node:http'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { nanoid } from 'nanoid'
 import { appConfig } from '@/config/env'
+import {
+  getEffectiveSkins,
+  resolveSkinWardrobe,
+} from '@/services/skinOutfitService'
+import { getSkinOutfitRevision } from '@/services/skinOutfitRevision'
 
 const DEFAULT_MAX_USERS_PER_SCENE = 32
 const MAX_USERS_LIMIT = 128
@@ -20,6 +25,41 @@ interface MultiuserSkinSelection {
   skinId: string
   slotKey: MultiuserSkinSlotKey
   prefabUrl: string
+}
+
+const authoritativeSkinCache = new Map<string, {
+  characterGender: 'female' | 'male' | null
+  expiresAt: number
+  revision: number
+  skins: MultiuserSkinSelection[]
+}>()
+
+async function resolveAuthoritativeOutfit(userId: string): Promise<{
+  characterGender: 'female' | 'male' | null
+  skins: MultiuserSkinSelection[]
+}> {
+  const cached = authoritativeSkinCache.get(userId)
+  const revision = getSkinOutfitRevision()
+  if (cached && cached.expiresAt > Date.now() && cached.revision === revision) {
+    return { characterGender: cached.characterGender, skins: cached.skins }
+  }
+  try {
+    const wardrobe = await resolveSkinWardrobe(userId)
+    const characterGender = wardrobe.character?.gender ?? null
+    const skins = getEffectiveSkins(wardrobe)
+      .filter((entry) => entry.slotKey && entry.skin?.prefabUrl)
+      .map((entry) => ({
+        skinId: entry.skin._id.toString(),
+        slotKey: entry.slotKey as MultiuserSkinSlotKey,
+        prefabUrl: String(entry.skin.prefabUrl),
+      }))
+    authoritativeSkinCache.set(userId, { characterGender, expiresAt: Date.now() + 750, revision, skins })
+    return { characterGender, skins }
+  } catch {
+    // Never fall back to a client-provided outfit when the authoritative lookup fails.
+    authoritativeSkinCache.set(userId, { characterGender: null, expiresAt: Date.now() + 750, revision, skins: [] })
+    return { characterGender: null, skins: [] }
+  }
 }
 
 interface MultiuserVehicleWheelPresentation {
@@ -69,6 +109,7 @@ interface MultiuserPeerState {
   subjectIdentifier?: string | null
   subjectAssetId?: string | null
   subjectAssetUrl?: string | null
+  characterGender?: 'female' | 'male' | null
   skins?: MultiuserSkinSelection[] | null
   position: Vector3
   quaternion: Quaternion
@@ -474,6 +515,9 @@ function normalizePeerState(value: unknown): MultiuserPeerState | null {
     subjectIdentifier: normalizeOptionalText(candidate.subjectIdentifier),
     subjectAssetId: normalizeOptionalText(candidate.subjectAssetId),
     subjectAssetUrl: normalizeOptionalText(candidate.subjectAssetUrl),
+    characterGender: candidate.characterGender === 'male' || candidate.characterGender === 'female'
+      ? candidate.characterGender
+      : null,
     skins: normalizeSkinSelections(candidate.skins),
     position: {
       x: candidate.position.x,
@@ -929,7 +973,7 @@ export class MultiuserService {
       return
     }
     if (message.type === 'state') {
-      this.handleState(client, message.state)
+      void this.handleState(client, message.state)
       return
     }
     if (message.type === 'entity-state') {
@@ -1019,7 +1063,7 @@ export class MultiuserService {
     return first?.length ? first : null
   }
 
-  private handleState(client: SceneClient, rawState: unknown): void {
+  private async handleState(client: SceneClient, rawState: unknown): Promise<void> {
     const session = client.session
     if (!session || !client.userId) {
       this.sendError(client.socket, 'Must join a scene before sending state')
@@ -1029,6 +1073,14 @@ export class MultiuserService {
     if (!state) {
       this.sendError(client.socket, 'Invalid peer state')
       return
+    }
+    if (state.subjectType === 'character') {
+      const outfit = await resolveAuthoritativeOutfit(client.userId)
+      state.characterGender = outfit.characterGender
+      state.skins = outfit.skins
+    } else {
+      state.characterGender = null
+      state.skins = null
     }
     client.state = state
     client.lastActiveAt = new Date().toISOString()

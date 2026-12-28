@@ -146,6 +146,12 @@ function statusText(product: ProductListItem): string {
   if (!isOwnedProduct(product)) {
     return Number(product.price) === 0 ? '免费领取' : '可购买'
   }
+  if (product.skin && product.skin.compatible === false) {
+    return '当前角色不适用'
+  }
+  if (product.skin?.isSystemProvided && !product.skin.selected) {
+    return product.skin.effective ? '默认使用中' : '系统提供'
+  }
   if (product.controllableAsset?.selected || product.skin?.selected) {
     return '使用中'
   }
@@ -159,6 +165,9 @@ function statusText(product: ProductListItem): string {
 }
 
 function statusClass(product: ProductListItem): string {
+  if (product.skin?.effective) {
+    return 'badge--active'
+  }
   if (!isOwnedProduct(product)) {
     return 'badge--buy'
   }
@@ -169,8 +178,17 @@ function statusClass(product: ProductListItem): string {
 }
 
 function actionButtonLabel(product: ProductListItem): string {
+  if (!isOwnedProduct(product)) {
+    return product.skin ? '购买后可拥有' : '设为使用'
+  }
+  if (product.skin && product.skin.compatible === false) {
+    return '不适用于当前角色'
+  }
   if (product.skin?.selected) {
     return '取消使用'
+  }
+  if (product.skin?.effective && product.skin.source === 'default') {
+    return '设为指定搭配'
   }
   if (product.controllableAsset?.selected) {
     return '使用中'
@@ -182,6 +200,12 @@ function actionButtonLabel(product: ProductListItem): string {
 }
 
 function actionButtonClass(product: ProductListItem): string {
+  if (!isOwnedProduct(product) && product.skin) {
+    return 'action-btn--secondary'
+  }
+  if (product.skin && product.skin.compatible === false) {
+    return 'action-btn--disabled'
+  }
   if (product.controllableAsset?.selected || product.skin?.selected) {
     return 'action-btn--success'
   }
@@ -192,11 +216,14 @@ function actionButtonClass(product: ProductListItem): string {
 }
 
 function actionDisabled(product: ProductListItem): boolean {
-  return Boolean(isOwnedProduct(product) && !product.controllableAsset && !product.skin)
+  return Boolean(
+    (isOwnedProduct(product) && !product.controllableAsset && !product.skin)
+    || (isOwnedProduct(product) && product.skin?.compatible === false),
+  )
 }
 
 function isOwnedProduct(product: ProductListItem): boolean {
-  return Boolean(product.purchased || product.controllableAsset?.isDefault)
+  return Boolean(product.purchased || product.controllableAsset?.isDefault || product.skin?.isSystemProvided)
 }
 
 async function reload() {
@@ -239,6 +266,10 @@ async function handleCardTap(product: ProductListItem) {
     await handlePurchase(product)
     return
   }
+  if (product.skin?.compatible === false) {
+    void uni.showToast({ title: '该皮肤不适用于当前角色', icon: 'none' })
+    return
+  }
   if (product.skin?.selected) {
     await handleUnuseSkin(product)
     return
@@ -251,6 +282,10 @@ async function handleCardTap(product: ProductListItem) {
 async function handlePrimaryAction(product: ProductListItem) {
   if (!isOwnedProduct(product)) {
     await handlePurchase(product)
+    return
+  }
+  if (product.skin?.compatible === false) {
+    void uni.showToast({ title: '该皮肤不适用于当前角色', icon: 'none' })
     return
   }
   if (product.skin?.selected) {

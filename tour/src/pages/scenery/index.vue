@@ -65,7 +65,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { onLoad, onShow, onUnload } from '@dcloudio/uni-app';
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app';
 import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue';
 import SceneLoadOverlay from './uni_modules/scenery/components/SceneLoadOverlay.vue';
 import { getProfile } from '@/api/mini/profile';
@@ -126,6 +126,7 @@ const controllableAssets = ref<ControllableAsset[]>([]);
 const selectedSkins = ref<ExternalSkin[]>([]);
 const skinSelectionsReady = ref(false);
 let skinSelectionsReadyTimer: ReturnType<typeof setTimeout> | null = null;
+let skinSelectionsRefreshTimer: ReturnType<typeof setInterval> | null = null;
 const explicitPrefabUrl = ref<string>('');
 const explicitPrefabTargetNodeId = ref<string>('');
 const explicitPrefabTargetNodeName = ref<string>('');
@@ -585,6 +586,44 @@ async function initializeSceneryRuntime(): Promise<void> {
   }
 }
 
+async function refreshSelectedSkins() {
+  try {
+    const skins = await listUserSkinSelections();
+    const next = skins
+      .filter((skin) => Boolean(skin.slotKey && skin.prefabUrl))
+      .map((skin) => ({
+        id: skin.id,
+        categoryId: skin.categoryId,
+        slotKey: skin.slotKey as ExternalSkin['slotKey'],
+        prefabUrl: normalizePrefabUrl(skin.prefabUrl),
+        name: skin.name,
+        identifier: skin.identifier,
+        sortOrder: skin.sortOrder,
+      }));
+    if (JSON.stringify(next) !== JSON.stringify(selectedSkins.value)) {
+      selectedSkins.value = next;
+    }
+  } catch {
+    // An expired or incompatible cached outfit must not remain visible while
+    // the server cannot confirm the current character's effective selection.
+    selectedSkins.value = [];
+  }
+}
+
+function stopSkinSelectionPolling() {
+  if (skinSelectionsRefreshTimer) {
+    clearInterval(skinSelectionsRefreshTimer);
+    skinSelectionsRefreshTimer = null;
+  }
+}
+
+function startSkinSelectionPolling() {
+  stopSkinSelectionPolling();
+  skinSelectionsRefreshTimer = setInterval(() => {
+    void refreshSelectedSkins();
+  }, 2000);
+}
+
 onLoad((query: Record<string, unknown> | undefined) => {
   syncBackButtonTop();
   sceneryLoadError.value = '';
@@ -599,27 +638,14 @@ onLoad((query: Record<string, unknown> | undefined) => {
   skinSelectionsReadyTimer = setTimeout(() => {
     skinSelectionsReady.value = true;
   }, 8000);
-  void listUserSkinSelections().then((skins) => {
-    selectedSkins.value = skins
-      .filter((skin) => Boolean(skin.slotKey && skin.prefabUrl))
-      .map((skin) => ({
-        id: skin.id,
-        categoryId: skin.categoryId,
-        slotKey: skin.slotKey as ExternalSkin['slotKey'],
-        prefabUrl: normalizePrefabUrl(skin.prefabUrl),
-        name: skin.name,
-        identifier: skin.identifier,
-        sortOrder: skin.sortOrder,
-      }));
-  }).catch(() => {
-    selectedSkins.value = [];
-  }).finally(() => {
+  void refreshSelectedSkins().finally(() => {
     if (skinSelectionsReadyTimer) {
       clearTimeout(skinSelectionsReadyTimer);
       skinSelectionsReadyTimer = null;
     }
     skinSelectionsReady.value = true;
   });
+  startSkinSelectionPolling();
   void initializeSceneryRuntime();
 
   const record: Record<string, unknown> = query ?? {};
@@ -710,7 +736,12 @@ onLoad((query: Record<string, unknown> | undefined) => {
 
 onShow(() => {
   syncBackButtonTop();
+  startSkinSelectionPolling();
   void attemptAutomaticRealSceneCheckin();
+});
+
+onHide(() => {
+  stopSkinSelectionPolling();
 });
 
 onUnload(() => {
@@ -719,6 +750,7 @@ onUnload(() => {
     clearTimeout(skinSelectionsReadyTimer);
     skinSelectionsReadyTimer = null;
   }
+  stopSkinSelectionPolling();
   const dwellMs = enterAt.value > 0 ? Math.max(Date.now() - enterAt.value, 0) : 0;
   clearSceneryShareContext();
   latestWatchSnapshotShareImageUrl.value = '';

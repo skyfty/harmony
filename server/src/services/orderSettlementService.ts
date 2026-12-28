@@ -6,12 +6,11 @@ import { isCharacterProduct } from './characterProductPolicy'
 import { UserProductModel } from '@/models/UserProduct'
 import { ControllableAssetModel } from '@/models/ControllableAsset'
 import { UserControllableSelectionModel } from '@/models/UserControllableSelection'
-import { SkinModel } from '@/models/Skin'
-import { UserSkinSelectionModel } from '@/models/UserSkinSelection'
 import { addProductToWarehouse } from '@/services/warehouseService'
 import { queryWechatOrderByOutTradeNo } from '@/services/paymentService'
 import type { WechatTransaction } from '@/services/paymentService'
 import { isFreeOrderRecord } from '@/utils/commerce'
+import { invalidateSkinOutfits } from '@/services/skinOutfitRevision'
 
 type SettlementSource = 'wechat-notify' | 'order-list-sync' | 'order-detail-sync'
 type FreeSettlementSource = 'free-purchase' | 'free-order-pay'
@@ -176,25 +175,6 @@ async function fulfillOrder(order: any, session?: ClientSession, options: { oneT
 			).exec()
 		}
 
-		const skinQuery = SkinModel.findOne({ productId: product._id, isActive: true }).select({ _id: 1, categoryId: 1 })
-		if (session) {
-			skinQuery.session(session)
-		}
-		const skin = await skinQuery.lean().exec()
-		if (skin?._id) {
-			await UserSkinSelectionModel.updateOne(
-				{ userId: order.userId, skinCategoryId: skin.categoryId },
-				{
-					$set: {
-						userId: order.userId,
-						skinCategoryId: skin.categoryId,
-						skinId: skin._id,
-					},
-				},
-				{ upsert: true, session },
-			).exec()
-		}
-
 		await addProductToWarehouse({
 			userId: order.userId.toString(),
 			product: product.toObject() as any,
@@ -202,6 +182,7 @@ async function fulfillOrder(order: any, session?: ClientSession, options: { oneT
 			quantity,
 			session,
 		})
+		invalidateSkinOutfits()
 	}
 }
 

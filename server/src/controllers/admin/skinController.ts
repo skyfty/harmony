@@ -5,8 +5,11 @@ import { SkinCategoryModel } from '@/models/SkinCategory'
 import { ProductModel } from '@/models/Product'
 import { UserModel } from '@/models/User'
 import { UserProductModel } from '@/models/UserProduct'
-import { UserSkinSelectionModel } from '@/models/UserSkinSelection'
+import { SkinDefaultModel } from '@/models/SkinDefault'
 import { getSkinProductCategory } from '@/services/productCategoryService'
+import { isSkinGender } from '@/services/skinCompatibility'
+import { invalidateSkinOutfits } from '@/services/skinOutfitRevision'
+import { assignSkinDefaults, getDefaultTargetGenders } from '@/services/skinDefaultService'
 
 type Payload = {
   identifier?: string | number
@@ -16,6 +19,9 @@ type Payload = {
   description?: string
   prefabUrl?: string
   isActive?: boolean
+  gender?: string
+  isSystemProvided?: boolean
+  isDefault?: boolean
   metadata?: Record<string, unknown> | null
 }
 
@@ -35,6 +41,9 @@ function mapSkin(row: any, product?: any, category?: any) {
     description: row.description ?? '',
     prefabUrl: row.prefabUrl ?? '',
     isActive: row.isActive !== false,
+    gender: row.gender,
+    isSystemProvided: row.isSystemProvided === true,
+    isDefault: row.isDefault === true,
     productId: row.productId?.toString?.() ?? null,
     product: product
       ? {
@@ -85,7 +94,7 @@ async function createProductForSkin(body: Payload): Promise<any> {
 }
 
 export async function listSkins(ctx: Context): Promise<void> {
-  const { page = '1', pageSize = '20', keyword, categoryId, isActive } = ctx.query as Record<string, string>
+  const { page = '1', pageSize = '20', keyword, categoryId, isActive, gender } = ctx.query as Record<string, string>
   const pageNumber = Math.max(Number(page) || 1, 1)
   const limit = Math.min(Math.max(Number(pageSize) || 20, 1), 100)
   const filter: Record<string, unknown> = {}
@@ -95,6 +104,9 @@ export async function listSkins(ctx: Context): Promise<void> {
   }
   if (isActive === 'true' || isActive === 'false') {
     filter.isActive = isActive === 'true'
+  }
+  if (isSkinGender(gender)) {
+    filter.gender = gender
   }
   if (keyword?.trim()) {
     const pattern = new RegExp(keyword.trim(), 'i')
@@ -107,14 +119,20 @@ export async function listSkins(ctx: Context): Promise<void> {
   ])
   const productIds = rows.map((row: any) => row.productId).filter(Boolean)
   const categoryIds = rows.map((row: any) => row.categoryId).filter(Boolean)
-  const [products, categories] = await Promise.all([
+  const [products, categories, defaults] = await Promise.all([
     ProductModel.find({ _id: { $in: productIds } }).lean().exec(),
     SkinCategoryModel.find({ _id: { $in: categoryIds } }).lean().exec(),
+    SkinDefaultModel.find({ skinId: { $in: rows.map((row: any) => row._id) } }).lean().exec(),
   ])
   const productsById = new Map(products.map((product: any) => [product._id.toString(), product]))
   const categoriesById = new Map(categories.map((category: any) => [category._id.toString(), category]))
+  const defaultSkinIds = new Set(defaults.map((row: any) => row.skinId.toString()))
   ctx.body = {
-    data: rows.map((row: any) => mapSkin(row, productsById.get(row.productId?.toString?.() ?? ''), categoriesById.get(row.categoryId?.toString?.() ?? ''))),
+    data: rows.map((row: any) => mapSkin(
+      { ...row, isDefault: defaultSkinIds.has(row._id.toString()) },
+      productsById.get(row.productId?.toString?.() ?? ''),
+      categoriesById.get(row.categoryId?.toString?.() ?? ''),
+    )),
     page: pageNumber,
     pageSize: limit,
     total,
@@ -126,11 +144,12 @@ export async function getSkin(ctx: Context): Promise<void> {
   if (!row) {
     ctx.throw(404, 'Skin not found')
   }
-  const [product, category] = await Promise.all([
+  const [product, category, defaults] = await Promise.all([
     row?.productId ? ProductModel.findById(row.productId).lean().exec() : null,
     row?.categoryId ? SkinCategoryModel.findById(row.categoryId).lean().exec() : null,
+    SkinDefaultModel.find({ skinId: row._id }).lean().exec(),
   ])
-  ctx.body = mapSkin(row, product, category)
+  ctx.body = mapSkin({ ...row, isDefault: defaults.length > 0 }, product, category)
 }
 
 export async function createSkin(ctx: Context): Promise<void> {
@@ -138,8 +157,22 @@ export async function createSkin(ctx: Context): Promise<void> {
   const identifier = text(body.identifier) || String(body.identifier ?? '').trim()
   const name = text(body.name)
   const categoryId = text(body.categoryId)
-  if (!identifier || !name || !categoryId) {
-    ctx.throw(400, 'identifier, name and categoryId are required')
+  const gender = text(body.gender)
+  if (!identifier || !name || !categoryId || !gender) {
+    ctx.throw(400, 'identifier, name, categoryId and gender are required')
+  }
+  if (!isSkinGender(gender)) {
+    ctx.throw(400, 'gender must be male, female or unisex')
+  }
+  const isDefault = body.isDefault === true
+  if (isDefault && (
+    body.isActive === false
+    || body.isSystemProvided !== true
+    || !text(body.prefabUrl)
+  )) {
+    ctx.throw(409, '默认皮肤必须启用、已配置模型地址并且为系统提供的免费皮肤', {
+      code: 'SKIN_DEFAULT_INELIGIBLE',
+    })
   }
   let category
   try {
@@ -171,12 +204,22 @@ export async function createSkin(ctx: Context): Promise<void> {
     description: text(body.description),
     prefabUrl: text(body.prefabUrl),
     isActive: body.isActive !== false,
+    gender,
+    isSystemProvided: body.isSystemProvided === true,
     productId: product!._id,
     metadata: body.metadata ?? null,
   })
   await ProductModel.findByIdAndUpdate(product!._id, { skinId: created._id }).exec()
+  if (isDefault) {
+    await assignSkinDefaults(created)
+    invalidateSkinOutfits()
+  }
   ctx.status = 201
-  ctx.body = mapSkin(created.toObject(), await ProductModel.findById(product!._id).lean().exec(), category)
+  ctx.body = mapSkin(
+    { ...created.toObject(), isDefault },
+    await ProductModel.findById(product!._id).lean().exec(),
+    category,
+  )
 }
 
 export async function updateSkin(ctx: Context): Promise<void> {
@@ -204,6 +247,30 @@ export async function updateSkin(ctx: Context): Promise<void> {
   if (!nextName) {
     ctx.throw(400, 'name is required')
   }
+  const nextGender = body.gender === undefined ? current.gender : text(body.gender)
+  if (!isSkinGender(nextGender)) {
+    ctx.throw(400, 'gender must be male, female or unisex')
+  }
+  const nextSystemProvided = body.isSystemProvided === undefined
+    ? current.isSystemProvided === true
+    : body.isSystemProvided === true
+  const nextIsActive = body.isActive === undefined ? current.isActive !== false : body.isActive === true
+  const nextPrefabUrl = body.prefabUrl === undefined ? current.prefabUrl : text(body.prefabUrl)
+  const currentIsDefault = Boolean(await SkinDefaultModel.exists({ skinId: current._id }))
+  const nextIsDefault = body.isDefault === undefined ? currentIsDefault : body.isDefault === true
+  if (nextSystemProvided) {
+    const product = await ProductModel.findById(current.productId).select({ price: 1 }).lean().exec()
+    if (!product || Number(product.price) > 0) {
+      ctx.throw(409, '收费皮肤不能直接设为系统提供，请先将商品价格调整为 0', {
+        code: 'SKIN_SYSTEM_PROVIDED_PRICE_CONFLICT',
+      })
+    }
+  }
+  if (nextIsDefault && (!nextIsActive || !nextSystemProvided || !nextPrefabUrl)) {
+    ctx.throw(409, '默认皮肤必须启用、已配置模型地址并且为系统提供的免费皮肤', {
+      code: 'SKIN_DEFAULT_INELIGIBLE',
+    })
+  }
   const duplicate = await SkinModel.exists({
     _id: { $ne: current._id },
     categoryId: category._id,
@@ -221,24 +288,43 @@ export async function updateSkin(ctx: Context): Promise<void> {
       name: nextName,
       sortOrder: body.sortOrder === undefined ? current.sortOrder : Number(body.sortOrder) || 0,
       description: body.description === undefined ? current.description : text(body.description),
-      prefabUrl: body.prefabUrl === undefined ? current.prefabUrl : text(body.prefabUrl),
-      isActive: body.isActive === undefined ? current.isActive : body.isActive === true,
+      prefabUrl: nextPrefabUrl,
+      isActive: nextIsActive,
+      gender: nextGender,
+      isSystemProvided: nextSystemProvided,
       metadata: body.metadata === undefined ? current.metadata : body.metadata,
     },
     { new: true },
   )
     .lean()
     .exec()
+  if (!updated) {
+    ctx.throw(404, 'Skin not found')
+  }
 
-  if (updated?.productId) {
+  if (updated.productId) {
     await ProductModel.findByIdAndUpdate(updated.productId, {
       name: updated.name,
       description: updated.description,
     }).exec()
   }
+  if (!nextIsDefault) {
+    await SkinDefaultModel.deleteMany({ skinId: current._id }).exec()
+  } else {
+    await assignSkinDefaults(updated)
+    const targetGenders = getDefaultTargetGenders(updated.gender)
+    await SkinDefaultModel.deleteMany({
+      skinId: current._id,
+      $or: [
+        { skinCategoryId: { $ne: updated.categoryId } },
+        { characterGender: { $nin: targetGenders } },
+      ],
+    }).exec()
+  }
+  invalidateSkinOutfits()
 
   ctx.body = mapSkin(
-    updated,
+    { ...updated, isDefault: nextIsDefault },
     updated?.productId ? await ProductModel.findById(updated.productId).lean().exec() : null,
     category,
   )
@@ -250,7 +336,8 @@ export async function deleteSkin(ctx: Context): Promise<void> {
     ctx.throw(404, 'Skin not found')
   }
   await SkinModel.deleteOne({ _id: current._id }).exec()
-  await UserSkinSelectionModel.deleteMany({ skinId: current._id }).exec()
+  await SkinDefaultModel.deleteMany({ skinId: current._id }).exec()
+  invalidateSkinOutfits()
   if (current.productId) {
     await ProductModel.findByIdAndUpdate(current.productId, {
       isDeleted: true,
@@ -471,12 +558,7 @@ export async function createUserSkin(ctx: Context): Promise<void> {
       assignedAt: new Date().toISOString(),
     },
   })
-  await UserSkinSelectionModel.findOneAndUpdate(
-    { userId: user._id, skinCategoryId: skin.categoryId },
-    { userId: user._id, skinCategoryId: skin.categoryId, skinId: skin._id },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
-  ).exec()
-
+  invalidateSkinOutfits()
   const row = await UserProductModel.findById(created._id)
     .populate('userId', 'username displayName')
     .populate('productId', 'name slug price')
@@ -506,6 +588,6 @@ export async function deleteUserSkin(ctx: Context): Promise<void> {
     ctx.throw(400, 'Not a skin ownership record')
   }
   await UserProductModel.deleteOne({ _id: row._id }).exec()
-  await UserSkinSelectionModel.deleteMany({ userId: row.userId, skinId: skin._id }).exec()
+  invalidateSkinOutfits()
   ctx.body = {}
 }

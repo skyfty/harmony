@@ -10,6 +10,7 @@ import { settleFreeOrder, syncOrderWithWechat } from '@/services/orderSettlement
 import { generateOrderNumber } from '@/utils/orderNumber'
 import { isFreeOrderRecord } from '@/utils/commerce'
 import { isCharacterProduct } from '@/services/characterProductPolicy'
+import { SkinModel } from '@/models/Skin'
 
 type OrderStatus = 'pending' | 'paid' | 'completed' | 'cancelled'
 type PaymentStatus = 'unpaid' | 'processing' | 'succeeded' | 'failed' | 'refunded' | 'closed'
@@ -425,6 +426,12 @@ export async function createOrder(ctx: Context): Promise<void> {
   const products = await ProductModel.find({ _id: { $in: productIds }, isDeleted: { $ne: true } }).lean().exec()
   if (products.some(isCharacterProduct)) {
     ctx.throw(409, '角色由玩家性别自动配置，不能下单')
+  }
+  if (await SkinModel.exists({
+    productId: { $in: products.map((product) => product._id) },
+    isSystemProvided: true,
+  })) {
+    ctx.throw(409, '系统提供的皮肤无需购买或下单', { code: 'SKIN_SYSTEM_PROVIDED' })
   }
   const productMap = new Map(products.map((item) => [item._id.toString(), item]))
 

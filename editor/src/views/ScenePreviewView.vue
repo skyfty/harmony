@@ -3983,7 +3983,6 @@ let physicsBridge: PhysicsBridge | null = null
 let physicsBridgeInitPromise: Promise<PhysicsBridge> | null = null
 let physicsBridgeStepPromise: Promise<void> | null = null
 let physicsBridgeBodySyncPromise: Promise<void> | null = null
-const physicsBridgeVehicleInputSyncState = createPhysicsBridgeVehicleInputSyncState()
 let physicsBridgeSceneLoaded = false
 let physicsBridgeSceneReloading = false
 // Dynamic bodies must not step while the mesh collision chunks covering the current
@@ -19271,7 +19270,6 @@ async function destroyScenePreviewPhysicsBridge(): Promise<void> {
 		physicsBridgeCharacterBodyNodeIdByControllerNodeId.clear()
 		physicsBridgeCharacterControllerNodeIdByBodyNodeId.clear()
 		physicsBridgeFrameBodiesByNodeId.clear()
-		resetPhysicsBridgeVehicleInputSyncState(physicsBridgeVehicleInputSyncState)
 		physicsBridgeSceneLoaded = false
 		physicsCollisionDebugRuntime.resetBackend()
 	}

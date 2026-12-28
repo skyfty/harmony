@@ -75,6 +75,8 @@ export interface MultiuserPeerState {
   subjectIdentifier?: string | null
   subjectAssetId?: string | null
   subjectAssetUrl?: string | null
+  /** 服务端确认的当前角色性别；角色皮肤只能按此值解析。 */
+  characterGender?: 'female' | 'male' | null
   skins?: MultiuserSkinSelection[] | null
   position: MultiuserVector3Like
   quaternion: MultiuserQuaternionLike

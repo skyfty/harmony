@@ -1,124 +1,145 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { Context } from 'koa'
-import { Types } from 'mongoose'
-import { unsetCurrentSkin } from '../src/controllers/miniprogram/skinController'
-import { SkinModel } from '../src/models/Skin'
-import { UserSkinSelectionModel } from '../src/models/UserSkinSelection'
+import {
+  getSkinEligibility,
+  isSkinCompatible,
+} from '../src/services/skinCompatibility'
+import { resolveSkinSlot } from '../src/services/skinOutfitService'
 
-type SelectionRecord = {
-  userId: string
-  skinId: Types.ObjectId
-}
-
-function valueOfId(value: unknown): string {
-  return value && typeof (value as { toString?: unknown }).toString === 'function'
-    ? (value as { toString(): string }).toString()
-    : String(value ?? '')
-}
-
-function createContext(userId: string, skinId: string): Context {
+function skin(
+  id: string,
+  gender: 'female' | 'male' | 'unisex',
+  overrides: Record<string, unknown> = {},
+) {
   return {
-    params: { id: skinId },
-    state: { user: { id: userId } },
-    throw(status: number, message = '') {
-      const error = new Error(message) as Error & { status: number }
-      error.status = status
-      throw error
-    },
-  } as unknown as Context
-}
-
-function stubSkinLookup(skin: { _id: Types.ObjectId; categoryId: Types.ObjectId } | null): () => void {
-  const original = SkinModel.findById
-  ;(SkinModel as any).findById = () => ({
-    select() {
-      return this
-    },
-    lean() {
-      return this
-    },
-    async exec() {
-      return skin
-    },
-  })
-  return () => {
-    SkinModel.findById = original
+    _id: id,
+    categoryId: 'slot',
+    gender,
+    isActive: true,
+    isSystemProvided: false,
+    prefabUrl: `${id}.prefab`,
+    productId: `${id}-product`,
+    ...overrides,
   }
 }
 
-function stubSelections(selections: SelectionRecord[]): () => void {
-  const original = UserSkinSelectionModel.deleteOne
-  ;(UserSkinSelectionModel as any).deleteOne = (filter: { userId: string; skinId: unknown }) => ({
-    async exec() {
-      const skinId = valueOfId(filter.skinId)
-      const index = selections.findIndex((entry) => (
-        entry.userId === filter.userId && entry.skinId.toString() === skinId
-      ))
-      if (index < 0) {
-        return { deletedCount: 0 }
-      }
-      selections.splice(index, 1)
-      return { deletedCount: 1 }
-    },
-  })
-  return () => {
-    UserSkinSelectionModel.deleteOne = original
+test('skin gender compatibility covers every gender combination', () => {
+  const expected = {
+    male: { male: true, female: false },
+    female: { male: false, female: true },
+    unisex: { male: true, female: true },
+  } as const
+  for (const [skinGender, characters] of Object.entries(expected)) {
+    for (const [characterGender, compatible] of Object.entries(characters)) {
+      assert.equal(isSkinCompatible(skinGender, characterGender), compatible)
+      assert.equal(
+        getSkinEligibility(skinGender, characterGender).compatible,
+        compatible,
+      )
+    }
   }
-}
-
-test('unset skin removes only the current user exact selection and is idempotent', async () => {
-  const userId = new Types.ObjectId().toString()
-  const otherUserId = new Types.ObjectId().toString()
-  const categoryId = new Types.ObjectId()
-  const skinId = new Types.ObjectId()
-  const otherSkinId = new Types.ObjectId()
-  const selections: SelectionRecord[] = [
-    { userId, skinId },
-    { userId, skinId: otherSkinId },
-    { userId: otherUserId, skinId },
-  ]
-
-  const restoreSkin = stubSkinLookup({ _id: skinId, categoryId })
-  const restoreSelections = stubSelections(selections)
-  try {
-    const firstContext = createContext(userId, skinId.toString())
-    await unsetCurrentSkin(firstContext)
-    assert.deepEqual(firstContext.body, {
-      success: true,
-      categoryId: categoryId.toString(),
-      skinId: skinId.toString(),
-    })
-
-    const secondContext = createContext(userId, skinId.toString())
-    await unsetCurrentSkin(secondContext)
-    assert.deepEqual(secondContext.body, firstContext.body)
-
-    assert.deepEqual(selections, [
-      { userId, skinId: otherSkinId },
-      { userId: otherUserId, skinId },
-    ])
-  } finally {
-    restoreSelections()
-    restoreSkin()
-  }
+  assert.deepEqual(
+    getSkinEligibility('male', 'female'),
+    { compatible: false, reason: 'gender-mismatch' },
+  )
+  assert.equal(getSkinEligibility('unisex', null).reason, 'invalid-character-gender')
 })
 
-test('unset skin rejects invalid and unknown skins', async () => {
-  const userId = new Types.ObjectId().toString()
-  await assert.rejects(
-    unsetCurrentSkin(createContext(userId, 'not-an-object-id')),
-    (error: unknown) => (error as { status?: number }).status === 400,
-  )
+test('manual compatible selection wins over the system default', () => {
+  const saved = skin('manual', 'male')
+  const fallback = skin('default', 'female', { isSystemProvided: true })
+  const result = resolveSkinSlot({
+    categoryId: 'slot',
+    characterGender: 'male',
+    savedSkin: saved,
+    defaultSkin: fallback,
+    isOwned: () => true,
+  })
+  assert.equal(result.source, 'manual')
+  assert.equal(result.skin, saved)
+  assert.equal(result.savedStatus, 'compatible')
+})
 
-  const skinId = new Types.ObjectId().toString()
-  const restoreSkin = stubSkinLookup(null)
-  try {
-    await assert.rejects(
-      unsetCurrentSkin(createContext(userId, skinId)),
-      (error: unknown) => (error as { status?: number }).status === 404,
-    )
-  } finally {
-    restoreSkin()
+test('mismatched manual selection falls back temporarily and becomes effective again', () => {
+  const saved = skin('manual', 'male')
+  const fallback = skin('default', 'female', { isSystemProvided: true })
+  const input = {
+    categoryId: 'slot',
+    savedSkin: saved,
+    defaultSkin: fallback,
+    isOwned: () => true,
   }
+  const whileFemale = resolveSkinSlot({ ...input, characterGender: 'female' })
+  assert.equal(whileFemale.source, 'default')
+  assert.equal(whileFemale.savedStatus, 'gender-mismatch')
+  assert.equal(whileFemale.skin, fallback)
+
+  const backToMale = resolveSkinSlot({ ...input, characterGender: 'male' })
+  assert.equal(backToMale.source, 'manual')
+  assert.equal(backToMale.skin, saved)
+})
+
+test('an ineligible manual selection uses a matching system default', () => {
+  const saved = skin('manual', 'unisex')
+  const fallback = skin('default', 'female', { isSystemProvided: true })
+  const result = resolveSkinSlot({
+    categoryId: 'slot',
+    characterGender: 'female',
+    savedSkin: saved,
+    defaultSkin: fallback,
+    isOwned: () => false,
+  })
+  assert.equal(result.savedStatus, 'not-owned')
+  assert.equal(result.source, 'default')
+  assert.equal(result.skin, fallback)
+})
+
+test('no eligible selection or default falls back to built-in character appearance', () => {
+  const mismatchedDefault = skin('wrong-default', 'male', { isSystemProvided: true })
+  const result = resolveSkinSlot({
+    categoryId: 'slot',
+    characterGender: 'female',
+    savedSkin: null,
+    defaultSkin: mismatchedDefault,
+    isOwned: () => true,
+  })
+  assert.equal(result.source, 'built-in')
+  assert.equal(result.skin, null)
+  assert.equal(result.savedStatus, 'not-selected')
+})
+
+test('a system-provided default does not require ownership, while a normal manual skin does', () => {
+  const systemDefault = skin('default', 'unisex', { isSystemProvided: true })
+  const manual = skin('manual', 'unisex')
+  const defaultResult = resolveSkinSlot({
+    categoryId: 'slot',
+    characterGender: 'male',
+    savedSkin: null,
+    defaultSkin: systemDefault,
+    isOwned: () => false,
+  })
+  assert.equal(defaultResult.source, 'default')
+
+  const manualResult = resolveSkinSlot({
+    categoryId: 'slot',
+    characterGender: 'male',
+    savedSkin: manual,
+    defaultSkin: systemDefault,
+    isOwned: () => false,
+  })
+  assert.equal(manualResult.source, 'default')
+  assert.equal(manualResult.savedStatus, 'not-owned')
+})
+
+test('a paid skin cannot take effect merely by occupying a default configuration', () => {
+  const paidDefault = skin('paid', 'unisex')
+  const result = resolveSkinSlot({
+    categoryId: 'slot',
+    characterGender: 'female',
+    savedSkin: null,
+    defaultSkin: paidDefault,
+    isOwned: () => false,
+  })
+  assert.equal(result.source, 'built-in')
+  assert.equal(result.skin, null)
 })

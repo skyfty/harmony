@@ -6,6 +6,9 @@ export async function errorHandler(ctx: Context, next: Next): Promise<void> {
   } catch (error) {
     const status = (error as { status?: number }).status ?? 500
     const message = (error as { message?: string }).message ?? 'Internal Server Error'
+    const reason = typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : undefined
     if (status >= 500) {
       console.error('[error-handler] unhandled server error', {
         path: ctx.path,
@@ -20,6 +23,7 @@ export async function errorHandler(ctx: Context, next: Next): Promise<void> {
       code: status,
       data: null,
       message,
+      ...(reason ? { reason } : {}),
     }
   }
 }

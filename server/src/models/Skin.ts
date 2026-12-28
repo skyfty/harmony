@@ -10,6 +10,8 @@ const skinSchema = new Schema<SkinDocument>(
     sortOrder: { type: Number, default: 0 },
     description: { type: String, default: '' },
     isActive: { type: Boolean, default: true },
+    gender: { type: String, enum: ['male', 'female', 'unisex'], required: true },
+    isSystemProvided: { type: Boolean, default: false },
     productId: { type: Schema.Types.ObjectId, ref: 'Product', required: true, unique: true },
     metadata: { type: Schema.Types.Mixed, default: null },
   },

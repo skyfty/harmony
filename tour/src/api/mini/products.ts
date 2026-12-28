@@ -34,6 +34,13 @@ export interface ProductListItem {
   }) | null
   skin?: (Pick<SkinSelectionItem, 'id' | 'identifier' | 'name' | 'categoryId' | 'categoryName' | 'slotKey' | 'prefabUrl'> & {
     selected?: boolean
+    gender?: 'female' | 'male' | 'unisex'
+    isSystemProvided?: boolean
+    compatible?: boolean
+    incompatibleReason?: string | null
+    effective?: boolean
+    source?: 'built-in' | 'default' | 'manual'
+    savedStatus?: string
   }) | null
 }
 

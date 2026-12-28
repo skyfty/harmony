@@ -2,6 +2,8 @@ import type { SkinSlotKey } from './skin-categories';
 
 import { requestClient } from '#/api/request';
 
+export type SkinGender = 'female' | 'male' | 'unisex';
+
 interface ServerPageResult<T> {
   data: T[];
   page: number;
@@ -20,6 +22,9 @@ export interface SkinItem {
   description: string;
   prefabUrl: string;
   isActive: boolean;
+  gender: SkinGender;
+  isSystemProvided: boolean;
+  isDefault: boolean;
   productId: null | string;
   product?: {
     categoryId: null | string;
@@ -41,6 +46,9 @@ export interface SkinPayload {
   description?: string;
   prefabUrl?: string;
   isActive?: boolean;
+  gender: SkinGender;
+  isSystemProvided?: boolean;
+  isDefault?: boolean;
   metadata?: null | Record<string, unknown>;
 }
 
@@ -48,6 +56,7 @@ export interface ListSkinsParams {
   keyword?: string;
   categoryId?: string;
   isActive?: boolean;
+  gender?: SkinGender;
   page?: number;
   pageSize?: number;
 }
@@ -105,6 +114,8 @@ export interface UserSkinItem {
     id: string;
     identifier: string;
     isActive: boolean;
+    gender: SkinGender;
+    isSystemProvided: boolean;
     name: string;
     prefabUrl: string;
     slotKey: null | SkinSlotKey;

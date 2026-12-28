@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { FormInstance } from 'ant-design-vue';
 import { computed, onMounted, reactive, ref } from 'vue';
-import { Button, Form, Input, InputNumber, message, Modal, Select, Space, Switch, Tooltip } from 'ant-design-vue';
+import { Button, Form, Input, InputNumber, message, Modal, Select, Space, Switch, Tag, Tooltip } from 'ant-design-vue';
 import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue';
 import { useVbenVxeGrid } from '#/adapter/vxe-table';
 import {
@@ -11,6 +11,7 @@ import {
   listSkinCategoriesApi,
   listSkinsApi,
   type SkinCategoryItem,
+  type SkinGender,
   type SkinItem,
   type SkinPayload,
   updateSkinApi,
@@ -21,6 +22,16 @@ const submitting = ref(false);
 const editingId = ref<string | null>(null);
 const formRef = ref<FormInstance>();
 const categoryOptions = ref<Array<{ label: string; value: string }>>([]);
+const genderOptions = [
+  { label: '男', value: 'male' },
+  { label: '女', value: 'female' },
+  { label: '通用', value: 'unisex' },
+];
+const genderLabels: Record<SkinGender, string> = {
+  male: '男',
+  female: '女',
+  unisex: '通用',
+};
 
 type SkinFormModel = Omit<SkinPayload, 'categoryId'> & { categoryId: string };
 
@@ -32,6 +43,9 @@ const formModel = reactive<SkinFormModel>({
   description: '',
   prefabUrl: '',
   isActive: true,
+  gender: 'unisex',
+  isSystemProvided: false,
+  isDefault: false,
 });
 
 const modalTitle = computed(() => (editingId.value ? '编辑皮肤' : '新增皮肤'));
@@ -45,6 +59,9 @@ function resetForm() {
     description: '',
     prefabUrl: '',
     isActive: true,
+    gender: 'unisex',
+    isSystemProvided: false,
+    isDefault: false,
   });
 }
 
@@ -65,6 +82,9 @@ async function openEdit(row: SkinItem) {
     description: item.description,
     prefabUrl: item.prefabUrl ?? '',
     isActive: item.isActive !== false,
+    gender: item.gender,
+    isSystemProvided: item.isSystemProvided === true,
+    isDefault: item.isDefault === true,
   });
   modalOpen.value = true;
 }
@@ -74,17 +94,20 @@ async function submit() {
     return;
   }
   await formRef.value.validate();
+  const payload: SkinPayload = {
+    identifier: formModel.identifier.trim(),
+    name: formModel.name.trim(),
+    categoryId: formModel.categoryId,
+    sortOrder: Number(formModel.sortOrder) || 0,
+    description: formModel.description?.trim() || '',
+    prefabUrl: formModel.prefabUrl?.trim() || '',
+    isActive: formModel.isActive !== false,
+    gender: formModel.gender,
+    isSystemProvided: formModel.isSystemProvided === true,
+    isDefault: formModel.isDefault === true,
+  };
   submitting.value = true;
   try {
-    const payload: SkinPayload = {
-      identifier: formModel.identifier.trim(),
-      name: formModel.name.trim(),
-      categoryId: formModel.categoryId,
-      sortOrder: Number(formModel.sortOrder) || 0,
-      description: formModel.description?.trim() || '',
-      prefabUrl: formModel.prefabUrl?.trim() || '',
-      isActive: formModel.isActive !== false,
-    };
     if (editingId.value) {
       await updateSkinApi(editingId.value, payload);
       message.success('皮肤已更新');
@@ -102,7 +125,9 @@ async function submit() {
 function remove(row: SkinItem) {
   Modal.confirm({
     title: `确认删除“${row.name}”？`,
-    content: '删除后会同时下线关联商品，请谨慎操作。',
+    content: row.isDefault
+      ? '删除后会同时下线关联商品并解除默认皮肤，对应角色槽位将回退到角色自带外观。'
+      : '删除后会同时下线关联商品，请谨慎操作。',
     okType: 'danger',
     onOk: async () => {
       await deleteSkinApi(row.id);
@@ -134,6 +159,16 @@ const [SkinGrid, gridApi] = useVbenVxeGrid<SkinItem>({
           placeholder: '全部分类',
         },
       },
+      {
+        component: 'Select',
+        fieldName: 'gender',
+        label: '适用性别',
+        componentProps: {
+          allowClear: true,
+          options: genderOptions,
+          placeholder: '全部性别',
+        },
+      },
     ],
   },
   gridOptions: {
@@ -142,6 +177,9 @@ const [SkinGrid, gridApi] = useVbenVxeGrid<SkinItem>({
       { field: 'identifier', title: '标识', minWidth: 140 },
       { field: 'name', title: '名称', minWidth: 160 },
       { field: 'categoryName', title: '皮肤分类', minWidth: 140 },
+      { field: 'gender', title: '适用性别', minWidth: 100, slots: { default: 'gender' } },
+      { field: 'isSystemProvided', title: '系统提供', minWidth: 100 },
+      { field: 'isDefault', title: '默认皮肤', minWidth: 100, slots: { default: 'isDefault' } },
       { field: 'prefabUrl', title: 'Prefab URL', minWidth: 260, showOverflow: true },
       { field: 'product.name', title: '关联商品', minWidth: 160 },
       { field: 'product.price', title: '价格', minWidth: 100 },
@@ -155,6 +193,7 @@ const [SkinGrid, gridApi] = useVbenVxeGrid<SkinItem>({
           return await listSkinsApi({
             keyword: values.keyword || undefined,
             categoryId: values.categoryId || undefined,
+            gender: values.gender || undefined,
             page: page.currentPage,
             pageSize: page.pageSize,
           });
@@ -190,6 +229,18 @@ onMounted(async () => {
         </span>
       </template>
 
+      <template #gender="{ row }">
+        <Tag :color="row.gender === 'unisex' ? 'blue' : row.gender === 'male' ? 'green' : 'magenta'">
+          {{ genderLabels[row.gender as SkinGender] }}
+        </Tag>
+      </template>
+
+      <template #isDefault="{ row }">
+        <Tag :color="row.isDefault ? 'gold' : 'default'">
+          {{ row.isDefault ? '默认' : '否' }}
+        </Tag>
+      </template>
+
       <template #actions="{ row }">
         <Space>
           <Tooltip title="编辑">
@@ -222,6 +273,9 @@ onMounted(async () => {
         <Form.Item label="皮肤分类" name="categoryId" :rules="[{ required: true, message: '请选择皮肤分类' }]">
           <Select v-model:value="formModel.categoryId" :options="categoryOptions" placeholder="选择皮肤分类" />
         </Form.Item>
+        <Form.Item label="适用性别" name="gender" :rules="[{ required: true, message: '请选择适用性别' }]">
+          <Select v-model:value="formModel.gender" :options="genderOptions" />
+        </Form.Item>
         <Form.Item label="标识" name="identifier" :rules="[{ required: true, message: '请输入标识' }]">
           <Input v-model:value="formModel.identifier" />
         </Form.Item>
@@ -239,6 +293,14 @@ onMounted(async () => {
         </Form.Item>
         <Form.Item label="启用">
           <Switch v-model:checked="formModel.isActive" />
+        </Form.Item>
+        <Form.Item label="系统提供"  >
+          <Switch v-model:checked="formModel.isSystemProvided" />
+        </Form.Item>
+        <Form.Item
+          label="默认皮肤"
+        >
+          <Switch v-model:checked="formModel.isDefault" />
         </Form.Item>
       </Form>
     </Modal>
