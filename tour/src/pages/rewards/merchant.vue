@@ -3,15 +3,9 @@
     <view class="redeem-head">
       <text class="redeem-head__eyebrow">卡券核销</text>
       <text class="redeem-head__title">扫描他人的动态券码</text>
-      <text class="redeem-head__hint">任何已登录玩家都可以帮助核销，不能核销自己的卡券</text>
     </view>
     <view v-if="!preview && !result" class="redeem-panel">
       <button class="primary" @tap="scanCustomerCode">打开扫一扫</button>
-      <view v-if="isDev" class="dev-scan">
-        <text>本地 H5 调试</text>
-        <input v-model="manualCode" class="redeem-input" placeholder="粘贴顾客动态券码 URL" />
-        <button class="secondary" :disabled="!manualCode.trim()" @tap="consumeScanned(manualCode)">模拟扫码</button>
-      </view>
     </view>
     <view v-else-if="preview && !result" class="redeem-panel">
       <text class="redeem-panel__title">{{ preview.coupon.title }}</text>
@@ -46,10 +40,8 @@ import {
 
 const preview = ref<RedemptionPreview | null>(null)
 const result = ref<RedemptionResult | null>(null)
-const manualCode = ref('')
 const confirming = ref(false)
 const secondsLeft = ref(0)
-const isDev = import.meta.env.DEV
 let nativeToken = ''
 let countdown: ReturnType<typeof setInterval> | null = null
 let operationId = ''
@@ -94,7 +86,6 @@ function reset() {
   countdown = null
   preview.value = null
   result.value = null
-  manualCode.value = ''
   operationId = ''
 }
 
@@ -168,11 +159,9 @@ onUnload(() => {
 .redeem-panel__description { margin-top: 8px; color: #b4c0cd; font-size: 14px; line-height: 1.6; }
 .redeem-panel__fact { margin-top: 12px; color: #d4dce5; font-size: 13px; }
 .redeem-panel__countdown { margin: 16px 0 10px; color: #e7aa52; font-size: 12px; }
-.redeem-input { box-sizing: border-box; width: 100%; margin-top: 10px; padding: 12px; border: 1px solid #405269; border-radius: 10px; background: #101c2b; color: white; }
 .primary, .secondary { margin-top: 12px; border-radius: 11px; }
 .primary { border: 0; background: #e18a20; color: #172235; font-weight: 750; }
 .secondary { border: 1px solid #50637a; background: transparent; color: #dfe8f0; }
-.dev-scan { margin-top: 22px; padding-top: 16px; border-top: 1px dashed #3d5066; color: #9dacbd; font-size: 12px; }
 .redeem-success { text-align: center; }
 .redeem-success__mark { width: 62px; height: 62px; margin: 6px auto 14px; border-radius: 50%; background: #1d7c58; font-size: 36px; line-height: 62px; }
 .redeem-success__title { margin-bottom: 8px; font-size: 23px; font-weight: 800; }
