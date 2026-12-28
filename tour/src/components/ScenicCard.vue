@@ -177,7 +177,7 @@ const emit = defineEmits<{ (event: 'tap'): void }>()
   display: flex;
   justify-content: flex-end;
   align-items: flex-end;
-  min-height: 22px;
+  min-height: 28px;
   margin-top: auto;
   padding-top: 6px;
 }

@@ -107,8 +107,8 @@ function markCouponIconFailed(couponType: ScenicCouponTypeIcon) {
 
 .coupon-type-icon {
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
 }
 
@@ -128,7 +128,7 @@ function markCouponIconFailed(couponType: ScenicCouponTypeIcon) {
   border-radius: 5px;
   color: #205ec9;
   background: linear-gradient(145deg, #edf5ff 0%, #dbeaff 100%);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
   box-sizing: border-box;
