@@ -87,6 +87,7 @@ const component = computed(() =>
     | { id: string; enabled: boolean; props: HouseRigComponentProps }
     | undefined,
 )
+const componentEnabled = computed(() => component.value?.enabled !== false)
 
 const props = computed<HouseRigComponentProps | null>(() => {
   if (!component.value?.props) {
@@ -178,6 +179,9 @@ const statusText = computed(() => {
   if (!component.value) {
     return 'House Rig component is unavailable'
   }
+  if (!componentEnabled.value) {
+    return 'House Rig component is disabled'
+  }
   if (!snapshot) {
     return 'Waiting for the imported model runtime'
   }
@@ -187,7 +191,10 @@ const statusText = computed(() => {
   return snapshot.warnings[0] ?? 'Rig is active and ready'
 })
 
-const statusSeverity = computed<'ready' | 'warning' | 'error'>(() => {
+const statusSeverity = computed<'ready' | 'warning' | 'error' | 'disabled'>(() => {
+  if (!componentEnabled.value) {
+    return 'disabled'
+  }
   const snapshot = runtimeSnapshot.value
   if (!snapshot) {
     return 'warning'
@@ -196,6 +203,30 @@ const statusSeverity = computed<'ready' | 'warning' | 'error'>(() => {
     return 'error'
   }
   return snapshot.warnings.length ? 'warning' : 'ready'
+})
+const statusLabel = computed(() => {
+  switch (statusSeverity.value) {
+    case 'ready':
+      return 'Ready'
+    case 'warning':
+      return 'Check'
+    case 'disabled':
+      return 'Disabled'
+    default:
+      return 'Invalid'
+  }
+})
+const statusColor = computed(() => {
+  switch (statusSeverity.value) {
+    case 'ready':
+      return 'success'
+    case 'warning':
+      return 'warning'
+    case 'disabled':
+      return 'grey'
+    default:
+      return 'error'
+  }
 })
 
 function scriptCompatibility(script: typeof scriptOptions[number]): {
@@ -301,6 +332,24 @@ function refreshBinding(): void {
     return
   }
   sceneStore.refreshHouseRigComponentBinding(selectedId, state.id)
+}
+
+function handleToggleComponent(): void {
+  const state = component.value
+  const selectedId = selectedNodeId.value
+  if (!state || !selectedId) {
+    return
+  }
+  sceneStore.toggleNodeComponentEnabled(selectedId, state.id)
+}
+
+function handleRemoveComponent(): void {
+  const state = component.value
+  const selectedId = selectedNodeId.value
+  if (!state || !selectedId) {
+    return
+  }
+  sceneStore.removeNodeComponent(selectedId, state.id)
 }
 
 function ensureMaterialAssetRegistered(asset: ProjectAsset): ProjectAsset {
@@ -428,13 +477,37 @@ watch(
       <v-icon size="18" color="primary" class="mr-2">mdi-home-edit-outline</v-icon>
       House Rig
       <v-spacer />
-      <v-chip size="x-small" variant="tonal" :color="statusSeverity === 'ready' ? 'success' : statusSeverity">
-        {{ statusSeverity === 'ready' ? 'Ready' : statusSeverity === 'warning' ? 'Check' : 'Invalid' }}
+      <v-chip size="x-small" variant="tonal" :color="statusColor">
+        {{ statusLabel }}
       </v-chip>
+      <v-menu location="bottom end" origin="auto" transition="fade-transition">
+        <template #activator="{ props: menuProps }">
+          <v-btn
+            v-bind="menuProps"
+            icon
+            variant="text"
+            size="small"
+            class="component-menu-btn"
+            aria-label="House Rig component actions"
+            @click.stop
+          >
+            <v-icon size="18">mdi-dots-vertical</v-icon>
+          </v-btn>
+        </template>
+        <v-list density="compact">
+          <v-list-item @click.stop="handleToggleComponent">
+            <v-list-item-title>{{ componentEnabled ? 'Disable' : 'Enable' }}</v-list-item-title>
+          </v-list-item>
+          <v-divider class="component-menu-divider" inset />
+          <v-list-item @click.stop="handleRemoveComponent">
+            <v-list-item-title>Remove</v-list-item-title>
+          </v-list-item>
+        </v-list>
+      </v-menu>
     </v-expansion-panel-title>
 
     <v-expansion-panel-text>
-      <div class="house-rig-panel">
+      <div class="house-rig-panel" :class="{ 'is-disabled': !componentEnabled }">
         <div class="section-row">
           <v-select
             :model-value="selectedScriptValue"
@@ -445,6 +518,7 @@ watch(
             density="compact"
             variant="outlined"
             hide-details
+            :disabled="!componentEnabled"
             @update:modelValue="updateScript"
           >
             <template #item="{ props: itemProps, item }">
@@ -467,6 +541,7 @@ watch(
             variant="tonal"
             color="primary"
             title="Upgrade to latest script version"
+            :disabled="!componentEnabled"
             @click="upgradeScript"
           >
             {{ latestVersion?.version }}
@@ -480,7 +555,7 @@ watch(
 
         <div class="status-line" :class="`is-${statusSeverity}`">
           <v-icon size="16">
-            {{ statusSeverity === 'ready' ? 'mdi-check-circle' : statusSeverity === 'warning' ? 'mdi-alert-circle-outline' : 'mdi-close-circle' }}
+            {{ statusSeverity === 'ready' ? 'mdi-check-circle' : statusSeverity === 'warning' ? 'mdi-alert-circle-outline' : statusSeverity === 'disabled' ? 'mdi-pause-circle-outline' : 'mdi-close-circle' }}
           </v-icon>
           <span>{{ statusText }}</span>
         </div>
@@ -501,11 +576,18 @@ watch(
               variant="outlined"
               hide-details
               suffix="m"
+              :disabled="!componentEnabled"
               @change="updateDimension(row.key, $event)"
             />
           </div>
           <div class="dimension-actions">
-            <v-btn size="small" variant="text" prepend-icon="mdi-restore" @click="resetDimensions">
+            <v-btn
+              size="small"
+              variant="text"
+              prepend-icon="mdi-restore"
+              :disabled="!componentEnabled"
+              @click="resetDimensions"
+            >
               恢复尺寸
             </v-btn>
             <v-btn
@@ -513,6 +595,7 @@ watch(
               size="small"
               variant="text"
               prepend-icon="mdi-refresh"
+              :disabled="!componentEnabled"
               @click="refreshBinding"
             >
               重新识别部件
@@ -531,7 +614,7 @@ watch(
           v-if="partRows.length"
           v-model="activePartKey"
           :items="materialListItems"
-          :disabled="panelProps.disabled"
+          :disabled="panelProps.disabled || !componentEnabled"
           @open-details="openPartDetails"
           @apply-asset="handleApplyAsset"
         />
@@ -548,6 +631,18 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.house-rig-panel.is-disabled {
+  opacity: 0.68;
+}
+
+.component-menu-btn {
+  color: rgba(233, 236, 241, 0.82);
+}
+
+.component-menu-divider {
+  margin-inline: 0.6rem;
 }
 
 .section-row {
@@ -590,6 +685,10 @@ watch(
 
 .status-line.is-error {
   color: #ef9a9a;
+}
+
+.status-line.is-disabled {
+  color: rgba(233, 236, 241, 0.68);
 }
 
 .dimensions {

@@ -150,7 +150,9 @@ export function syncSchemaToViewerSubpackage(options: SyncSchemaToViewerSubpacka
 }
 
 export function syncSceneryDependencyMirrors(options: SyncSceneryDependencyMirrorsOptions): void {
+  const physicsCoreRoot = path.resolve(options.repoRoot, "physics-core", "src");
   const utilsRoot = path.resolve(options.repoRoot, "utils", "src");
+  const physicsBridgeRoot = path.resolve(options.repoRoot, "physics-bridge", "src");
   const threeRoot = path.resolve(options.viewerRoot, "node_modules", "three");
   const meshBvhRoot = path.resolve(options.viewerRoot, "node_modules", "three-mesh-bvh");
   // Mirror the adapter's shipped override tree so the viewer can stay aligned with
@@ -164,12 +166,18 @@ export function syncSceneryDependencyMirrors(options: SyncSceneryDependencyMirro
     "three-override",
     "jsm",
   );
+  const physicsCoreMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/physics-core");
   const utilsMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/utils");
+  const physicsBridgeMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/physics-bridge");
   const threeMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/three");
   const meshBvhMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/three-mesh-bvh");
   // This is a mirror link into the generated override tree under node_modules.
   // It keeps the viewer's local source tree in sync with the adapter package.
   const threeAdapterOverrideMirrorDir = path.resolve(options.viewerRoot, "src/pages/scenery/three-platform-adapter/override/jsm");
+
+  if (!fs.existsSync(physicsCoreRoot)) {
+    throw new Error(`physics-core root not found: ${physicsCoreRoot}`);
+  }
 
   if (!fs.existsSync(utilsRoot)) {
     throw new Error(`utils root not found: ${utilsRoot}`);
@@ -187,14 +195,18 @@ export function syncSceneryDependencyMirrors(options: SyncSceneryDependencyMirro
     throw new Error(`three-platform-adapter override root not found: ${threeAdapterOverrideRoot}`);
   }
 
-  rmrf(path.resolve(options.viewerRoot, "src/pages/scenery/physics-core"));
+  if (!fs.existsSync(physicsBridgeRoot)) {
+    throw new Error(`physics-bridge root not found: ${physicsBridgeRoot}`);
+  }
+
+  replaceDirectoryLink(physicsCoreRoot, physicsCoreMirrorDir);
   replaceDirectoryLink(utilsRoot, utilsMirrorDir);
-  rmrf(path.resolve(options.viewerRoot, "src/pages/scenery/physics-bridge"));
+  replaceDirectoryLink(physicsBridgeRoot, physicsBridgeMirrorDir);
   replaceDirectoryLink(threeRoot, threeMirrorDir);
   replaceDirectoryLink(meshBvhRoot, meshBvhMirrorDir);
   replaceDirectoryLink(threeAdapterOverrideRoot, threeAdapterOverrideMirrorDir);
   console.log(
-    `[harmony-tools] synced scenery dependency mirrors -> ${utilsMirrorDir}, ${threeMirrorDir}, ${meshBvhMirrorDir}, ${threeAdapterOverrideMirrorDir}`,
+    `[harmony-tools] synced scenery dependency mirrors -> ${physicsCoreMirrorDir}, ${utilsMirrorDir}, ${physicsBridgeMirrorDir}, ${threeMirrorDir}, ${meshBvhMirrorDir}, ${threeAdapterOverrideMirrorDir}`,
   );
 }
 

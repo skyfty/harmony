@@ -78,6 +78,29 @@ test('memory pressure pauses admission and critical pressure drops pending work'
   assert.deepEqual(executed, ['first'])
 })
 
+test('waits for first-frame readiness and resumes without dropping queued work', async () => {
+  let firstFrameReady = false
+  const executed: string[] = []
+  const queue = new SceneEntryWarmupQueue({
+    canRun: () => firstFrameReady,
+    canRunBlockedReason: () => 'waiting-first-frame',
+  })
+  queue.enqueue('appearance', () => {
+    executed.push('appearance')
+  })
+  queue.start()
+  await waitFor(() => queue.getSnapshot().state === 'paused')
+
+  assert.deepEqual(executed, [])
+  assert.equal(queue.getSnapshot().reason, 'waiting-first-frame')
+  assert.equal(queue.getSnapshot().queued, 1)
+
+  firstFrameReady = true
+  queue.resume()
+  await waitFor(() => queue.getSnapshot().state === 'completed')
+  assert.deepEqual(executed, ['appearance'])
+})
+
 test('reset prevents stale task completion from leaking into a new scene', async () => {
   let release: (() => void) | null = null
   let oldCancelled = false

@@ -26,6 +26,7 @@ export interface SceneEntryWarmupTaskContext {
 
 export interface SceneEntryWarmupQueueOptions {
   canRun?: () => boolean
+  canRunBlockedReason?: () => string
   yieldToMainThread?: () => Promise<void>
   maxResidentBytes?: number
   onStateChange?: (snapshot: SceneEntryWarmupQueueSnapshot) => void
@@ -49,6 +50,7 @@ function defaultYieldToMainThread(): Promise<void> {
  */
 export class SceneEntryWarmupQueue {
   private readonly canRun: () => boolean
+  private readonly canRunBlockedReason: () => string
   private readonly yieldToMainThread: () => Promise<void>
   private readonly maxResidentBytes: number
   private readonly onStateChange?: (snapshot: SceneEntryWarmupQueueSnapshot) => void
@@ -68,6 +70,7 @@ export class SceneEntryWarmupQueue {
 
   constructor(options: SceneEntryWarmupQueueOptions = {}) {
     this.canRun = options.canRun ?? (() => true)
+    this.canRunBlockedReason = options.canRunBlockedReason ?? (() => 'memory-pressure')
     this.yieldToMainThread = options.yieldToMainThread ?? defaultYieldToMainThread
     this.maxResidentBytes = Number.isFinite(options.maxResidentBytes)
       ? Math.max(0, options.maxResidentBytes ?? 0)
@@ -210,7 +213,7 @@ export class SceneEntryWarmupQueue {
           return
         }
         if (!this.canRun()) {
-          this.pause('memory-pressure')
+          this.pause(this.canRunBlockedReason())
           return
         }
         const task = this.tasks.shift()
@@ -237,7 +240,7 @@ export class SceneEntryWarmupQueue {
         if (!this.canRun()) {
           this.tasks.unshift(task)
           this.runningTaskId = null
-          this.pause('memory-pressure')
+          this.pause(this.canRunBlockedReason())
           return
         }
         try {

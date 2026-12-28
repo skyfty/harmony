@@ -6,6 +6,7 @@ import { Semaphore, withSemaphoreYielding } from './concurrency'
 import type { SceneNodeImportMetadata } from './core'
 import { getExtensionFromMimeType, getLastExtensionFromFilenameOrUrl } from './assetTypeConversion'
 import { attachTerrainTextureStreamFromUrl } from './terrainTextureStream'
+import { SharedTemplateCache } from './sharedTemplateCache'
 
 // GLB/FBX parsing (GLTFLoader.parse + geometry/material construction) is CPU
 // bound and runs on the render main thread. Serialize parses so a burst of LOD
@@ -16,6 +17,8 @@ export function configureModelParseConcurrency(concurrency: number): void {
   const normalized = Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 1
   modelParseSemaphore = new Semaphore(normalized)
 }
+
+const parsedModelTemplateCache = new SharedTemplateCache<THREE.Object3D>(64)
 
 let assetImportModulePromise: Promise<typeof import('./assetImport')> | null = null
 
@@ -80,51 +83,96 @@ function inferEntryFilename(assetId: string, entry: AssetCacheEntry): string {
   return `${assetId}.${extension}`
 }
 
-export async function loadAssetObject(resourceCache: ResourceCache, assetId: string): Promise<THREE.Object3D | null> {
-  if (!assetId) {
+function buildParsedTemplateCacheKey(assetId: string, entry: AssetCacheEntry): string {
+  if (entry.contentHash) {
+    return `${assetId}\u0001hash:${entry.contentHashAlgorithm ?? 'unknown'}:${entry.contentHash}`
+  }
+  return [
+    assetId,
+    `url:${entry.downloadUrl ?? ''}`,
+    `size:${entry.size}`,
+    `updated:${entry.serverUpdatedAt ?? ''}`,
+  ].join('\u0001')
+}
+
+export function configureParsedModelTemplateCache(maxEntries: number): void {
+  parsedModelTemplateCache.configure(maxEntries)
+}
+
+/**
+ * Drop references to parsed model templates when a scene is torn down. Shared
+ * geometry/material references already mounted on scene clones remain owned by
+ * those clones; eviction here only prevents the cache from retaining a scene.
+ */
+export function clearParsedModelTemplateCache(): void {
+  parsedModelTemplateCache.clear()
+}
+
+/**
+ * Load one immutable parsed template per asset ID. Skin/animation prewarming
+ * and SceneGraph cloning all share this cache, so a GLB is decoded only once.
+ * Callers that mutate the returned hierarchy must clone it first.
+ */
+export async function loadParsedModelTemplate(
+  resourceCache: ResourceCache,
+  assetId: string,
+): Promise<THREE.Object3D | null> {
+  const normalizedAssetId = typeof assetId === 'string' ? assetId.trim() : ''
+  if (!normalizedAssetId) {
     return null
   }
-  resourceCache.pinAsset(assetId)
-  try {
-    const entry = await resourceCache.acquireAssetEntry(assetId)
-    if (!entry) {
-      return null
-    }
-    const filename = inferEntryFilename(assetId, entry)
-    const ext = filename.split('.').pop()?.toLowerCase()
-    const { loadObjectFromBuffer, loadObjectFromFile } = await loadAssetImportModule()
+  const entry = await resourceCache.acquireAssetEntry(normalizedAssetId)
+  if (!entry) {
+    return null
+  }
+  const cacheKey = buildParsedTemplateCacheKey(normalizedAssetId, entry)
+  return await parsedModelTemplateCache.getOrLoad(cacheKey, async () => {
+    resourceCache.pinAsset(normalizedAssetId)
+    try {
+      const filename = inferEntryFilename(normalizedAssetId, entry)
+      const ext = filename.split('.').pop()?.toLowerCase()
+      const { loadObjectFromBuffer, loadObjectFromFile } = await loadAssetImportModule()
 
-    // Preferred path: parse straight from the bytes the downloader produced.
-    // Wrapping them in a File and reading them back through FileReader adds a
-    // full buffered copy, which is exactly the kind of main-thread work that
-    // stalls the render loop on mini-program runtimes. The bytes are released
-    // right after the parse so the cache keeps only the blob again.
-    const bytes = resourceCache.getAssetBytes(assetId)
-    if (bytes && bytes.byteLength > 0) {
-      try {
-        const object = await withSemaphoreYielding(modelParseSemaphore, () =>
-          loadObjectFromBuffer(bytes, ext, { filename }),
+      // Prefer the retained ArrayBuffer and never create a File/FileReader copy
+      // on the mini-program main thread.
+      const bytes = resourceCache.getAssetBytes(normalizedAssetId)
+      let object: THREE.Object3D
+      if (bytes && bytes.byteLength > 0) {
+        try {
+          object = await withSemaphoreYielding(modelParseSemaphore, () =>
+            loadObjectFromBuffer(bytes, ext, {
+              filename,
+            }),
+          )
+        } finally {
+          resourceCache.releaseAssetBytes(normalizedAssetId)
+        }
+      } else {
+        const file = createFileFromEntry(normalizedAssetId, entry)
+        if (!file) {
+          return null
+        }
+        object = await withSemaphoreYielding(modelParseSemaphore, () =>
+          loadObjectFromFile(file, ext),
         )
-        attachTerrainTextureStreamFromUrl(object, entry.downloadUrl)
-        return object
-      } finally {
-        resourceCache.releaseAssetBytes(assetId)
       }
-    }
-
-    const file = createFileFromEntry(assetId, entry)
-    if (!file) {
+      attachTerrainTextureStreamFromUrl(object, entry.downloadUrl)
+      return object
+    } catch (error) {
+      console.warn('[ModelAssetLoader] Failed to parse asset object', normalizedAssetId, error)
       return null
+    } finally {
+      resourceCache.unpinAsset(normalizedAssetId)
     }
-    const object = await withSemaphoreYielding(modelParseSemaphore, () => loadObjectFromFile(file, ext))
-    attachTerrainTextureStreamFromUrl(object, entry.downloadUrl)
-    return object
-  } catch (error) {
-    console.warn('[ModelAssetLoader] Failed to parse asset object', assetId, error)
+  })
+}
+
+export async function loadAssetObject(resourceCache: ResourceCache, assetId: string): Promise<THREE.Object3D | null> {
+  const template = await loadParsedModelTemplate(resourceCache, assetId)
+  if (!template) {
     return null
-  } finally {
-    resourceCache.unpinAsset(assetId)
   }
+  return cloneImportedObject(template)
 }
 
 export function findObjectByPath(root: THREE.Object3D, path: number[] | null | undefined): THREE.Object3D | null {
@@ -210,7 +258,7 @@ export async function loadLightweightNodeObject(
   if (!assetId) {
     return null
   }
-  const base = await loadAssetObject(resourceCache, assetId)
+  const base = await loadParsedModelTemplate(resourceCache, assetId)
   if (!base) {
     return null
   }
@@ -226,7 +274,7 @@ export async function loadNodeObject(
   assetId: string,
   metadata?: SceneNodeImportMetadata | null,
 ): Promise<THREE.Object3D | null> {
-  const base = await loadAssetObject(resourceCache, assetId)
+  const base = await loadParsedModelTemplate(resourceCache, assetId)
   if (!base) {
     return null
   }

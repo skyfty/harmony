@@ -52,8 +52,8 @@ import {
   cloneWarpGateComponentProps,
 } from './components/definitions/warpGateComponent';
 // NOTE: Water rendering is handled via runtime components; SceneGraph just ensures materials are applied.
-import { createFileFromEntry } from './modelAssetLoader'
 import { cloneAssetNodeSelfOnly, cloneAssetNodeSubtree } from './modelAssetLoader'
+import { loadParsedModelTemplate } from './modelAssetLoader'
 import type { WallComponentProps } from './components/definitions/wallComponent'
 import { WALL_COMPONENT_TYPE, clampWallProps } from './components/definitions/wallComponent'
 import type { RoadComponentProps } from './components/definitions/roadComponent'
@@ -138,6 +138,13 @@ export interface SceneGraphBuildOptions {
     string | ArrayBuffer | { bytes: ArrayBuffer | Uint8Array; mimeType?: string | null; filename?: string | null }
   >;
   onProgress?: (progress: SceneGraphResourceProgress) => void;
+  yieldToMainThread?: () => Promise<void>;
+  /**
+   * Skips eager mesh template parsing before node construction. Low-power
+   * runtimes still build visible/immediate nodes on demand and keep lazy
+   * placeholder nodes deferred until after the first frame.
+   */
+  skipMeshPreload?: boolean;
   lazyLoadMeshes?: boolean;
   /**
    * Guide Route visuals are editor authoring aids. Runtime consumers that only
@@ -156,13 +163,10 @@ type MeshTemplate = {
   animations: THREE.AnimationClip[];
 };
 
-let assetImportModulePromise: Promise<typeof import('./assetImport')> | null = null
-
-async function loadAssetImportModule(): Promise<typeof import('./assetImport')> {
-  if (!assetImportModulePromise) {
-    assetImportModulePromise = import('./assetImport')
-  }
-  return assetImportModulePromise
+function graphTraceNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
 }
 
 function hasEnabledGeneralMeshComponent(node: Pick<SceneNode, 'components'>): boolean {
@@ -741,7 +745,7 @@ class SceneGraphBuilder {
   ): Promise<void> {
     const meshAssetIds = this.getMeshPreloadIds(nodes);
     const textureAssetIds = this.collectTextureAssetIds(nodes);
-    const total = meshAssetIds.length + textureAssetIds.length;
+    const total = (this.options.skipMeshPreload ? 0 : meshAssetIds.length) + textureAssetIds.length;
     this.beginProgress(total);
     if (total === 0) {
       this.finalizeProgress();
@@ -750,13 +754,15 @@ class SceneGraphBuilder {
 
     const tasks: Promise<void>[] = [];
 
-    meshAssetIds.forEach((assetId: string) => {
-      tasks.push(
-        this.preloadMeshAsset(assetId).finally(() => {
-          this.incrementProgress('mesh', assetId, `模型 ${assetId}`);
-        }),
-      );
-    });
+    if (!this.options.skipMeshPreload) {
+      meshAssetIds.forEach((assetId: string) => {
+        tasks.push(
+          this.preloadMeshAsset(assetId).finally(() => {
+            this.incrementProgress('mesh', assetId, `模型 ${assetId}`);
+          }),
+        );
+      });
+    }
 
     textureAssetIds.forEach((assetId: string) => {
       tasks.push(
@@ -1251,7 +1257,12 @@ class SceneGraphBuilder {
     if (!Array.isArray(nodes)) {
       return;
     }
+    let sliceStartedAt = graphTraceNow();
     for (const node of nodes) {
+      if (this.options.yieldToMainThread && graphTraceNow() - sliceStartedAt >= 8) {
+        await this.options.yieldToMainThread();
+        sliceStartedAt = graphTraceNow();
+      }
       if (!node) {
         continue;
       }
@@ -2179,16 +2190,11 @@ class SceneGraphBuilder {
 
     this.registerAssetEntryLoad(assetId, entry);
 
-    const file = createFileFromEntry(assetId, entry);
-    if (!file) {
-      this.warn(`无法创建文件对象 ${assetId}`);
-      return null;
-    }
-
     try {
-      const ext = file.name.split('.').pop()?.toLowerCase();
-      const { loadObjectFromFile } = await loadAssetImportModule()
-      const parsed = await loadObjectFromFile(file, ext);
+      const parsed = await loadParsedModelTemplate(this.resourceCache, assetId);
+      if (!parsed) {
+        return null;
+      }
       const animations = (parsed as unknown as { animations?: THREE.AnimationClip[] }).animations ?? [];
       return { scene: parsed, animations };
     } catch (error) {
