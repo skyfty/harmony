@@ -736,12 +736,6 @@
         </template>
       </view>
     </view>
-    <view class="viewer-footer" v-if="warnings.length">
-      <text class="footer-title">警告</text>
-      <view class="footer-warnings">
-        <text v-for="item in warnings" :key="item" class="warning-item">{{ item }}</text>
-      </view>
-    </view>
     <view
       v-if="rewardNotice"
       class="reward-celebration"
@@ -32940,31 +32934,6 @@ onUnmounted(() => {
     width: 60px;
     height: 60px;
   }
-}
-
-.viewer-footer {
-  padding: 12px 16px;
-  background-color: #ffffff;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
-}
-
-.footer-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: #cc8b00;
-}
-
-.footer-warnings {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.warning-item {
-  font-size: 12px;
-  color: #cc8b00;
-  line-height: 1.4;
 }
 
 /* Behavior alert overlay (floats above canvas) */
