@@ -63,7 +63,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
 import { guardedNavigateTo } from '@/utils/navigationGuard';
 
@@ -77,6 +77,7 @@ import { redirectToNav, type NavKey } from '@/utils/navKey';
 import { applyLightNavigationBar } from '@/utils/safeArea';
 import type { ScenicCheckinProgressItem } from '@/types/achievement';
 import type { ScenicSummary } from '@/types/scenic';
+import { REAL_SCENE_CHECKIN_UPDATED_EVENT } from '@/services/realSceneCheckin';
 
 type HomeScenicSummary = ScenicSummary & {
   isFeatured?: boolean;
@@ -113,6 +114,20 @@ async function loadInitialData() {
 onMounted(() => {
   void loadInitialData();
   void loadScenicCheckinProgresses();
+});
+
+function handleRealSceneCheckinUpdated(payload: { sceneSpotId?: string }) {
+  if (!payload?.sceneSpotId) return;
+  scenics.value = scenics.value.map((scenic) => (
+    scenic.id === payload.sceneSpotId
+      ? { ...scenic, realSceneCheckedIn: true }
+      : scenic
+  ));
+}
+
+uni.$on(REAL_SCENE_CHECKIN_UPDATED_EVENT, handleRealSceneCheckinUpdated);
+onUnmounted(() => {
+  uni.$off(REAL_SCENE_CHECKIN_UPDATED_EVENT, handleRealSceneCheckinUpdated);
 });
 
 onShow(() => {

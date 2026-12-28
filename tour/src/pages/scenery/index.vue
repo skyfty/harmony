@@ -73,6 +73,7 @@ import {
   canAttemptAutomaticRealSceneCheckin,
   getCurrentLocation,
   getLocationPermissionState,
+  REAL_SCENE_CHECKIN_UPDATED_EVENT,
   requestLocationPermission,
   submitRealSceneCheckin,
 } from '@/services/realSceneCheckin';
@@ -459,11 +460,14 @@ async function attemptAutomaticRealSceneCheckin(): Promise<void> {
     if (permission !== 'granted') return;
 
     const location = await getCurrentLocation();
-    await submitRealSceneCheckin({
+    const result = await submitRealSceneCheckin({
       sceneId: sceneId.value,
       sceneSpotId: sceneSpotId.value,
       location,
     });
+    if (result.checkedIn) {
+      uni.$emit(REAL_SCENE_CHECKIN_UPDATED_EVENT, { sceneSpotId: sceneSpotId.value });
+    }
     realSceneCheckinSettled = true;
   } catch {
     // Automatic check-in is silent. A failed request can retry after returning to foreground.

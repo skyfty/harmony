@@ -52,6 +52,7 @@
           </view>
           <view v-if="showStatusIcons" class="status-dock-row">
             <ScenicStatusIcons
+              spread
               :checked-in="realSceneCheckedIn"
               :coupon-types="availableCouponTypes"
             />
@@ -183,8 +184,10 @@ const emit = defineEmits<{ (event: 'tap'): void }>()
 
 .title-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
+  width: 100%;
+  min-width: 0;
   gap: 10px;
 }
 
@@ -203,21 +206,26 @@ const emit = defineEmits<{ (event: 'tap'): void }>()
 
 .name-fav {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
-  flex: 1;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .name {
   display: block;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
   font-size: 16px;
   font-weight: 700;
   line-height: 1.35;
   color: #1a1f2e;
-  word-break: break-all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fav {

@@ -1,7 +1,7 @@
 <template>
-  <view class="status-dock" @tap.stop>
+  <view :class="['status-dock', { 'status-dock--spread': spread }]" @tap.stop>
     <view
-      v-if="couponTypes.length > 0"
+      v-if="visibleCouponTypes.length > 0"
       class="status-group coupon-group"
       :aria-label="couponGroupLabel"
       role="img"
@@ -12,17 +12,17 @@
         class="coupon-type-icon"
       >
         <image
-          v-if="couponType.iconUrl"
+          v-if="hasUsableCouponIcon(couponType)"
           class="coupon-type-icon__image"
           :src="couponType.iconUrl"
-          mode="aspectFill"
+          mode="aspectFit"
           aria-hidden="true"
+          @error="markCouponIconFailed(couponType)"
         />
         <text v-else class="coupon-type-icon__fallback" aria-hidden="true">
           {{ couponTypeInitial(couponType) }}
         </text>
       </view>
-      <text v-if="overflowCount > 0" class="coupon-overflow">+{{ overflowCount }}</text>
     </view>
 
     <view
@@ -31,14 +31,11 @@
       :aria-label="checkedIn ? '已完成实景打卡' : '未完成实景打卡'"
       role="img"
     >
-      <view v-if="checkedIn" class="checkin-icon__check" aria-hidden="true">
-        <view class="checkin-icon__check-short" />
-        <view class="checkin-icon__check-long" />
-      </view>
       <image
-        v-else
         class="checkin-icon__image"
-        src="/static/images/real-scene-checkin.png"
+        :src="checkedIn
+          ? '/static/images/real-scene-checkin-active.svg'
+          : '/static/images/real-scene-checkin-inactive.svg'"
         mode="aspectFit"
         aria-hidden="true"
       />
@@ -47,26 +44,44 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { ScenicCouponTypeIcon } from '@/types/scenic';
 
 const props = withDefaults(defineProps<{
   checkedIn?: boolean;
   couponTypes?: ScenicCouponTypeIcon[];
+  spread?: boolean;
 }>(), {
   checkedIn: false,
   couponTypes: () => [],
+  spread: false,
 });
 
-const visibleCouponTypes = computed(() => props.couponTypes.slice(0, 3));
-const overflowCount = computed(() => Math.max(0, props.couponTypes.length - visibleCouponTypes.value.length));
+const failedIconKeys = ref<Record<string, boolean>>({});
+const visibleCouponTypes = computed(() => props.couponTypes);
 const couponGroupLabel = computed(() => {
-  const names = props.couponTypes.map((item) => item.name || '卡券');
+  const names = visibleCouponTypes.value.map((item) => item.name || '卡券');
   return names.length ? `可获取卡券：${names.join('、')}` : '';
 });
 
+function couponIconKey(couponType: ScenicCouponTypeIcon): string {
+  return `${couponType.id}:${String(couponType.iconUrl || '').trim()}`;
+}
+
+function hasUsableCouponIcon(couponType: ScenicCouponTypeIcon): boolean {
+  return Boolean(String(couponType.iconUrl || '').trim())
+    && !failedIconKeys.value[couponIconKey(couponType)];
+}
+
 function couponTypeInitial(couponType: ScenicCouponTypeIcon): string {
   return Array.from((couponType.name || '券').trim())[0] || '券';
+}
+
+function markCouponIconFailed(couponType: ScenicCouponTypeIcon) {
+  failedIconKeys.value = {
+    ...failedIconKeys.value,
+    [couponIconKey(couponType)]: true,
+  };
 }
 </script>
 
@@ -74,7 +89,15 @@ function couponTypeInitial(couponType: ScenicCouponTypeIcon): string {
 .status-dock {
   display: inline-flex;
   align-items: flex-end;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
   gap: 5px;
+}
+
+.status-dock--spread {
+  width: 100%;
+  justify-content: flex-start;
 }
 
 .status-group {
@@ -83,20 +106,17 @@ function couponTypeInitial(couponType: ScenicCouponTypeIcon): string {
 }
 
 .coupon-group {
+  min-width: 0;
   gap: 3px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
 }
 
 .coupon-type-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  overflow: hidden;
-  border: 1px solid rgba(44, 111, 237, 0.2);
-  border-radius: 6px;
-  color: #205ec9;
-  background: linear-gradient(145deg, #edf5ff 0%, #dbeaff 100%);
+  display: block;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
 }
 
 .coupon-type-icon__image {
@@ -106,34 +126,32 @@ function couponTypeInitial(couponType: ScenicCouponTypeIcon): string {
 }
 
 .coupon-type-icon__fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border: 1px solid rgba(44, 111, 237, 0.2);
+  border-radius: 5px;
+  color: #205ec9;
+  background: linear-gradient(145deg, #edf5ff 0%, #dbeaff 100%);
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
-}
-
-.coupon-overflow {
-  min-width: 16px;
-  color: #47617e;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 20px;
-  text-align: center;
+  box-sizing: border-box;
 }
 
 .checkin-icon {
   position: relative;
   justify-content: center;
+  flex-shrink: 0;
+  margin-left: auto;
   width: 22px;
   height: 22px;
 }
 
 .checkin-icon--completed {
-  width: 22px;
-  height: 22px;
-  border-color: #0e9b65;
-  color: #ffffff;
-  background: linear-gradient(145deg, #20c17f 0%, #078653 100%);
-  box-shadow: 0 2px 6px rgba(7, 134, 83, 0.28);
+  filter: drop-shadow(0 1px 2px rgba(9, 104, 67, 0.24));
 }
 
 .checkin-icon__image {
@@ -142,31 +160,4 @@ function couponTypeInitial(couponType: ScenicCouponTypeIcon): string {
   height: 22px;
 }
 
-.checkin-icon__check {
-  position: relative;
-  width: 14px;
-  height: 11px;
-}
-
-.checkin-icon__check-short,
-.checkin-icon__check-long {
-  position: absolute;
-  height: 2px;
-  border-radius: 999px;
-  background: #ffffff;
-}
-
-.checkin-icon__check-short {
-  top: 6px;
-  left: 1px;
-  width: 6px;
-  transform: rotate(45deg);
-}
-
-.checkin-icon__check-long {
-  top: 4px;
-  left: 4px;
-  width: 11px;
-  transform: rotate(-48deg);
-}
 </style>

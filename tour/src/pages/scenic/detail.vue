@@ -124,7 +124,7 @@
 
 <script setup lang="ts">
 import { onLoad, onShow } from '@dcloudio/uni-app';
-import { computed, ref } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
 import { trackAnalyticsEvent } from '@harmony/utils';
 import ScenicStatusIcons from '@/components/ScenicStatusIcons.vue';
 import {
@@ -137,6 +137,7 @@ import type { ScenicCheckinProgressItem } from '@/types/achievement';
 import type { ScenicDetail } from '@/types/scenic';
 import { getSelectedControllable, setSelectedControllable, type ControllableType } from '@/utils/controllableSelection';
 import { getStatusBarHeight, getViewportSize } from '@/utils/systemInfo';
+import { REAL_SCENE_CHECKIN_UPDATED_EVENT } from '@/services/realSceneCheckin';
 
 type ScenicDetailWithFlags = ScenicDetail & {
   isFeatured?: boolean;
@@ -213,6 +214,19 @@ onLoad((query) => {
     .finally(() => {
       detailLoadedOnce = true;
     });
+});
+
+function handleRealSceneCheckinUpdated(payload: { sceneSpotId?: string }) {
+  if (payload?.sceneSpotId !== scenicId.value || !scenic.value) return;
+  scenic.value = {
+    ...scenic.value,
+    realSceneCheckedIn: true,
+  };
+}
+
+uni.$on(REAL_SCENE_CHECKIN_UPDATED_EVENT, handleRealSceneCheckinUpdated);
+onUnmounted(() => {
+  uni.$off(REAL_SCENE_CHECKIN_UPDATED_EVENT, handleRealSceneCheckinUpdated);
 });
 
 onShow(() => {

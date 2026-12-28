@@ -3,6 +3,7 @@ import { ensureMiniAuth } from '@/api/mini/session'
 import { ensureMiniCapability } from '@/platform/runtime'
 
 export type LocationPermissionState = 'granted' | 'not_requested' | 'denied'
+export const REAL_SCENE_CHECKIN_UPDATED_EVENT = 'real-scene-checkin-updated'
 
 export interface CurrentLocation {
   latitude: number
