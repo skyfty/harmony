@@ -56,6 +56,9 @@
             >
               📞
             </view>
+            <view class="title-checkin">
+              <RealSceneCheckinIcon :checked-in="scenic.realSceneCheckedIn" />
+            </view>
             <view
               class="meta-action favorite-btn"
               :class="{ 'favorite-btn--active': scenic.favorited }"
@@ -72,8 +75,8 @@
           </view>
           <ScenicStatusIcons
             class="detail-status-icons"
-            :checked-in="scenic.realSceneCheckedIn"
             :coupon-types="scenic.availableCouponTypes"
+            :show-checkin="false"
           />
         </view>
         <view class="rating-row">
@@ -127,6 +130,7 @@ import { onLoad, onShow } from '@dcloudio/uni-app';
 import { computed, onUnmounted, ref } from 'vue';
 import { trackAnalyticsEvent } from '@harmony/utils';
 import ScenicStatusIcons from '@/components/ScenicStatusIcons.vue';
+import RealSceneCheckinIcon from '@/components/RealSceneCheckinIcon.vue';
 import {
   getScenic,
   listAchievements,
@@ -522,6 +526,12 @@ function cloneScenicDetail(detail: ScenicDetailWithFlags): ScenicDetailWithFlags
   word-break: break-all;
 }
 
+@media (max-width: 365px) {
+  .scenic-name {
+    font-size: 24px;
+  }
+}
+
 .rating-row {
   display: flex;
   align-items: center;
@@ -572,8 +582,19 @@ function cloneScenicDetail(detail: ScenicDetailWithFlags): ScenicDetailWithFlags
 .title-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.title-checkin {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: #f4f6fb;
 }
 
 /* ---- Favorite button ---- */

@@ -279,18 +279,15 @@
           "label": "Address"
         },
         "location": {
-          "label": "Coordinates",
-          "longitude": "Longitude (GCJ-02)",
-          "latitude": "Latitude (GCJ-02)",
-          "longitudePlaceholder": "e.g. 116.397428",
-          "latitudePlaceholder": "e.g. 39.90923",
-          "placeholder": "Paste Baidu coordinates, e.g. 116.404,39.915",
+          "label": "Real-scene check-in coordinates",
+          "placeholder": "Paste coordinates copied from Baidu point picker, e.g. 116.404,39.915",
           "openMap": "Open Baidu point picker",
-          "convert": "Convert to GCJ-02",
-          "convertSuccess": "Converted and filled GCJ-02 longitude and latitude",
-          "invalidBaidu": "Enter valid Baidu coordinates, for example 116.404,39.915",
-          "invalidPair": "Enter both coordinates; longitude must be -180 to 180 and latitude -90 to 90",
-          "baiduHelp": "Leave both coordinates empty to disable real-scene check-in. A complete pair is checked against the 5 km radius."
+          "clear": "Clear location",
+          "clearSuccess": "Location data cleared",
+          "convertSuccess": "Automatically converted to GCJ-02 coordinates",
+          "invalidBaidu": "The pasted text is not a valid Baidu coordinate pair, for example 116.404,39.915",
+          "result": "Current coordinates (GCJ-02): {coordinates}",
+          "baiduHelp": "Paste coordinates copied from the Baidu point picker and they will be converted automatically. Manual longitude and latitude entry is not required. Leave empty to disable real-scene check-in."
         },
         "order": {
           "label": "Order"
@@ -350,8 +347,7 @@
       },
       "help": {
         "coverImageSize": "Images are cropped to 1:1 and exported at {width}×{height}. The source must be at least {width}×{height}.",
-        "slideImageSize": "Images are cropped to {ratio} and exported at up to {width}×{height}, with a maximum of {max} images. Click a card to preview. Changes take effect after saving.",
-        "location": "All scene-spot coordinates use GCJ-02. Locate a place in Baidu Map, copy its coordinates, and convert them into these fields with the tool below."
+        "slideImageSize": "Images are cropped to {ratio} and exported at up to {width}×{height}, with a maximum of {max} images. Click a card to preview. Changes take effect after saving."
       }
     },
     "detail": {

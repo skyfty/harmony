@@ -3,7 +3,7 @@ import type { FormInstance } from 'ant-design-vue';
 import type { SceneItem, SceneSpotItem } from '#/api';
 import type { SceneSpotImageItem } from './spot-image';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { useVbenVxeGrid } from '#/adapter/vxe-table';
@@ -21,7 +21,7 @@ import { apiURL } from '#/api/request';
 import { $t } from '#/locales';
 
 import { Button, Form, Input, InputNumber, message, Modal, Select, Space, Switch, TreeSelect, Tooltip, Tabs } from 'ant-design-vue';
-import { EyeOutlined, CommentOutlined, EditOutlined, DeleteOutlined, StarOutlined, FireOutlined, QrcodeOutlined, LinkOutlined, GiftOutlined } from '@ant-design/icons-vue';
+import { EyeOutlined, CommentOutlined, EditOutlined, DeleteOutlined, StarOutlined, FireOutlined, QrcodeOutlined, LinkOutlined, GiftOutlined, ClearOutlined } from '@ant-design/icons-vue';
 import SpotCouponConfigModal from './SpotCouponConfigModal.vue';
 import SpotImageEditor from './components/SpotImageEditor.vue';
 import {
@@ -29,8 +29,7 @@ import {
   createSceneSpotImageUid,
 } from './spot-image';
 import {
-  bd09ToGcj02,
-  parseBaiduCoordinatePair,
+  convertBaiduCoordinateText,
 } from './coordinate-transform';
 
 interface SceneSpotFormModel {
@@ -122,6 +121,24 @@ const modalTitle = computed(() =>
 );
 
 const wechatQRCodeModalTitle = computed(() => t('page.sceneSpots.index.wechatQr.modal.title'));
+const selectedLocationCoordinates = computed(() => {
+  const longitude = sceneSpotFormModel.locationLongitude;
+  const latitude = sceneSpotFormModel.locationLatitude;
+  if (
+    longitude === null
+    || latitude === null
+    || longitude === undefined
+    || latitude === undefined
+    || !Number.isFinite(longitude)
+    || !Number.isFinite(latitude)
+  ) {
+    return '';
+  }
+  return `${longitude.toFixed(6)}, ${latitude.toFixed(6)}`;
+});
+const hasLocationSelection = computed(() =>
+  Boolean(selectedLocationCoordinates.value || baiduLocationText.value.trim()),
+);
 const currentWechatQRCodeValue = computed(() =>
   wechatQRCodeActiveTab.value === 'plain-url-scheme'
     ? wechatUrlSchemeValue.value
@@ -145,17 +162,40 @@ function openBaiduMapGetPoint() {
   window.open(BAIDU_MAP_GETPOINT_URL, '_blank', 'noopener,noreferrer');
 }
 
-function convertBaiduLocation() {
-  const parsed = parseBaiduCoordinatePair(baiduLocationText.value);
-  if (!parsed) {
-    message.error(t('page.sceneSpots.index.formFields.location.invalidBaidu'));
+function clearConvertedLocation() {
+  sceneSpotFormModel.locationLongitude = undefined;
+  sceneSpotFormModel.locationLatitude = undefined;
+}
+
+function syncBaiduLocation(value: string) {
+  const converted = convertBaiduCoordinateText(value);
+  if (!converted) {
+    clearConvertedLocation();
     return;
   }
-  const converted = bd09ToGcj02(parsed.longitude, parsed.latitude);
   sceneSpotFormModel.locationLongitude = converted.longitude;
   sceneSpotFormModel.locationLatitude = converted.latitude;
+}
+
+watch(baiduLocationText, syncBaiduLocation);
+
+async function handleBaiduLocationPaste() {
+  await nextTick();
+  const value = baiduLocationText.value.trim();
+  if (!value) {
+    return;
+  }
+  if (convertBaiduCoordinateText(value)) {
+    message.success(t('page.sceneSpots.index.formFields.location.convertSuccess'));
+    return;
+  }
+  message.error(t('page.sceneSpots.index.formFields.location.invalidBaidu'));
+}
+
+function clearBaiduLocation() {
   baiduLocationText.value = '';
-  message.success(t('page.sceneSpots.index.formFields.location.convertSuccess'));
+  clearConvertedLocation();
+  message.success(t('page.sceneSpots.index.formFields.location.clearSuccess'));
 }
 
 // Validation rules for upload fields that rely on file lists
@@ -334,9 +374,9 @@ async function openEditModal(row: SceneSpotItem) {
   sceneSpotFormModel.ratingCount = Number(data.ratingCount ?? 0);
   sceneSpotFormModel.favoriteCount = Number(data.favoriteCount ?? 0);
   sceneSpotFormModel.phone = data.phone ?? '';
+  baiduLocationText.value = '';
   sceneSpotFormModel.locationLongitude = data.location?.lng ?? undefined;
   sceneSpotFormModel.locationLatitude = data.location?.lat ?? undefined;
-  baiduLocationText.value = '';
   sceneSpotFormModel.categoryId = data.categoryId ?? undefined;
   hadOriginalCoverImage.value = Boolean(data.coverImage);
   coverImages.value = data.coverImage
@@ -511,32 +551,6 @@ async function submitSceneSpot() {
     submitting.value = false;
   }
 }
-
-function validateLocationPair() {
-  const longitude = sceneSpotFormModel.locationLongitude;
-  const latitude = sceneSpotFormModel.locationLatitude;
-  const longitudeMissing = longitude == null;
-  const latitudeMissing = latitude == null;
-  if (longitudeMissing && latitudeMissing) {
-    return Promise.resolve();
-  }
-  if (
-    longitudeMissing
-    || latitudeMissing
-    || !Number.isFinite(longitude)
-    || !Number.isFinite(latitude)
-    || longitude! < -180
-    || longitude! > 180
-    || latitude! < -90
-    || latitude! > 90
-  ) {
-    return Promise.reject(new Error(t('page.sceneSpots.index.formFields.location.invalidPair')));
-  }
-  return Promise.resolve();
-}
-
-const longitudeLocationRules = [{ validator: validateLocationPair }];
-const latitudeLocationRules = [{ validator: validateLocationPair }];
 
 function handleDelete(row: SceneSpotItem) {
   Modal.confirm({
@@ -816,53 +830,36 @@ onMounted(async () => {
             <Form.Item :label="t('page.sceneSpots.index.formFields.address.label')" name="address">
               <Input v-model:value="sceneSpotFormModel.address" allow-clear />
             </Form.Item>
-            <Form.Item
-              :label="t('page.sceneSpots.index.formFields.location.longitude')"
-              name="locationLongitude"
-              :rules="longitudeLocationRules"
-            >
-              <InputNumber
-                v-model:value="sceneSpotFormModel.locationLongitude"
-                :min="-180"
-                :max="180"
-                :precision="6"
-                :placeholder="t('page.sceneSpots.index.formFields.location.longitudePlaceholder')"
-                style="width: 100%"
-              />
+            <Form.Item :label="t('page.sceneSpots.index.formFields.location.label')">
+              <div class="location-field">
+                <Input
+                  v-model:value="baiduLocationText"
+                  allow-clear
+                  class="location-input"
+                  :placeholder="t('page.sceneSpots.index.formFields.location.placeholder')"
+                  @paste="handleBaiduLocationPaste"
+                />
+                <Button class="location-open-map" html-type="button" type="default" @click="openBaiduMapGetPoint">
+                  <LinkOutlined />
+                  <span>{{ t('page.sceneSpots.index.formFields.location.openMap') }}</span>
+                </Button>
+                <Button
+                  class="location-clear"
+                  html-type="button"
+                  :disabled="!hasLocationSelection"
+                  @click="clearBaiduLocation"
+                >
+                  <ClearOutlined />
+                  <span>{{ t('page.sceneSpots.index.formFields.location.clear') }}</span>
+                </Button>
+              </div>
+              <div v-if="selectedLocationCoordinates" class="location-result">
+                {{ t('page.sceneSpots.index.formFields.location.result', { coordinates: selectedLocationCoordinates }) }}
+              </div>
+              <div class="location-help">
+                {{ t('page.sceneSpots.index.formFields.location.baiduHelp') }}
+              </div>
             </Form.Item>
-            <Form.Item
-              :label="t('page.sceneSpots.index.formFields.location.latitude')"
-              name="locationLatitude"
-              :rules="latitudeLocationRules"
-            >
-              <InputNumber
-                v-model:value="sceneSpotFormModel.locationLatitude"
-                :min="-90"
-                :max="90"
-                :precision="6"
-                :placeholder="t('page.sceneSpots.index.formFields.location.latitudePlaceholder')"
-                style="width: 100%"
-              />
-            </Form.Item>
-            <div class="location-help">{{ t('page.sceneSpots.index.help.location') }}</div>
-            <div class="location-field">
-              <Input
-                v-model:value="baiduLocationText"
-                allow-clear
-                class="location-input"
-                :placeholder="t('page.sceneSpots.index.formFields.location.placeholder')"
-              />
-              <Button class="location-convert" html-type="button" type="primary" ghost @click="convertBaiduLocation">
-                {{ t('page.sceneSpots.index.formFields.location.convert') }}
-              </Button>
-              <Button class="location-open-map" html-type="button" type="default" @click="openBaiduMapGetPoint">
-                <LinkOutlined />
-                <span>{{ t('page.sceneSpots.index.formFields.location.openMap') }}</span>
-              </Button>
-            </div>
-            <div class="location-help">
-              {{ t('page.sceneSpots.index.formFields.location.baiduHelp') }}
-            </div>
             <Form.Item :label="t('page.sceneSpots.index.formFields.order.label')" name="order">
               <InputNumber v-model:value="sceneSpotFormModel.order" :min="0" style="width: 100%" />
             </Form.Item>
@@ -978,35 +975,41 @@ onMounted(async () => {
 .location-field {
   display: flex;
   gap: 8px;
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 .location-input {
-  flex: 1;
+  flex: 1 1 260px;
   min-width: 0;
 }
 
-.location-open-map {
+.location-open-map,
+.location-clear {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.location-convert {
-  flex-shrink: 0;
+.location-result {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid #b7eb8f;
+  border-radius: 6px;
+  background: #f6ffed;
+  color: #389e0d;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .location-help {
-  color: rgba(0, 0, 0, 0.45);
+  color: #8c8c8c;
   font-size: 12px;
   line-height: 1.5;
   margin-top: 6px;
 }
 
-.location-help + .location-field {
-  margin-top: 8px;
-}
 @keyframes featuredHighlight {
   0% { box-shadow: 0 0 0 rgba(255,77,79,0.0); }
   40% { box-shadow: 0 0 10px rgba(255,77,79,0.28); }

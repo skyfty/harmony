@@ -25,35 +25,28 @@
       </view>
     </view>
 
-    <view
-      class="status-group checkin-icon"
-      :class="{ 'checkin-icon--completed': checkedIn }"
-      :aria-label="checkedIn ? '已完成实景打卡' : '未完成实景打卡'"
-      role="img"
-    >
-      <image
-        class="checkin-icon__image"
-        :src="checkedIn
-          ? '/static/images/real-scene-checkin-active.svg'
-          : '/static/images/real-scene-checkin-inactive.svg'"
-        mode="aspectFit"
-        aria-hidden="true"
-      />
-    </view>
+    <RealSceneCheckinIcon
+      v-if="showCheckin"
+      class="checkin-icon"
+      :checked-in="checkedIn"
+    />
   </view>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { ScenicCouponTypeIcon } from '@/types/scenic';
+import RealSceneCheckinIcon from '@/components/RealSceneCheckinIcon.vue';
 
 const props = withDefaults(defineProps<{
   checkedIn?: boolean;
   couponTypes?: ScenicCouponTypeIcon[];
+  showCheckin?: boolean;
   spread?: boolean;
 }>(), {
   checkedIn: false,
   couponTypes: () => [],
+  showCheckin: true,
   spread: false,
 });
 
@@ -142,22 +135,8 @@ function markCouponIconFailed(couponType: ScenicCouponTypeIcon) {
 }
 
 .checkin-icon {
-  position: relative;
-  justify-content: center;
   flex-shrink: 0;
   margin-left: auto;
-  width: 22px;
-  height: 22px;
-}
-
-.checkin-icon--completed {
-  filter: drop-shadow(0 1px 2px rgba(9, 104, 67, 0.24));
-}
-
-.checkin-icon__image {
-  display: block;
-  width: 22px;
-  height: 22px;
 }
 
 </style>

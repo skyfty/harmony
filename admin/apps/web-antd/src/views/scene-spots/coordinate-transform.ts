@@ -37,3 +37,11 @@ export function bd09ToGcj02(longitude: number, latitude: number): { longitude: n
     latitude: Number((distance * Math.sin(angle)).toFixed(6)),
   };
 }
+
+export function convertBaiduCoordinateText(value: string): { longitude: number; latitude: number } | null {
+  const parsed = parseBaiduCoordinatePair(value);
+  if (!parsed) {
+    return null;
+  }
+  return bd09ToGcj02(parsed.longitude, parsed.latitude);
+}
