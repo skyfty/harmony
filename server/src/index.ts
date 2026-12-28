@@ -21,6 +21,8 @@ import { koaBody } from '@/utils/bodyParser'
 import { MultiuserService, setActiveMultiuserService } from '@/services/multiuserService'
 import { ensureCouponProductCategory, ensureSkinProductCategory, ensureTransportProductCategory } from '@/services/productCategoryService'
 import { ensureDefaultSkinCategories } from '@/services/skinCategoryService'
+import { resumeInterruptedTerrainBuilds } from '@/services/streamedTerrain/manager'
+import { getTerrainObjectStore } from '@/controllers/admin/streamedTerrainController'
 
 type HarmonyKoa = Koa<DefaultState, DefaultContext>
 
@@ -41,6 +43,7 @@ async function bootstrap(): Promise<void> {
   await ensureCouponProductCategory()
   await ensureSkinProductCategory()
   await ensureDefaultSkinCategories()
+  await resumeInterruptedTerrainBuilds(getTerrainObjectStore())
 
   const app: HarmonyKoa = new Koa()
   // Trust the reverse proxy so ctx.origin reflects X-Forwarded-* headers.
@@ -128,6 +131,7 @@ async function bootstrap(): Promise<void> {
       ctx.type = path.extname(filePath)
       ctx.length = fileStat.size
       const cacheControl = relativePath === 'asset-manifest.json'
+        || filePath.toLowerCase().endsWith('.hterrain')
         ? 'no-store'
         : appConfig.isDevelopment
           ? 'no-store'

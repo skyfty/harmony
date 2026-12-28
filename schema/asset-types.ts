@@ -12,6 +12,7 @@ const AssetTypesList = [
   'video',
   'mesh',
   'behavior',
+  'streamedTerrain',
 ] as const
 
 export type AssetType = (typeof AssetTypesList)[number]

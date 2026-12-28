@@ -47,6 +47,8 @@ docker builder prune
 
 ## 运行时要点
 - `server/.env.production`：设置 `NODE_ENV`, `PORT`, `MONGODB_URI`, `JWT_SECRET`, `ASSET_STORAGE_PATH`, `ASSET_PUBLIC_URL`, `MULTIUSER_PORT`
+
+流式地形默认把不可变块写入 `ASSET_STORAGE_PATH`。生产环境如需把地形块交给 S3 兼容对象存储和 CDN，可同时设置 `TERRAIN_S3_ENDPOINT`、`TERRAIN_S3_BUCKET`、`TERRAIN_S3_REGION`、`TERRAIN_S3_ACCESS_KEY`、`TERRAIN_S3_SECRET_KEY` 和公开 CDN 地址 `TERRAIN_S3_PUBLIC_URL`；这些变量全部配置时自动启用对象存储，否则使用本机目录。源包、修订块和查询块都按内容哈希保存，`.hterrain` 当前版本地址应禁用缓存。
 	- 示例：`ASSET_PUBLIC_URL=https://v.touchmagic.cn/uploads`
 
 ### MongoDB 鉴权（生产强化）

@@ -30,6 +30,7 @@
     "workers/**/*.ts",
     "behaviors/**/*.ts",
     "components/**/*.ts",
+    "streamedTerrain/**/*.ts",
     "proceduralLandscape/**/*.ts",
     "slowroads/**/*.ts"
   ],

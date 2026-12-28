@@ -18,6 +18,13 @@ export function isTerrainGeometryPackAsset(asset: ProjectAsset | null | undefine
 
 /** Geometry packs stay server-sourced, so they must never be embedded. */
 export function shouldSkipTerrainPackEmbedding(asset: ProjectAsset | null | undefined): boolean {
+  if (
+    asset?.type === 'streamedTerrain'
+    || asset?.extension?.toLowerCase() === 'hterrain'
+    || /\.hterrain(?:[?#].*)?$/i.test(asset?.downloadUrl ?? '')
+  ) {
+    return true
+  }
   const kind = readTerrainPackAssetMetadata(asset?.metadata?.terrainPack)?.kind
   return kind === 'geometry' || kind === 'dem'
 }

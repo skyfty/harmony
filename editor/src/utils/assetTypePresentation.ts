@@ -102,6 +102,12 @@ const ASSET_TYPE_PRESENTATIONS: Record<ProjectAsset['type'], AssetTypePresentati
     icon: 'mdi-script-text-outline',
     color: '#78909C',
   },
+  streamedTerrain: {
+    label: '流式地形配置',
+    shortLabel: 'HTER',
+    icon: 'mdi-terrain',
+    color: '#5D8C6A',
+  },
 }
 
 const PRESET_TYPE_PRESENTATIONS: Record<PresetAssetKind, AssetTypePresentation> = {

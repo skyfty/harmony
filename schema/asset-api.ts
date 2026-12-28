@@ -191,7 +191,7 @@ export const ASSET_BUNDLE_MANIFEST_FILENAME = 'asset-bundle.json' as const
 export const ASSET_BUNDLE_HASH_ALGORITHM = 'fnv1a-64-compat' as const
 
 export type AssetPersistedRole = 'master' | 'dependant'
-export type AssetBundleHashAlgorithm = typeof ASSET_BUNDLE_HASH_ALGORITHM
+export type AssetBundleHashAlgorithm = typeof ASSET_BUNDLE_HASH_ALGORITHM | 'sha256'
 export type AssetBundlePersistedRole = 'primary' | 'dependency'
 export type AssetBundleFileRole = AssetBundlePersistedRole | 'thumbnail' | 'metadata'
 

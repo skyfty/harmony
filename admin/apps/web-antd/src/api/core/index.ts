@@ -2,6 +2,7 @@ export * from './auth';
 export * from './menu';
 export * from './rbac';
 export * from './resources';
+export * from './streamed-terrain';
 export * from './user';
 export * from './products';
 export * from './product-categories';

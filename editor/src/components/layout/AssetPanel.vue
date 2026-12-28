@@ -44,6 +44,7 @@ import { isAudioAsset, useAudioAssetPreview } from '@/utils/audioAssetPreview'
 import { getAssetTypePresentation } from '@/utils/assetTypePresentation'
 import { getAssetSourcePresentation } from '@/utils/assetSourcePresentation'
 import { isLegacyTerrainDemPackAsset, isTerrainDemPackAsset } from '@/utils/terrainPackLibrary'
+import { isStreamedTerrainConfigPath } from '@schema/streamedTerrain/descriptor'
 import { readTerrainPackAssetMetadata } from '@schema/terrainPack'
 import { normalizeAssetIdWithRegistry } from '@/utils/assetRegistryIdNormalization'
 import { isServerBackedProviderId, SERVER_ASSET_PROVIDER_ID } from '@/utils/serverAssetSource'
@@ -1002,8 +1003,11 @@ function canAddAsset(asset: ProjectAsset): boolean {
   if (isAssetDownloading(asset)) {
     return false
   }
-  if (isLegacyTerrainDemPackAsset(asset)) {
+  if (isLegacyTerrainDemPackAsset(asset) || readTerrainPackAssetMetadata(asset.metadata?.terrainPack)) {
     return false
+  }
+  if (isStreamedTerrainProjectAsset(asset)) {
+    return true
   }
 
   if (asset.type === 'prefab' || MODEL_ASSET_TYPES.has(asset.type)) {
@@ -1019,6 +1023,17 @@ function canAddAsset(asset: ProjectAsset): boolean {
   }
 
   return true
+}
+
+function isStreamedTerrainProjectAsset(asset: ProjectAsset | null | undefined): boolean {
+  return Boolean(
+    asset
+    && (
+      isStreamedTerrainConfigPath(asset.fileKey)
+      || isStreamedTerrainConfigPath(asset.downloadUrl)
+      || asset.extension?.toLowerCase() === 'hterrain'
+    ),
+  )
 }
 
 async function handleAddAsset(asset: ProjectAsset) {
@@ -1056,6 +1071,15 @@ async function handleAddAsset(asset: ProjectAsset) {
       const selectedCenter = currentNode?.id ? sceneStore.getNodeWorldCenter(currentNode.id) : null
       await sceneStore.spawnDemTerrainAtWorldTransform(sceneAsset.id, {
         position: selectedCenter ?? new THREE.Vector3(0, 0, 0),
+      })
+      return
+    }
+
+    if (isStreamedTerrainProjectAsset(sceneAsset)) {
+      const selectedCenter = currentNode?.id ? sceneStore.getNodeWorldCenter(currentNode.id) : null
+      await sceneStore.spawnStreamedTerrainAtWorldTransform(sceneAsset.id, {
+        position: selectedCenter ?? new THREE.Vector3(0, 0, 0),
+        parentId: parentNode?.id ?? null,
       })
       return
     }
@@ -2568,6 +2592,7 @@ const DEFAULT_PREVIEW_COLORS: Record<ProjectAsset['type'], string> = {
   hdri: '#0097A7',
   lod: '#CCCCCC',
   dice: '#8D99AE',
+  streamedTerrain: '#5D8C6A',
 }
 
 function resolvePreviewColor(type: ProjectAsset['type']): string {

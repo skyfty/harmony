@@ -34,12 +34,15 @@ import {
   updateAssetTag,
   uploadAsset,
   uploadAssetBundle,
-  uploadTerrainPack,
+  rejectLegacyTerrainPackUpload,
   listResourceCategoryEntries,
 } from '@/controllers/resourceController'
 import { koaBody } from '@/utils/bodyParser'
+import { listPublicStreamedTerrains } from '@/controllers/admin/streamedTerrainController'
 
 const resourceRouter = new Router({ prefix: '/api/resources' })
+
+resourceRouter.get('/streamed-terrains', listPublicStreamedTerrains)
 
 resourceRouter.get('/assets/manifest', getAssetManifest)
 resourceRouter.get('/categories', listResourceCategories)
@@ -83,7 +86,7 @@ resourceRouter.post(
     urlencoded: true,
     formidable: { keepExtensions: true, maxFileSize: 512 * 1024 * 1024 },
   }),
-  uploadTerrainPack,
+  rejectLegacyTerrainPackUpload,
 )
 resourceRouter.post(
   '/assets',

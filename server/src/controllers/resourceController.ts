@@ -2998,6 +2998,13 @@ export async function uploadTerrainPack(ctx: Context): Promise<void> {
   }
 }
 
+export async function rejectLegacyTerrainPackUpload(ctx: Context): Promise<void> {
+  ctx.status = 410
+  ctx.body = {
+    error: '旧地形资源包上传入口已停用，请使用 /api/admin/streamed-terrains 上传流式地形源包。',
+  }
+}
+
 export async function uploadAsset(ctx: Context): Promise<void> {
   const files = ctx.request.files as Record<string, unknown> | undefined
   const file = extractUploadedFile(files, 'file')

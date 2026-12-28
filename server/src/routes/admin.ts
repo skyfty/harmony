@@ -9,6 +9,16 @@ import {
   updateScene,
 } from '@/controllers/sceneController'
 import {
+  cancelStreamedTerrainJob,
+  deleteStreamedTerrainAsset,
+  disableStreamedTerrainAsset,
+  enableStreamedTerrainAsset,
+  getStreamedTerrainAsset,
+  listStreamedTerrainAssets,
+  publishStreamedTerrainAsset,
+  uploadStreamedTerrainAsset,
+} from '@/controllers/admin/streamedTerrainController'
+import {
   clearMultiuserRuntimeRoom,
   getMultiuserRuntimeRoom,
   kickMultiuserRuntimeConnection,
@@ -192,7 +202,7 @@ import {
   updateAsset,
   updateAssetCategory,
   uploadAsset,
-  uploadTerrainPack,
+  rejectLegacyTerrainPackUpload,
   restoreAsset,
 } from '@/controllers/resourceController'
 import { deleteFileUpload, getFileUpload, listFileUploads, uploadFile } from '@/controllers/fileUploadController'
@@ -460,7 +470,7 @@ adminRouter.post(
   '/resources/terrain-packs',
   requireAnyPermission(['resource:write']),
   koaBody({ multipart: true, urlencoded: true, formidable: { keepExtensions: true, maxFileSize: 512 * 1024 * 1024 } }),
-  uploadTerrainPack,
+  rejectLegacyTerrainPackUpload,
 )
 adminRouter.post('/resources/assets/bulk-move-category', requireAnyPermission(['resource:write']), bulkMoveAssetsCategory)
 adminRouter.post('/resources/assets/bulk-update', requireAnyPermission(['resource:write']), bulkUpdateAssets)
@@ -563,5 +573,28 @@ adminRouter.delete('/rules/:id', requireAnyPermission(['rule:write']), deleteRul
 adminRouter.get('/achievements/:id/rules', requireAnyPermission(['achievement:read']), listAchievementRules)
 adminRouter.post('/achievements/:id/rules', requireAnyPermission(['achievement:write']), koaBody(), addRulesToAchievement)
 adminRouter.delete('/achievements/:id/rules/:ruleId', requireAnyPermission(['achievement:write']), removeRuleFromAchievement)
+
+// Streamed terrain assets
+adminRouter.get('/streamed-terrains', requireAnyPermission(['resource:read']), listStreamedTerrainAssets)
+adminRouter.post(
+  '/streamed-terrains',
+  requireAnyPermission(['resource:write']),
+  koaBody({
+    multipart: true,
+    urlencoded: true,
+    formidable: { keepExtensions: true, maxFileSize: 2 * 1024 * 1024 * 1024 },
+  }),
+  uploadStreamedTerrainAsset,
+)
+adminRouter.get('/streamed-terrains/:id', requireAnyPermission(['resource:read']), getStreamedTerrainAsset)
+adminRouter.post('/streamed-terrains/:id/publish', requireAnyPermission(['resource:write']), publishStreamedTerrainAsset)
+adminRouter.post(
+  '/streamed-terrains/:id/jobs/:jobId/cancel',
+  requireAnyPermission(['resource:write']),
+  cancelStreamedTerrainJob,
+)
+adminRouter.post('/streamed-terrains/:id/disable', requireAnyPermission(['resource:write']), disableStreamedTerrainAsset)
+adminRouter.post('/streamed-terrains/:id/enable', requireAnyPermission(['resource:write']), enableStreamedTerrainAsset)
+adminRouter.delete('/streamed-terrains/:id', requireAnyPermission(['resource:write']), deleteStreamedTerrainAsset)
 
 export default adminRouter

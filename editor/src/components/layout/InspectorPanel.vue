@@ -48,6 +48,8 @@ import CityGeneratorPanel from '@/components/inspector/CityGeneratorPanel.vue'
 import GeneralMeshPanel from '@/components/inspector/GeneralMeshPanel.vue'
 import HouseRigPanel from '@/components/inspector/HouseRigPanel.vue'
 import ProceduralLandscapePanel from '@/components/inspector/ProceduralLandscapePanel.vue'
+import StreamedTerrainPanel from '@/components/inspector/StreamedTerrainPanel.vue'
+import { STREAMED_TERRAIN_COMPONENT_TYPE } from '@schema/components'
 import LandscapeExclusionZonePanel from '@/components/inspector/LandscapeExclusionZonePanel.vue'
 import TerrainFlatteningPanel from '@/components/inspector/TerrainFlatteningPanel.vue'
 import { useSceneStore, getRuntimeObject, GROUND_NODE_ID, ENVIRONMENT_NODE_ID, MULTIUSER_NODE_ID } from '@/stores/sceneStore'
@@ -820,6 +822,7 @@ watch(
                 @open-details="handleOpenHouseRigMaterialDetails"
               />
               <ProceduralLandscapePanel v-else-if="component.type === PROCEDURAL_LANDSCAPE_COMPONENT_TYPE" />
+              <StreamedTerrainPanel v-else-if="component.type === STREAMED_TERRAIN_COMPONENT_TYPE" />
               <LandscapeExclusionZonePanel
                 v-else-if="component.type === LANDSCAPE_EXCLUSION_ZONE_COMPONENT_TYPE"
               />

@@ -12,6 +12,8 @@ import {
   createProceduralLandscapeRuntime,
   type ProceduralLandscapeRuntime,
 } from '../../proceduralLandscape/runtime'
+import { StreamedProceduralLandscapeAdapter } from '../../streamedTerrain/proceduralRuntime'
+import { STREAMED_TERRAIN_COMPONENT_TYPE } from './streamedTerrainComponent'
 
 export const PROCEDURAL_LANDSCAPE_COMPONENT_TYPE = 'proceduralLandscape'
 
@@ -88,6 +90,31 @@ class ProceduralLandscapeComponent extends Component<ProceduralLandscapeComponen
   }
 }
 
+class StreamedProceduralLandscapeComponent extends Component<ProceduralLandscapeComponentProps> {
+  private readonly adapter: StreamedProceduralLandscapeAdapter
+
+  constructor(context: ComponentRuntimeContext<ProceduralLandscapeComponentProps>) {
+    super(context)
+    this.adapter = new StreamedProceduralLandscapeAdapter({
+      nodeId: context.nodeId,
+      props: clampProceduralLandscapeProps(context.getProps(), context.nodeId),
+      enabled: context.isEnabled(),
+    })
+  }
+
+  onPropsUpdated(next: Readonly<ProceduralLandscapeComponentProps>): void {
+    this.adapter.setProps(clampProceduralLandscapeProps(next, this.context.nodeId))
+  }
+
+  onEnabledChanged(enabled: boolean): void {
+    this.adapter.setEnabled(enabled)
+  }
+
+  onDestroy(): void {
+    this.adapter.dispose()
+  }
+}
+
 const proceduralLandscapeComponentDefinition: ComponentDefinition<ProceduralLandscapeComponentProps> = {
   type: PROCEDURAL_LANDSCAPE_COMPONENT_TYPE,
   label: 'Procedural Landscape',
@@ -98,6 +125,9 @@ const proceduralLandscapeComponentDefinition: ComponentDefinition<ProceduralLand
     const nodeType = node.nodeType
     if (nodeType !== 'Mesh' && nodeType !== 'Group') {
       return false
+    }
+    if (node.components?.[STREAMED_TERRAIN_COMPONENT_TYPE]) {
+      return true
     }
     const sourceAssetId = typeof node.sourceAssetId === 'string' ? node.sourceAssetId.trim() : ''
     if (sourceAssetId.length) {
@@ -112,6 +142,9 @@ const proceduralLandscapeComponentDefinition: ComponentDefinition<ProceduralLand
     return createDefaultProceduralLandscapeProps(node)
   },
   createInstance(context) {
+    if (context.getNode()?.components?.[STREAMED_TERRAIN_COMPONENT_TYPE]) {
+      return new StreamedProceduralLandscapeComponent(context)
+    }
     return new ProceduralLandscapeComponent(context)
   },
 }

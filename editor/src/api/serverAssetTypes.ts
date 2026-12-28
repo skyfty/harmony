@@ -63,6 +63,7 @@ export const SERVER_ASSET_PREVIEW_COLORS: Record<ProjectAsset['type'], string> =
   video: '#FF7043',
   mesh: '#26C6DA',
   file: '#546E7A',
+  streamedTerrain: '#5D8C6A',
 }
 
 const SERVER_ASSET_TYPE_ALIASES: Partial<Record<string, ServerAssetType>> = {

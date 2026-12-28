@@ -32,9 +32,19 @@ import type { Tile } from '3d-tiles-renderer/core'
 import { CesiumIonAuthPlugin } from '3d-tiles-renderer/core/plugins'
 import { GLTFExtensionsPlugin, TilesFadePlugin, UpdateOnChangePlugin } from '3d-tiles-renderer/three/plugins'
 import stylesText from './styles.css?raw'
+import {
+  buildStreamTerrainSourceArchive,
+  type StreamTerrainExportNode,
+} from './streamTerrainExport'
 
 type Settings = { lon: number; lat: number; groundElevation: number }
-type CaptureAnchor = { id: string; label: string; position: THREE.Vector3; capturedTiles: CapturableTile[] }
+type CaptureAnchor = {
+  id: string
+  label: string
+  position: THREE.Vector3
+  targetPosition: THREE.Vector3
+  capturedTiles: CapturableTile[]
+}
 type CapturableTile = Tile & {
   engineData?: { scene?: THREE.Object3D | null }
   traversal?: { visible?: boolean; isLeaf?: boolean }
@@ -48,6 +58,7 @@ type CtrlClickFlyTargetResolver = (raycaster: THREE.Raycaster, event: PointerEve
 type CtrlClickFlyController = {
   update: (now: number) => void
 }
+let activeTilesetBaseUrl = window.location.href
 
 const app = document.querySelector<HTMLDivElement>('#app')!
 const style = document.createElement('style')
@@ -81,7 +92,7 @@ app.innerHTML = `
               <section class="floating-panel floating-panel--anchors" id="anchor-panel">
                
                 <div class="anchor-list" id="anchor-list"></div>
-                <div class="actions wide"><button id="add-anchor" disabled>添加当前相机为锚点</button></div>
+                <div class="actions wide"><button id="add-anchor" disabled>① 选择当前视野为导出范围</button></div>
               </section>
             </div>
             <div class="placeholder" id="placeholder">正在初始化实时预览…</div>
@@ -96,9 +107,10 @@ app.innerHTML = `
           <div class="panel-header">
             <h2>GLB 预览</h2>
             <div class="glb-export-actions">
-              <button class="secondary" id="export-current-glb" disabled>导出完整 GLB</button>
-              <button class="secondary" id="export-terrain-package" disabled>导出几何+贴图包</button>
-              <button class="secondary" id="export-terrain-dem" disabled>导出 DEM 包</button>
+              <button class="secondary" id="export-current-glb" disabled hidden>导出完整 GLB</button>
+              <button class="secondary" id="export-terrain-package" disabled hidden>导出几何+贴图包</button>
+              <button class="secondary" id="export-terrain-dem" disabled hidden>导出 DEM 包</button>
+              <button class="secondary" id="export-stream-terrain-source" disabled>② 导出低/中/高 LOD 源包</button>
             </div>
           </div>
           <div class="glb-export-options" id="glb-export-options">
@@ -149,6 +161,7 @@ const configHelp = $('#config-help')
 const exportCurrentGlbButton = $('#export-current-glb') as HTMLButtonElement
 const exportTerrainPackageButton = $('#export-terrain-package') as HTMLButtonElement
 const exportTerrainDemButton = $('#export-terrain-dem') as HTMLButtonElement
+const exportStreamTerrainSourceButton = $('#export-stream-terrain-source') as HTMLButtonElement
 const demCellSizeSelect = $('#opt-dem-cell') as HTMLSelectElement
 const demOrthoInput = $('#opt-dem-ortho') as HTMLInputElement
 const weldEnabledInput = $('#opt-weld') as HTMLInputElement
@@ -261,7 +274,13 @@ const glbFlyController = createCtrlClickFlyController(
 
 async function applyDefaultSkybox(): Promise<void> {
   try {
-    const texture = await new EXRLoader().loadAsync(defaultSkyboxUrl)
+    // The bundled EXR contains very high-energy sun samples. Parsing directly
+    // to half float emits Three.js range warnings; decode to float first and
+    // clamp once so both PMREM generation and the background remain safe.
+    const loader = new EXRLoader()
+    loader.setDataType(THREE.FloatType)
+    const texture = await loader.loadAsync(defaultSkyboxUrl)
+    sanitizeHdrTextureForHalfFloat(texture)
     texture.mapping = THREE.EquirectangularReflectionMapping
 
     const mainPmremGenerator = new THREE.PMREMGenerator(mainRenderer)
@@ -281,6 +300,24 @@ async function applyDefaultSkybox(): Promise<void> {
   }
 }
 
+function sanitizeHdrTextureForHalfFloat(texture: THREE.Texture): void {
+  const data = (texture.image as { data?: ArrayLike<number> } | undefined)?.data
+  if (!data || !('length' in data)) {
+    return
+  }
+  // Keep a margin below 65504 because PMREM filtering can slightly overshoot
+  // individual source texels before writing its half-float render target.
+  const limit = 32768
+  const writable = data as unknown as { [index: number]: number }
+  for (let index = 0; index < data.length; index += 1) {
+    const value = Number(data[index])
+    writable[index] = Number.isFinite(value)
+      ? THREE.MathUtils.clamp(value, -limit, limit)
+      : index % 4 === 3 ? 1 : 0
+  }
+  texture.needsUpdate = true
+}
+
 let tiles: TilesRenderer | null = null
 let sourceLabel = '-'
 let basePosition = new THREE.Vector3()
@@ -288,6 +325,14 @@ let baseQuaternion = new THREE.Quaternion()
 let yaw = 0
 let pitch = 0
 let exporting = false
+let streamedSourceExportActive = false
+
+function logStreamedTerrainExport(
+  label: string,
+  payload: Record<string, unknown> = {},
+): void {
+  console.info(`[streamed-terrain-export] ${label} ${JSON.stringify(payload)}`)
+}
 let activeDemExport: { controller: AbortController; worker: DemExportWorkerClient } | null = null
 let anchors: CaptureAnchor[] = []
 let capturedTileNodes = new Map<Tile, THREE.Object3D>()
@@ -1146,6 +1191,7 @@ function buildMeshTextureBindings(
 }
 
 function buildMergedCaptureRoot(): THREE.Group {
+  const buildStartedAt = performance.now()
   glbCaptureRoot.updateMatrixWorld(true)
   const exportRoot = new THREE.Group()
   exportRoot.name = 'glb-export-root'
@@ -1155,8 +1201,34 @@ function buildMergedCaptureRoot(): THREE.Group {
   exportRoot.quaternion.identity()
   exportRoot.scale.set(1, 1, 1)
 
+  const collectStartedAt = performance.now()
   const { sources, materials, looseNodes, rawLeafNodes } = collectTerrainMergeSources(glbCaptureRoot)
+  const sourceVertexCount = sources.reduce((sum, source) => (
+    sum + (source.geometry.getAttribute('position')?.count ?? 0)
+  ), 0)
+  const sourceTriangleCount = sources.reduce((sum, source) => {
+    const positionCount = source.geometry.getAttribute('position')?.count ?? 0
+    return sum + Math.floor((source.geometry.getIndex()?.count ?? positionCount) / 3)
+  }, 0)
+  logStreamedTerrainExport('预览合并输入已收集', {
+    collectMs: Math.round(performance.now() - collectStartedAt),
+    sourceMeshCount: sources.length,
+    materialCount: materials.length,
+    looseNodeCount: looseNodes.length,
+    rawLeafNodeCount: rawLeafNodes.length,
+    sourceVertexCount,
+    sourceTriangleCount,
+    weldEnabled: weldEnabledInput.checked,
+    stripSkirtsEnabled: stripSkirtsInput.checked,
+  })
+  const mergeStartedAt = performance.now()
   const merged = mergeTerrainGeometries(sources, readTerrainMergeOptions())
+  logStreamedTerrainExport('预览地形几何已合并', {
+    mergeMs: Math.round(performance.now() - mergeStartedAt),
+    outputVertexCount: merged?.stats.outputVertexCount ?? null,
+    outputTriangleCount: merged?.stats.outputTriangleCount ?? null,
+    weldedVertexCount: merged?.stats.weldedVertexCount ?? null,
+  })
   lastTerrainMergeStats = merged?.stats ?? null
 
   if (merged && materials.length > 0) {
@@ -1191,6 +1263,10 @@ function buildMergedCaptureRoot(): THREE.Group {
   }
 
   exportRoot.updateMatrixWorld(true)
+  logStreamedTerrainExport('预览根对象已构建', {
+    buildMs: Math.round(performance.now() - buildStartedAt),
+    childCount: exportRoot.children.length,
+  })
   return exportRoot
 }
 
@@ -1422,6 +1498,10 @@ function loadGlbPreviewFromBuffer(buffer: ArrayBuffer, revision: number): Promis
 }
 
 async function refreshGlbPreview(): Promise<void> {
+  logStreamedTerrainExport('开始刷新右侧地形预览', {
+    capturedTileCount: capturedTileNodes.size,
+    refreshInProgress: Boolean(glbPreviewRefreshPromise),
+  })
   if (capturedTileNodes.size === 0) {
     glbPreviewBuffer = null
     setGlbPreviewStatus('当前视图没有可捕获的高精度叶节点', 'idle', '请先添加一个相机锚点', 1800)
@@ -1430,31 +1510,74 @@ async function refreshGlbPreview(): Promise<void> {
   }
 
   glbPreviewRefreshRequested = true
-  if (glbPreviewRefreshPromise) return glbPreviewRefreshPromise
+  if (glbPreviewRefreshPromise) {
+    logStreamedTerrainExport('预览任务仍在运行，已合并等待中的刷新请求', {
+      capturedTileCount: capturedTileNodes.size,
+    })
+    return glbPreviewRefreshPromise
+  }
 
   glbPreviewRefreshPromise = (async () => {
     try {
       while (glbPreviewRefreshRequested) {
         glbPreviewRefreshRequested = false
         const revision = glbPreviewRevision
+        logStreamedTerrainExport('开始构建右侧预览', {
+          revision,
+          capturedTileCount: capturedTileNodes.size,
+          hasExistingPreview: Boolean(glbPreviewModel),
+        })
         if (!glbPreviewModel) setGlbPlaceholder('正在生成 GLB 预览...', 'loading')
         setGlbPreviewStatus(
           '正在生成 GLB 预览…',
           'loading',
           `当前捕获 ${capturedTileNodes.size} 个高精度叶节点`,
         )
+        const mergeStartedAt = performance.now()
         const exportRoot = buildMergedCaptureRoot()
+        const mergeMs = performance.now() - mergeStartedAt
+        logStreamedTerrainExport('右侧预览合并完成', {
+          mergeMs: Math.round(mergeMs),
+          childCount: exportRoot.children.length,
+        })
+        let attachedToPreview = false
         try {
           recenterObject3D(exportRoot)
-          const buffer = await exportObject3D(exportRoot)
+          logStreamedTerrainExport('右侧预览已居中', {
+            elapsedMs: Math.round(performance.now() - mergeStartedAt),
+            revision,
+          })
           if (revision !== glbPreviewRevision) {
             glbPreviewRefreshRequested = true
             continue
           }
-          glbPreviewBuffer = buffer.slice(0)
-          await loadGlbPreviewFromBuffer(buffer, revision)
+          if (glbPreviewModel) {
+            disposeObject3DResources(glbPreviewModel)
+            glbScene.remove(glbPreviewModel)
+          }
+          glbPreviewBuffer = null
+          glbPreviewModel = exportRoot
+          glbPreviewModel.name = 'terrain-preview-model'
+          glbScene.add(glbPreviewModel)
+          attachedToPreview = true
+          hideGlbPlaceholder()
+          if (!glbCameraFramed) {
+            syncGlbCameraToMainView()
+            glbCameraFramed = true
+          }
+          setGlbPreviewStatus(
+            '地形预览已同步',
+            'ok',
+            `捕获 ${capturedTileNodes.size} 叶节点 · 合并 ${lastTerrainMergeStats?.outputTriangleCount ?? '-'} 三角形 · 焊接 ${lastTerrainMergeStats?.weldedVertexCount ?? 0} 顶点`,
+            1600,
+          )
+          logStreamedTerrainExport('右侧预览已挂载', {
+            elapsedMs: Math.round(performance.now() - mergeStartedAt),
+          })
         } finally {
-          disposeObject3DResources(exportRoot)
+          if (!attachedToPreview) {
+            disposeObject3DResources(exportRoot)
+          }
         }
       }
     } finally {
@@ -1726,11 +1849,6 @@ function syncGlbPreviewAfterCaptureMutation(messageIfEmpty = '当前视图没有
     return
   }
 
-  setGlbPreviewStatus(
-    '已删除锚点，正在重建 GLB 预览…',
-    'loading',
-    `当前保留 ${capturedTileNodes.size} 个高精度叶节点`,
-  )
   glbPreviewRevision += 1
   void refreshGlbPreview()
 }
@@ -1743,13 +1861,17 @@ function setCaptureButtonState(): void {
   const ready = isTilesReady()
   addAnchorButton.disabled = !ready
   addAnchorButton.title = ready
-    ? '添加当前相机为锚点'
+    ? '选择当前视野，供低/中/高 LOD 导出使用'
     : tiles
       ? '瓦片仍在加载中，完成后才能添加锚点'
       : '请先加载 3D Tiles 数据源'
   exportCurrentGlbButton.disabled = exporting || capturedTileNodes.size === 0
   exportTerrainPackageButton.disabled = exporting || capturedTileNodes.size === 0
   exportTerrainDemButton.disabled = exporting || capturedTileNodes.size === 0
+  // Keep this clickable while downloading/exporting so duplicate or early
+  // clicks reach exportStreamTerrainSource() and produce a diagnostic string
+  // instead of being swallowed by a disabled native button.
+  exportStreamTerrainSourceButton.disabled = !tiles?.root
 }
 
 function hasVisibleDescendant(tile: CapturableTile, visibleTiles: Set<CapturableTile>): boolean {
@@ -1811,19 +1933,40 @@ function pruneCoveredCapturedTiles(visibleLeafTiles: CapturableTile[]): void {
 
 function captureVisibleTiles(): number {
   if (!tiles) return 0
+  const captureStartedAt = performance.now()
+  logStreamedTerrainExport('开始捕获相机锚点', {
+    visibleTiles: tiles.visibleTiles instanceof Set ? tiles.visibleTiles.size : null,
+  })
+  const updateStartedAt = performance.now()
   tiles.update()
+  const updateMs = performance.now() - updateStartedAt
+  const collectStartedAt = performance.now()
   const { tiles: candidates } = collectCurrentLeafTiles()
-  const captureRadius = Math.max(mainCamera.near, Number(cameraFarInput.value) || mainCamera.far)
+  logStreamedTerrainExport('锚点候选瓦片已收集', {
+    candidateCount: candidates.length,
+    updateMs: Math.round(updateMs),
+    collectMs: Math.round(performance.now() - collectStartedAt),
+  })
   let added = 0
   const capturedTilesForAnchor: CapturableTile[] = []
   let skippedLargeLeaves = 0
-
-  for (const tile of candidates) {
+  let clonedTileCount = 0
+  let tileCloneMs = 0
+  const replacedCount = capturedTileNodes.size
+  for (const capturedNode of capturedTileNodes.values()) {
+    glbCaptureRoot.remove(capturedNode)
+    disposeObject3DResources(capturedNode)
+  }
+  capturedTileNodes.clear()
+  logStreamedTerrainExport('右侧预览输入已替换', {
+    replacedCount,
+    candidateCount: candidates.length,
+  })
+  const captureRadius = Math.max(mainCamera.near, Number(cameraFarInput.value) || mainCamera.far)
+  for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
+    const tile = candidates[candidateIndex]!
     const scene = tile.engineData?.scene
-    if (!scene)
-       continue
-    if (capturedTileNodes.has(tile)) 
-      continue
+    if (!scene) continue
     const captureBox = new THREE.Box3().setFromObject(scene)
     if (!captureBox.isEmpty()) {
       const captureSphere = captureBox.getBoundingSphere(new THREE.Sphere())
@@ -1835,17 +1978,28 @@ function captureVisibleTiles(): number {
         continue
       }
     }
+    const tileCloneStartedAt = performance.now()
     const tileGroup = createCapturedTileGroup(scene)
-    if (tileGroup.children.length === 0)
-       continue
+    const tileCloneMsForCandidate = performance.now() - tileCloneStartedAt
+    tileCloneMs += tileCloneMsForCandidate
+    if (tileGroup.children.length === 0) {
+      disposeObject3DResources(tileGroup)
+      continue
+    }
+    clonedTileCount += 1
+    logStreamedTerrainExport('候选瓦片克隆完成', {
+      candidateIndex,
+      capturedCount: capturedTileNodes.size + 1,
+      childCount: tileGroup.children.length,
+      depth: tile.internal?.depth ?? null,
+      cloneMs: Math.round(tileCloneMsForCandidate),
+    })
     tileGroup.name = `captured-${capturedTileNodes.size + 1}`
     glbCaptureRoot.add(tileGroup)
     capturedTileNodes.set(tile, tileGroup)
     capturedTilesForAnchor.push(tile)
     added += 1
   }
-
-  pruneCoveredCapturedTiles(candidates)
   glbSkippedLargeLeafCount += skippedLargeLeaves
 
   if (added > 0) {
@@ -1859,11 +2013,9 @@ function captureVisibleTiles(): number {
       glbCameraFramed = true
     }
     setGlbPreviewStatus(
-      '已捕获相机锚点',
+      '已选择当前视野',
       'loading',
-      skippedLargeLeaves > 0
-        ? `已捕获 ${capturedTileNodes.size} 个高精度叶节点，已过滤 ${skippedLargeLeaves} 个过大瓦片`
-        : `已捕获 ${capturedTileNodes.size} 个高精度叶节点`,
+      `已选择当前视野内 ${added} 个高精度瓦片，正在生成右侧预览；随后可执行第②步导出`,
     )
     void refreshGlbPreview()
   } else if (capturedTileNodes.size === 0) {
@@ -1871,9 +2023,7 @@ function captureVisibleTiles(): number {
     setGlbPreviewStatus(
       '当前视图没有可捕获的高精度叶节点',
       'idle',
-      skippedLargeLeaves > 0
-        ? `已过滤 ${skippedLargeLeaves} 个过大瓦片`
-        : '请调整视角后重新添加锚点',
+      '请调整视角并等待视野内瓦片加载完成后重试',
       1800,
     )
   } else {
@@ -1886,13 +2036,26 @@ function captureVisibleTiles(): number {
       1800,
     )
   }
-  const anchorTiles = capturedTilesForAnchor.filter((tile) => capturedTileNodes.has(tile))
+  logStreamedTerrainExport('锚点捕获函数完成', {
+    added,
+    capturedTileCount: capturedTileNodes.size,
+    clonedTileCount,
+    elapsedMs: Math.round(performance.now() - captureStartedAt),
+    tileCloneMs: Math.round(tileCloneMs),
+  })
+  const anchorTiles = capturedTilesForAnchor
   if (anchorTiles.length > 0) {
     anchors.push({
       id: `anchor-${Date.now()}-${anchors.length}`,
       label: `锚点 ${anchors.length + 1}`,
       position: mainCamera.position.clone(),
+      targetPosition: mainControls.target.clone(),
       capturedTiles: anchorTiles,
+    })
+    logStreamedTerrainExport('锚点快照已提交', {
+      anchorCount: anchors.length,
+      anchorTileCount: anchorTiles.length,
+      capturedTileCount: capturedTileNodes.size,
     })
     renderAnchorList()
     updateCameraMarkers()
@@ -2103,6 +2266,742 @@ function cloneRootWithoutTextures(source: THREE.Object3D): THREE.Object3D {
     clone.add(cloneRootWithoutTextures(child))
   }
   return clone
+}
+
+async function exportCapturedStreamTerrainSourceLegacy(): Promise<void> {
+  if (exporting || capturedTileNodes.size === 0) return
+  exporting = true
+  setCaptureButtonState()
+  try {
+    const textureMaxSize = Number(textureMaxSizeSelect.value) || 2048
+    const textureQuality = Number(textureQualityInput.value) || 0.8
+    const tileNodes: StreamTerrainExportNode[] = []
+    let tileIndex = 0
+    for (const [tile, tileGroup] of capturedTileNodes) {
+      const primitives: StreamTerrainExportNode[] = []
+      let primitiveIndex = 0
+      tileGroup.traverse((node) => {
+        const mesh = node as THREE.Mesh
+        if (!mesh.isMesh || !mesh.geometry) return
+        mesh.geometry.computeBoundingBox()
+        const box = mesh.geometry.boundingBox?.clone()
+        if (!box || box.isEmpty()) return
+        primitives.push({
+          id: `tile-${tileIndex}-primitive-${primitiveIndex}`,
+          bounds: {
+            min: [box.min.x, box.min.y, box.min.z],
+            max: [box.max.x, box.max.y, box.max.z],
+          },
+          geometricError: 0,
+          refine: 'replace',
+          geometry: mesh.geometry.clone(),
+          baseColorTexture: null,
+          children: [],
+        })
+        primitiveIndex += 1
+      })
+      if (!primitives.length) {
+        throw new Error(`瓦片 ${tileIndex + 1} 没有可导出的网格，已中止以避免生成不完整地形。`)
+      }
+      let primitiveWriteIndex = 0
+      for (const node of collectRenderableMeshes(tileGroup)) {
+        const target = primitives[primitiveWriteIndex]
+        primitiveWriteIndex += 1
+        if (!target) continue
+        const material = Array.isArray(node.material) ? node.material[0] : node.material
+        const texture = material && 'map' in material
+          ? (material as THREE.MeshLambertMaterial).map ?? null
+          : null
+        if (texture?.image) {
+          const encoded = await encodeTextureToPackageFile(texture, textureMaxSize, textureQuality)
+          target.baseColorTexture = {
+            fileName: `tile-${tileIndex}-primitive-${primitiveWriteIndex - 1}.${encoded.extension}`,
+            bytes: encoded.bytes,
+          }
+        }
+      }
+      const bounds = unionBounds(primitives.map((item) => item.bounds))
+      const tileError = Number.isFinite(tile.geometricError) && tile.geometricError >= 0
+        ? tile.geometricError
+        : Math.max(...primitives.map((item) => item.bounds.max[1] - item.bounds.min[1]), 0)
+      tileNodes.push({
+        id: `tile-${tileIndex}`,
+        bounds,
+        geometricError: tileError,
+        refine: tile.refine === 'ADD' ? 'add' : 'replace',
+        geometry: null,
+        baseColorTexture: null,
+        children: primitives,
+      })
+      tileIndex += 1
+    }
+    const bounds = unionBounds(tileNodes.map((node) => node.bounds))
+    const root: StreamTerrainExportNode = {
+      id: 'tileset-root',
+      bounds,
+      geometricError: Math.max(0, ...tileNodes.map((node) => node.geometricError)),
+      refine: 'replace',
+      geometry: null,
+      baseColorTexture: null,
+      children: tileNodes,
+    }
+    const archive = buildStreamTerrainSourceArchive({
+      name: `streamed-terrain-${settings.lon.toFixed(5)}-${settings.lat.toFixed(5)}`,
+      coordinateSystem: {
+        kind: 'local-enu',
+        origin: {
+          longitude: settings.lon,
+          latitude: settings.lat,
+          ellipsoidHeight: settings.groundElevation,
+        },
+        sourceSrid: null,
+        heightDatum: {
+          kind: 'ellipsoid',
+          name: 'WGS84 ellipsoid',
+          offsetToEllipsoidMeters: 0,
+        },
+      },
+      bounds,
+      root,
+    })
+    const blob = new Blob([archive], { type: 'application/zip' })
+    const link = document.createElement('a')
+    link.download = `${root.id}-${Date.now()}.zip`
+    link.href = URL.createObjectURL(blob)
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    setGlbPreviewStatus('流式地形源包已导出', 'ok', `包含 ${tileNodes.length} 个已捕获瓦片`, 2400)
+  } catch (error) {
+    console.error(error)
+    setGlbPreviewStatus(
+      '流式地形源包导出失败',
+      'error',
+      error instanceof Error ? error.message : String(error),
+    )
+  } finally {
+    exporting = false
+    setCaptureButtonState()
+  }
+}
+
+async function exportStreamTerrainSource(): Promise<void> {
+  logStreamedTerrainExport('收到导出按钮点击', {
+    exporting,
+    hasTiles: Boolean(tiles),
+    hasRoot: Boolean(tiles?.root),
+  })
+  if (exporting) {
+    logStreamedTerrainExport('本次点击被忽略', {
+      reason: '已有导出任务正在运行',
+    })
+    return
+  }
+  if (!tiles?.root) {
+    logStreamedTerrainExport('本次点击被忽略', {
+      reason: '3D Tiles 根节点尚未加载',
+    })
+    return
+  }
+  exporting = true
+  streamedSourceExportActive = true
+  setCaptureButtonState()
+  try {
+    const activeTiles = tiles
+    const exportDiagnostics = {
+      startedAt: performance.now(),
+      nodesVisited: 0,
+      tilesAlreadyLoaded: 0,
+      tileRequests: 0,
+      tileWaitMs: 0,
+      rendererUpdateCalls: 0,
+      rendererUpdateMs: 0,
+      tileCloneMs: 0,
+      meshCloneMs: 0,
+      textureEncodeMs: 0,
+      textureEncodeCount: 0,
+      textureOutputBytes: 0,
+      progressDomMs: 0,
+      meshCount: 0,
+      geometryInputBytes: 0,
+    }
+    const writeExportDiagnostic = (
+      label: string,
+      payload: Record<string, unknown>,
+    ): void => {
+      logStreamedTerrainExport(label, payload)
+    }
+    const logExportDiagnostics = (
+      label: string,
+      force = false,
+      extra: Record<string, unknown> = {},
+    ): void => {
+      if (!force && exportDiagnostics.nodesVisited % 25 !== 0) return
+      writeExportDiagnostic(label, {
+        elapsedMs: Math.round(performance.now() - exportDiagnostics.startedAt),
+        nodesVisited: exportDiagnostics.nodesVisited,
+        tilesAlreadyLoaded: exportDiagnostics.tilesAlreadyLoaded,
+        tileRequests: exportDiagnostics.tileRequests,
+        tileWaitMs: Math.round(exportDiagnostics.tileWaitMs),
+        rendererUpdateCalls: exportDiagnostics.rendererUpdateCalls,
+        rendererUpdateMs: Math.round(exportDiagnostics.rendererUpdateMs),
+        tileCloneMs: Math.round(exportDiagnostics.tileCloneMs),
+        meshCloneMs: Math.round(exportDiagnostics.meshCloneMs),
+        textureEncodeCount: exportDiagnostics.textureEncodeCount,
+        textureEncodeMs: Math.round(exportDiagnostics.textureEncodeMs),
+        textureOutputMiB: Number((exportDiagnostics.textureOutputBytes / 1024 / 1024).toFixed(2)),
+        progressDomMs: Math.round(exportDiagnostics.progressDomMs),
+        meshCount: exportDiagnostics.meshCount,
+        geometryInputMiB: Number((exportDiagnostics.geometryInputBytes / 1024 / 1024).toFixed(2)),
+        ...extra,
+      })
+    }
+    writeExportDiagnostic('开始低/中/高 LOD 地形导出', {
+      source: sourceLabel,
+      textureMaxSize: Number(textureMaxSizeSelect.value) || 2048,
+      textureQuality: Number(textureQualityInput.value) || 0.8,
+    })
+    const exportRootTile = activeTiles.root as CapturableTile | null
+    if (!exportRootTile) {
+      throw new Error('3D Tiles 根节点不存在')
+    }
+    const textureMaxSize = Number(textureMaxSizeSelect.value) || 2048
+    const textureQuality = Number(textureQualityInput.value) || 0.8
+    const renderer = activeTiles as unknown as {
+      requestTileContents(tile: Tile): void
+      preprocessNode(tile: Tile, tilesetDir: string, parentTile: Tile | null): void
+    }
+    const rootBasePath = exportRootTile.internal?.basePath ?? activeTilesetBaseUrl
+    const ensureRendererTile = (tile: CapturableTile, parentHint: CapturableTile | null): void => {
+      if (tile.internal) return
+      const parent = (tile.parent as CapturableTile | null | undefined) ?? parentHint
+      if (parent && !parent.internal) {
+        ensureRendererTile(parent, null)
+      }
+      const basePath = parent?.internal?.basePath ?? rootBasePath
+      renderer.preprocessNode(tile, basePath, parent)
+      if (!tile.internal) {
+        throw new Error(`无法初始化源瓦片节点：${tile.content?.uri || 'unknown'}`)
+      }
+    }
+    let tileCount = 0
+    const loadTile = async (tile: CapturableTile, parentHint: CapturableTile | null): Promise<void> => {
+      ensureRendererTile(tile, parentHint)
+      if (!tile.content?.uri) return
+      if (tile.engineData?.scene) {
+        exportDiagnostics.tilesAlreadyLoaded += 1
+        writeExportDiagnostic('瓦片已在内存中', {
+          uri: tile.content.uri,
+          depth: tile.internal?.depth ?? null,
+        })
+        return
+      }
+      const loadingState = tile.internal?.loadingState ?? 0
+      if (loadingState === 4 || loadingState === -1) return
+      writeExportDiagnostic('开始加载瓦片', {
+        uri: tile.content.uri,
+        depth: tile.internal?.depth ?? null,
+        loadingState,
+        hasRenderer: Boolean(tile.internal?.renderer),
+      })
+      const requestStartedAt = performance.now()
+      let lastHeartbeatAt = requestStartedAt
+      let updateCount = 0
+      let observedState = loadingState
+      let sampleStartedAt = requestStartedAt
+      const stateDurationsMs = [0, 0, 0, 0, 0]
+      exportDiagnostics.tileRequests += 1
+      if (loadingState === 0) {
+        renderer.requestTileContents(tile)
+        writeExportDiagnostic('已提交瓦片加载请求', {
+          uri: tile.content.uri,
+          loadingStateAfterRequest: tile.internal?.loadingState ?? null,
+        })
+      }
+      const deadline = Date.now() + 120_000
+      while ((tile.internal?.loadingState ?? 0) !== 4) {
+        if ((tile.internal?.loadingState ?? 0) === -1) {
+          throw new Error(`源瓦片加载失败：${tile.content.uri}`)
+        }
+        if (Date.now() > deadline) {
+          throw new Error(`源瓦片加载超时：${tile.content.uri}`)
+        }
+        const sampleNow = performance.now()
+        if (observedState >= 0 && observedState < stateDurationsMs.length) {
+          stateDurationsMs[observedState] += sampleNow - sampleStartedAt
+        }
+        sampleStartedAt = sampleNow
+        observedState = tile.internal?.loadingState ?? 0
+        if (sampleNow - lastHeartbeatAt >= 5000) {
+          lastHeartbeatAt = sampleNow
+          writeExportDiagnostic('等待瓦片加载', {
+            uri: tile.content.uri,
+            elapsedMs: Math.round(sampleNow - requestStartedAt),
+            loadingState: observedState,
+            rendererUpdateCalls: updateCount,
+            queuedMs: Math.round(stateDurationsMs[1] ?? 0),
+            downloadingMs: Math.round(stateDurationsMs[2] ?? 0),
+            parsingMs: Math.round(stateDurationsMs[3] ?? 0),
+          })
+        }
+        const updateStartedAt = performance.now()
+        activeTiles.update()
+        exportDiagnostics.rendererUpdateCalls += 1
+        updateCount += 1
+        exportDiagnostics.rendererUpdateMs += performance.now() - updateStartedAt
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 75))
+      }
+      const finalSampleAt = performance.now()
+      if (observedState >= 0 && observedState < stateDurationsMs.length) {
+        stateDurationsMs[observedState] += finalSampleAt - sampleStartedAt
+      }
+      const waitMs = performance.now() - requestStartedAt
+      exportDiagnostics.tileWaitMs += waitMs
+      if (waitMs >= 1000) {
+        writeExportDiagnostic('慢瓦片加载', {
+          uri: tile.content.uri,
+          waitMs: Math.round(waitMs),
+          rendererUpdateCalls: updateCount,
+          loadingStateAtStart: loadingState,
+          queuedMs: Math.round(stateDurationsMs[1] ?? 0),
+          downloadingMs: Math.round(stateDurationsMs[2] ?? 0),
+          parsingMs: Math.round(stateDurationsMs[3] ?? 0),
+          finishedMs: Math.round(stateDurationsMs[4] ?? 0),
+        })
+      }
+    }
+
+    const primitiveNodeForTile = async (
+      tile: CapturableTile,
+      tileNodeId: string,
+      tileIndex: number,
+    ): Promise<StreamTerrainExportNode[]> => {
+      const scene = tile.engineData?.scene
+      if (!scene) return []
+      const tileProcessStartedAt = performance.now()
+      const cloneStartedAt = performance.now()
+      const tileGroup = createCapturedTileGroup(scene)
+      const cloneMs = performance.now() - cloneStartedAt
+      exportDiagnostics.tileCloneMs += cloneMs
+      const meshes = collectRenderableMeshes(tileGroup)
+      const primitives: StreamTerrainExportNode[] = []
+      let totalVertices = 0
+      let totalIndices = 0
+      for (let meshIndex = 0; meshIndex < meshes.length; meshIndex += 1) {
+        const mesh = meshes[meshIndex]!
+        exportDiagnostics.meshCount += 1
+        mesh.geometry.computeBoundingBox()
+        const box = mesh.geometry.boundingBox
+        if (!box || box.isEmpty()) continue
+        const meshCloneStartedAt = performance.now()
+        const geometryClone = mesh.geometry.clone()
+        exportDiagnostics.meshCloneMs += performance.now() - meshCloneStartedAt
+        const positionCount = mesh.geometry.getAttribute('position')?.count ?? 0
+        const indexCount = mesh.geometry.getIndex()?.count ?? positionCount
+        totalVertices += positionCount
+        totalIndices += indexCount
+        exportDiagnostics.geometryInputBytes += positionCount * 12 + indexCount * 4
+        const target: StreamTerrainExportNode = {
+          id: `${tileNodeId}-mesh-${meshIndex}`,
+          bounds: {
+            min: [box.min.x, box.min.y, box.min.z],
+            max: [box.max.x, box.max.y, box.max.z],
+          },
+          geometricError: 0,
+          refine: 'replace',
+          geometry: geometryClone,
+          baseColorTexture: null,
+          children: [],
+        }
+        const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
+        const texture = material && 'map' in material
+          ? (material as THREE.MeshLambertMaterial).map ?? null
+          : null
+        if (texture?.image) {
+          const textureStartedAt = performance.now()
+          const encoded = await encodeTextureToPackageFile(texture, textureMaxSize, textureQuality)
+          const textureMs = performance.now() - textureStartedAt
+          exportDiagnostics.textureEncodeMs += textureMs
+          exportDiagnostics.textureEncodeCount += 1
+          exportDiagnostics.textureOutputBytes += encoded.bytes.byteLength
+          target.baseColorTexture = {
+            fileName: `tile-${tileIndex}-mesh-${meshIndex}.${encoded.extension}`,
+            bytes: encoded.bytes,
+          }
+          if (textureMs >= 300 || exportDiagnostics.textureEncodeCount <= 5) {
+            const image = texture.image as { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+            writeExportDiagnostic('贴图编码', {
+              node: tileNodeId,
+              meshIndex,
+              width: image?.naturalWidth || image?.width || null,
+              height: image?.naturalHeight || image?.height || null,
+              encodeMs: Math.round(textureMs),
+              outputBytes: encoded.bytes.byteLength,
+              extension: encoded.extension,
+              textureName: texture.name || null,
+              textureKey: (texture.userData as Record<string, unknown>).__captureSourceTextureKey ?? texture.source?.uuid ?? null,
+            })
+          }
+        }
+        primitives.push(target)
+      }
+      disposeObject3DResources(tileGroup)
+      const tileProcessMs = performance.now() - tileProcessStartedAt
+      if (tileProcessMs >= 1000) {
+        writeExportDiagnostic('慢节点提取', {
+          node: tileNodeId,
+          processMs: Math.round(tileProcessMs),
+          cloneMs: Math.round(cloneMs),
+          meshCount: meshes.length,
+          totalVertices,
+          totalIndices,
+        })
+      }
+      return primitives
+    }
+
+    const isRenderableTerrainContent = (tile: CapturableTile): boolean => {
+      const uri = tile.content?.uri
+      if (!uri) return false
+      const clean = uri.split('?')[0]?.toLowerCase() ?? ''
+      return clean.endsWith('.glb') || clean.endsWith('.b3dm') || clean.endsWith('.gltf')
+    }
+    writeExportDiagnostic('开始选择低/中/高 LOD', {
+      anchorCount: anchors.length,
+      usesLastAnchor: Boolean(anchors.length),
+    })
+    const selectionUpdateStartedAt = performance.now()
+    activeTiles.update()
+    writeExportDiagnostic('导出前渲染器更新完成', {
+      updateMs: Math.round(performance.now() - selectionUpdateStartedAt),
+    })
+    const exportAnchor = anchors.at(-1) ?? null
+    const visibleLeaves = (
+      exportAnchor
+        ? exportAnchor.capturedTiles.filter((tile) => Boolean(tile.engineData?.scene))
+        : collectCurrentLeafTiles().tiles
+    ).filter(isRenderableTerrainContent)
+    if (visibleLeaves.length === 0) {
+      throw new Error('当前视图没有可导出的高精度地形瓦片，请先调整到目标区域并等待加载完成')
+    }
+    writeExportDiagnostic('高精度候选瓦片统计', {
+      visibleLeafCount: visibleLeaves.length,
+      anchorCapturedCount: exportAnchor?.capturedTiles.length ?? null,
+    })
+    const lowLodTiles = new Set<CapturableTile>()
+    const mediumLodTiles = new Set<CapturableTile>()
+    const highLodTiles = new Set<CapturableTile>()
+    for (const highTile of visibleLeaves) {
+      const renderableAncestors: CapturableTile[] = []
+      let ancestor: CapturableTile | null = highTile
+      while (ancestor) {
+        if (isRenderableTerrainContent(ancestor)) {
+          renderableAncestors.push(ancestor)
+        }
+        ancestor = (ancestor.parent as CapturableTile | null | undefined) ?? null
+      }
+      renderableAncestors.reverse()
+      if (renderableAncestors.length < 3) {
+        throw new Error(
+          `高精度瓦片 ${highTile.content?.uri ?? ''} 只有 ${renderableAncestors.length} 层可渲染 LOD，无法生成低/中/高三档`,
+        )
+      }
+      const highIndex = renderableAncestors.length - 1
+      const mediumIndex = Math.floor(highIndex / 2)
+      lowLodTiles.add(renderableAncestors[0]!)
+      mediumLodTiles.add(renderableAncestors[mediumIndex]!)
+      highLodTiles.add(renderableAncestors[highIndex]!)
+    }
+    const selectedLodTiles = [
+      ...[...lowLodTiles].map((tile) => ({ tile, level: 'low' as const })),
+      ...[...mediumLodTiles].map((tile) => ({ tile, level: 'medium' as const })),
+      ...[...highLodTiles].map((tile) => ({ tile, level: 'high' as const })),
+    ]
+    const selectedCountByLevel = {
+      low: selectedLodTiles.filter((item) => item.level === 'low').length,
+      medium: selectedLodTiles.filter((item) => item.level === 'medium').length,
+      high: selectedLodTiles.filter((item) => item.level === 'high').length,
+    }
+    writeExportDiagnostic('整屏 LOD 树选择完成', {
+      highCoverageTileCount: visibleLeaves.length,
+      selectedTileCount: selectedLodTiles.length,
+      ...selectedCountByLevel,
+      fullViewportCoverage: true,
+    })
+
+    const combineExportPrimitives = (
+      primitives: StreamTerrainExportNode[],
+      id: string,
+    ): StreamTerrainExportNode => {
+      const first = primitives[0]!
+      const texture = primitives.find((item) => item.baseColorTexture)?.baseColorTexture ?? null
+      if (primitives.length === 1) {
+        return {
+          ...first,
+          id,
+          baseColorTexture: texture,
+          children: [],
+        }
+      }
+      const positions: number[] = []
+      const normals: number[] = []
+      const uvs: number[] = []
+      const indices: number[] = []
+      for (const primitive of primitives) {
+        const geometry = primitive.geometry
+        if (!geometry) continue
+        const position = geometry.getAttribute('position')
+        if (!position) continue
+        const normal = geometry.getAttribute('normal')
+        const uv = geometry.getAttribute('uv')
+        const baseVertex = positions.length / 3
+        for (let vertex = 0; vertex < position.count; vertex += 1) {
+          positions.push(position.getX(vertex), position.getY(vertex), position.getZ(vertex))
+          normals.push(
+            normal?.getX(vertex) ?? 0,
+            normal?.getY(vertex) ?? 1,
+            normal?.getZ(vertex) ?? 0,
+          )
+          uvs.push(uv?.getX(vertex) ?? 0, uv?.getY(vertex) ?? 0)
+        }
+        const index = geometry.getIndex()
+        if (index) {
+          for (let element = 0; element < index.count; element += 1) {
+            indices.push(baseVertex + index.getX(element))
+          }
+        } else {
+          for (let element = 0; element < position.count; element += 1) {
+            indices.push(baseVertex + element)
+          }
+        }
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+      geometry.setIndex(indices)
+      geometry.computeBoundingBox()
+      return {
+        id,
+        bounds: unionBounds(primitives.map((item) => item.bounds)),
+        geometricError: 0,
+        refine: 'replace',
+        geometry,
+        baseColorTexture: texture,
+        children: [],
+      }
+    }
+
+    type LodLevel = 'low' | 'medium' | 'high'
+    const exportedByTile = new Map<CapturableTile, Map<LodLevel, StreamTerrainExportNode>>()
+    const extractedPrimitivesByTile = new Map<CapturableTile, StreamTerrainExportNode[]>()
+    let exportedNodeIndex = 0
+    for (const selected of selectedLodTiles) {
+      exportDiagnostics.nodesVisited += 1
+      const parentHint = (selected.tile.parent as CapturableTile | null | undefined) ?? null
+      const progressStartedAt = performance.now()
+      writeExportDiagnostic('开始处理 LOD 节点', {
+        level: selected.level,
+        depth: selected.tile.internal?.depth ?? null,
+        error: selected.tile.geometricError,
+        uri: selected.tile.content?.uri ?? null,
+        alreadyInMemory: Boolean(selected.tile.engineData?.scene),
+      })
+      setGlbPreviewStatus(
+        `正在读取 ${selected.level} LOD`,
+        'loading',
+        `节点深度 ${selected.tile.internal?.depth ?? '-'} · ${selected.tile.content?.uri ?? ''}`,
+      )
+      exportDiagnostics.progressDomMs += performance.now() - progressStartedAt
+      const nodeId = `lod-${selected.level}-${exportedNodeIndex}`
+      exportedNodeIndex += 1
+      let primitives = extractedPrimitivesByTile.get(selected.tile)
+      if (!primitives) {
+        await loadTile(selected.tile, parentHint)
+        primitives = await primitiveNodeForTile(selected.tile, nodeId, tileCount)
+        extractedPrimitivesByTile.set(selected.tile, primitives)
+      } else {
+        primitives = primitives.map((primitive) => ({
+          ...primitive,
+          id: `${nodeId}-${primitive.id}`,
+          geometry: primitive.geometry?.clone() ?? null,
+          children: [],
+        }))
+      }
+      writeExportDiagnostic('LOD 节点提取完成', {
+        level: selected.level,
+        primitiveCount: primitives.length,
+      })
+      tileCount += 1
+      if (!primitives.length) {
+        throw new Error(`${selected.level} LOD 瓦片没有可导出的网格`)
+      }
+      const tileNode = combineExportPrimitives(primitives, `lod-${selected.level}`)
+      const exportedNode: StreamTerrainExportNode = {
+        ...tileNode,
+        id: nodeId,
+        bounds: unionBounds([tileNode.bounds]),
+        geometricError: Number.isFinite(selected.tile.geometricError) && selected.tile.geometricError >= 0
+          ? selected.tile.geometricError
+          : 0,
+        refine: selected.tile.refine === 'ADD' ? 'add' : 'replace',
+        children: [],
+      }
+      let exportedByLevel = exportedByTile.get(selected.tile)
+      if (!exportedByLevel) {
+        exportedByLevel = new Map<LodLevel, StreamTerrainExportNode>()
+        exportedByTile.set(selected.tile, exportedByLevel)
+      }
+      exportedByLevel.set(selected.level, exportedNode)
+    }
+    const rootChildren: StreamTerrainExportNode[] = []
+    for (const selected of selectedLodTiles) {
+      const node = exportedByTile.get(selected.tile)?.get(selected.level)
+      if (!node) continue
+      const parentLevels: LodLevel[] = selected.level === 'high'
+        ? ['medium', 'low']
+        : selected.level === 'medium' ? ['low'] : []
+      let parentNode: StreamTerrainExportNode | null = null
+      let parent = (selected.tile.parent as CapturableTile | null | undefined) ?? null
+      while (parent && !parentNode) {
+        for (const parentLevel of parentLevels) {
+          const candidate = exportedByTile.get(parent)?.get(parentLevel)
+          if (candidate) {
+            parentNode = candidate
+            break
+          }
+        }
+        parent = (parent.parent as CapturableTile | null | undefined) ?? null
+      }
+      if (parentNode) {
+        parentNode.children.push(node)
+      } else {
+        rootChildren.push(node)
+      }
+    }
+    const updateNodeBoundsAndError = (node: StreamTerrainExportNode): void => {
+      for (const child of node.children) {
+        updateNodeBoundsAndError(child)
+      }
+      if (node.children.length) {
+        node.bounds = unionBounds([node.bounds, ...node.children.map((child) => child.bounds)])
+        node.geometricError = Math.max(
+          node.geometricError,
+          ...node.children.map((child) => child.geometricError),
+        )
+      }
+    }
+    for (const child of rootChildren) {
+      updateNodeBoundsAndError(child)
+    }
+    if (!rootChildren.length) {
+      throw new Error('未能生成低/中/高三档地形树')
+    }
+    const root: StreamTerrainExportNode = {
+      id: 'viewport-lod-root',
+      bounds: unionBounds(rootChildren.map((child) => child.bounds)),
+      geometricError: Math.max(0, ...rootChildren.map((child) => child.geometricError)),
+      refine: 'replace',
+      geometry: null,
+      baseColorTexture: null,
+      children: rootChildren,
+    }
+    writeExportDiagnostic('三档 LOD 树选择完成', {
+      levels: selectedCountByLevel,
+      rootChildren: rootChildren.length,
+      totalNodes: selectedLodTiles.length + 1,
+    })
+    const bounds = root.bounds
+    logExportDiagnostics('低/中/高 LOD 读取与贴图编码完成', true)
+    const archiveStartedAt = performance.now()
+    const archive = buildStreamTerrainSourceArchive({
+      name: `streamed-terrain-${settings.lon.toFixed(5)}-${settings.lat.toFixed(5)}`,
+      coordinateSystem: {
+        kind: 'local-enu',
+        origin: {
+          longitude: settings.lon,
+          latitude: settings.lat,
+          ellipsoidHeight: settings.groundElevation,
+        },
+        sourceSrid: null,
+        heightDatum: {
+          kind: 'ellipsoid',
+          name: 'WGS84 ellipsoid',
+          offsetToEllipsoidMeters: 0,
+        },
+      },
+      bounds,
+      root,
+      debug: true,
+      onProgress: (completed, total, label) => {
+        setGlbPreviewStatus('正在打包流式地形', 'loading', `${label} (${completed}/${total})`)
+      },
+    })
+    const archiveMs = performance.now() - archiveStartedAt
+    writeExportDiagnostic('ZIP 已生成', {
+      archiveMs: Math.round(archiveMs),
+      archiveMiB: Number((archive.byteLength / 1024 / 1024).toFixed(2)),
+      totalElapsedMs: Math.round(performance.now() - exportDiagnostics.startedAt),
+    })
+    const blobStartedAt = performance.now()
+    const blob = new Blob([archive], { type: 'application/zip' })
+    const link = document.createElement('a')
+    link.download = `streamed-terrain-${settings.lon.toFixed(5)}-${settings.lat.toFixed(5)}.zip`
+    link.href = URL.createObjectURL(blob)
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    writeExportDiagnostic('下载已触发', {
+      blobMs: Math.round(performance.now() - blobStartedAt),
+      totalElapsedMs: Math.round(performance.now() - exportDiagnostics.startedAt),
+    })
+    setGlbPreviewStatus(
+      '低/中/高 LOD 地形源包已导出',
+      'ok',
+      `低 ${selectedCountByLevel.low} · 中 ${selectedCountByLevel.medium} · 高 ${selectedCountByLevel.high} 个节点`,
+      2400,
+    )
+  } catch (error) {
+    logStreamedTerrainExport('导出失败', {
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    })
+    console.error(error)
+    setGlbPreviewStatus(
+      '流式地形源包导出失败',
+      'error',
+      error instanceof Error ? error.message : String(error),
+    )
+  } finally {
+    streamedSourceExportActive = false
+    exporting = false
+    setCaptureButtonState()
+    logStreamedTerrainExport('导出函数退出', {
+      exporting,
+      streamedSourceExportActive,
+    })
+  }
+}
+
+function collectRenderableMeshes(root: THREE.Object3D): THREE.Mesh[] {
+  const meshes: THREE.Mesh[] = []
+  root.traverse((node) => {
+    if ((node as THREE.Mesh).isMesh && (node as THREE.Mesh).geometry) {
+      meshes.push(node as THREE.Mesh)
+    }
+  })
+  return meshes
+}
+
+function unionBounds(
+  boundsList: Array<{ min: [number, number, number]; max: [number, number, number] }>,
+): { min: [number, number, number]; max: [number, number, number] } {
+  const min: [number, number, number] = [Infinity, Infinity, Infinity]
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
+  for (const bounds of boundsList) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      min[axis] = Math.min(min[axis], bounds.min[axis])
+      max[axis] = Math.max(max[axis], bounds.max[axis])
+    }
+  }
+  return { min, max }
 }
 
 async function exportTerrainPackage(): Promise<void> {
@@ -2746,6 +3645,9 @@ async function loadTiles(): Promise<void> {
   clearCapturedTiles()
 
   try {
+    activeTilesetBaseUrl = tilesUrl
+      ? new URL('.', tilesUrl).toString()
+      : window.location.href
     const next = new TilesRenderer(tilesUrl || undefined)
     next.errorTarget = Number(precisionInput.value)
     const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/')
@@ -2814,6 +3716,12 @@ function updateTileCameraRange(): void {
 }
 function handleAddAnchor(): void {
   if (!tiles) return
+  const handleStartedAt = performance.now()
+  logStreamedTerrainExport('收到选择当前视野按钮点击', {
+    tilesReady: isTilesReady(),
+    existingAnchorCount: anchors.length,
+    capturedTileCount: capturedTileNodes.size,
+  })
   if (!isTilesReady()) {
     setStatus('瓦片加载中，暂不可添加锚点', 'idle')
     setGlbPreviewStatus(
@@ -2822,6 +3730,10 @@ function handleAddAnchor(): void {
       '等待当前 3D Tiles 完全加载后再添加锚点',
       1800,
     )
+    logStreamedTerrainExport('选择当前视野提前返回', {
+      reason: 'tiles-not-ready',
+      elapsedMs: Math.round(performance.now() - handleStartedAt),
+    })
     return
   }
   mainControls.update()
@@ -2836,6 +3748,12 @@ function handleAddAnchor(): void {
   } else if (added > 0) {
     setStatus(`已添加锚点 ${anchors.length}`, 'ok')
   }
+  logStreamedTerrainExport('选择当前视野按钮处理结束', {
+    addedCount: added,
+    anchorCount: anchors.length,
+    capturedTileCount: capturedTileNodes.size,
+    elapsedMs: Math.round(performance.now() - handleStartedAt),
+  })
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -2870,6 +3788,7 @@ addAnchorButton.addEventListener('click', handleAddAnchor)
 exportCurrentGlbButton.addEventListener('click', () => void exportCurrentGlb())
 exportTerrainPackageButton.addEventListener('click', () => void exportTerrainPackage())
 exportTerrainDemButton.addEventListener('click', () => void exportTerrainDemPackage())
+exportStreamTerrainSourceButton.addEventListener('click', () => void exportStreamTerrainSource())
 glbPreviewCancelButton.addEventListener('click', () => glbPreviewCancelHandler?.())
 anchorList.addEventListener('click', (event) => {
   const target = event.target
@@ -2910,9 +3829,11 @@ function animate(): void {
   glbFlyController.update(now)
   mainControls.update()
   glbControls.update()
-  tiles?.update()
-  mainRenderer.render(mainScene, mainCamera)
-  glbRenderer.render(glbScene, glbCamera)
+  if (!streamedSourceExportActive) {
+    tiles?.update()
+    mainRenderer.render(mainScene, mainCamera)
+    glbRenderer.render(glbScene, glbCamera)
+  }
   updateProgressUI()
   requestAnimationFrame(animate)
 }

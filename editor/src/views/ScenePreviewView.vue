@@ -388,6 +388,7 @@ import {
 	generalMeshComponentDefinition,
 	houseRigComponentDefinition,
 	proceduralLandscapeComponentDefinition,
+	streamedTerrainComponentDefinition,
 	landscapeExclusionZoneComponentDefinition,
 	particleSystemComponentDefinition,
 	warpGateComponentDefinition,
@@ -2313,6 +2314,7 @@ previewComponentManager.registerDefinition(onlineComponentDefinition)
 previewComponentManager.registerDefinition(generalMeshComponentDefinition)
 previewComponentManager.registerDefinition(houseRigComponentDefinition)
 previewComponentManager.registerDefinition(proceduralLandscapeComponentDefinition)
+previewComponentManager.registerDefinition(streamedTerrainComponentDefinition)
 previewComponentManager.registerDefinition(landscapeExclusionZoneComponentDefinition)
 
 const previewNodeMap = new Map<string, SceneNode>()

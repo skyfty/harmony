@@ -1219,6 +1219,7 @@ import {
   type SceneSunLightRuntime,
 } from '@harmony/schema/sceneSunLight';
 import { ComponentManager } from '@harmony/schema/components/componentManager';
+import { streamedTerrainComponentDefinition } from '@harmony/schema/components/definitions/streamedTerrainComponent';
 import {
   DEVICE_ADAPTATION_COMPONENT_TYPE,
   COLLIDER_MESH_COMPONENT_TYPE,
@@ -3447,6 +3448,7 @@ previewComponentManager.registerDefinition(cameraAvoidanceComponentDefinition);
 previewComponentManager.registerDefinition(cameraZoneComponentDefinition);
 previewComponentManager.registerDefinition(generalMeshComponentDefinition);
 previewComponentManager.registerDefinition(houseRigComponentDefinition);
+previewComponentManager.registerDefinition(streamedTerrainComponentDefinition);
 previewComponentManager.registerDefinition(proceduralLandscapeComponentDefinition);
 previewComponentManager.registerDefinition(landscapeExclusionZoneComponentDefinition);
 

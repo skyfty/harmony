@@ -523,6 +523,12 @@ import {
   type ProceduralLandscapeGeneratedRouteProps,
 } from '@schema/proceduralLandscape/config'
 import {
+  createStreamedTerrainComponentState,
+  STREAMED_TERRAIN_COMPONENT_TYPE,
+} from '@schema/components/definitions/streamedTerrainComponent'
+import { parseTerrainDescriptor } from '@schema/streamedTerrain/descriptor'
+import { resolveAssetExportRemoteUrl } from '@/utils/assetExport'
+import {
   TERRAIN_DEM_STORAGE_LAYOUT,
   readTerrainPackAssetMetadata,
 } from '@schema/terrainPack'
@@ -14374,6 +14380,67 @@ export const useSceneStore = defineStore('scene', {
         parentId: options.parentId ?? null,
         components: {
           [PROCEDURAL_LANDSCAPE_COMPONENT_TYPE]: component,
+        },
+      })
+      return { asset: placementAsset, node }
+    },
+
+    async spawnStreamedTerrainAtWorldTransform(
+      assetId: string,
+      options: {
+        position: THREE.Vector3
+        parentId?: string | null
+      },
+    ): Promise<{ asset: ProjectAsset; node: SceneNode }> {
+      const asset = this.getAsset(assetId)
+      if (!asset) {
+        throw new Error('Unable to find the requested streamed terrain config')
+      }
+      const descriptorUrl = resolveAssetExportRemoteUrl(asset)
+      if (!descriptorUrl) {
+        throw new Error('流式地形配置缺少可访问的下载地址')
+      }
+      const response = await fetch(descriptorUrl, { cache: 'no-cache' })
+      if (!response.ok) {
+        throw new Error(`流式地形配置下载失败（${response.status}）`)
+      }
+      const descriptor = parseTerrainDescriptor(await response.text())
+      const placementAsset = this.ensureSceneAssetRegistered(asset, {
+        source: asset.source ?? undefined,
+      })
+      const nodeId = generateUuid()
+      const group = new THREE.Group()
+      group.name = asset.name || descriptor.name || 'Streamed Terrain'
+      const temporaryNode = {
+        id: nodeId,
+        name: group.name,
+        nodeType: 'Group',
+      } as SceneNode
+      const component = createStreamedTerrainComponentState(temporaryNode, {
+        assetId: descriptor.assetId,
+        descriptorUrl,
+        descriptor: null,
+      })
+      const node = this.addSceneNode({
+        nodeId,
+        nodeType: 'Group',
+        object: group,
+        name: group.name,
+        position: {
+          x: options.position.x,
+          y: 0,
+          z: options.position.z,
+        },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+        sourceAssetId: placementAsset.id,
+        userData: {
+          streamedTerrain: true,
+          streamedTerrainAssetId: descriptor.assetId,
+        },
+        parentId: options.parentId ?? null,
+        components: {
+          [STREAMED_TERRAIN_COMPONENT_TYPE]: component,
         },
       })
       return { asset: placementAsset, node }

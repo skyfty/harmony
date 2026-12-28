@@ -459,6 +459,15 @@ const routes: RouteRecordRaw[] = [
     },
     children: [
       {
+        name: 'StreamedTerrain',
+        path: '/resources/streamed-terrain',
+        component: () => import('#/views/resources/streamed-terrain.vue'),
+        meta: {
+          icon: 'lucide:mountain',
+          title: '流式地形',
+        },
+      },
+      {
         name: 'ResourcesIndex',
         path: '',
         component: () => import('#/views/resources/index.vue'),
