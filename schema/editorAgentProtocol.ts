@@ -702,6 +702,11 @@ export interface HarmonyPreviewPerformanceSnapshot {
     instancedMeshCount: number
     instancedInstanceCount: number
     modelInstancingEligibleNodeCount: number
+    gaussianSplatContainerCount: number
+    gaussianSplatPlaceholderCount: number
+    gaussianSplatLoadedCount: number
+    gaussianSplatErrorCount: number
+    gaussianSplatErrors: string[]
   }
   simulation: {
     playing: boolean

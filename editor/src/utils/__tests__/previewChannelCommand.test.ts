@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
   requestScenePreviewCommand,
   type ScenePreviewCommandMethod,
@@ -12,6 +12,10 @@ function createPeerChannel(): BroadcastChannel {
   return peer
 }
 
+function closePeerChannels(): void {
+  channels.splice(0).forEach((channel) => channel.close())
+}
+
 describe('Preview command channel', () => {
   beforeAll(() => {
     Object.defineProperty(globalThis, 'window', {
@@ -20,8 +24,12 @@ describe('Preview command channel', () => {
     })
   })
 
+  afterEach(() => {
+    closePeerChannels()
+  })
+
   afterAll(() => {
-    channels.forEach((channel) => channel.close())
+    closePeerChannels()
     Reflect.deleteProperty(globalThis, 'window')
   })
 
@@ -68,4 +76,5 @@ describe('Preview command channel', () => {
     await expect(requestScenePreviewCommand('preview.screenshot', {}, 1000))
       .rejects.toThrow('Preview rejected the command')
   })
+
 })

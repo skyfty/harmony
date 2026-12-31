@@ -140,9 +140,8 @@ import {
 import { resolveKinematicCharacterYawFromWorldQuaternion } from '@schema/kinematicCharacterOrientation'
 import { resolveEditorInstancedLodTarget } from '@/utils/instancedLodTarget'
 import { attachSparkRenderer, disposeSparkScene } from '@schema/sparkRuntime'
+import { HARMONY_RUNTIME_GAUSSIAN_SPLAT_RENDERER_TUNING } from '@schema/gaussianSplatRendererTuning'
 import { resolveGroundCollisionVehicleOwnerNodeId } from '@/utils/groundCollisionVehicleOwner'
-import { configureGaussianSplatRuntimeFetch } from '@schema/gaussianSplatRuntime'
-import { useAuthStore } from '@/stores/authStore'
  
 import {
 	applyMaterialOverrides,
@@ -1989,14 +1988,6 @@ const resourceAssetInfoMap = new Map<string, { name: string; bytes: number }>()
 
 const assetCacheStore = useAssetCacheStore()
 const previewSceneStore = useSceneStore()
-const previewAuthStore = useAuthStore()
-configureGaussianSplatRuntimeFetch((input, init) => {
-	const headers = new Headers(init?.headers)
-	if (previewAuthStore.authorizationHeader) {
-		headers.set('Authorization', previewAuthStore.authorizationHeader)
-	}
-	return window.fetch(input, { ...init, headers })
-})
 const proceduralLandscapeDemOrthoResolver = createProceduralLandscapeDemOrthoResolver({
 	getAsset: (assetId) => previewSceneStore.getAsset(assetId),
 	ensureAssetFile: (assetId, options) => assetCacheStore.ensureAssetFile(assetId, options),
@@ -17041,7 +17032,7 @@ function initRenderer() {
 	host.appendChild(renderer.domElement)
 
 	scene = new THREE.Scene()
-	attachSparkRenderer(scene, renderer)
+	attachSparkRenderer(scene, renderer, HARMONY_RUNTIME_GAUSSIAN_SPLAT_RENDERER_TUNING)
 	scene.background = new THREE.Color(DEFAULT_BACKGROUND_COLOR)
 	scene.environmentIntensity = SKY_ENVIRONMENT_INTENSITY
 
@@ -17885,7 +17876,7 @@ function stopAnimationLoop() {
 function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
 	disposeSparkScene(scene)
 	if (options.preservePreviewNodeMap && scene && renderer) {
-		attachSparkRenderer(scene, renderer)
+		attachSparkRenderer(scene, renderer, HARMONY_RUNTIME_GAUSSIAN_SPLAT_RENDERER_TUNING)
 	}
 	disposeSceneRenderOptimizer()
 	punchCelebrationRuntime.clear()
@@ -21770,6 +21761,11 @@ function buildPreviewPerformanceSnapshot(): HarmonyPreviewPerformanceSnapshot {
 		meshCount: 0,
 		instancedMeshCount: 0,
 		instancedInstanceCount: 0,
+		gaussianSplatContainerCount: 0,
+		gaussianSplatPlaceholderCount: 0,
+		gaussianSplatLoadedCount: 0,
+		gaussianSplatErrorCount: 0,
+		gaussianSplatErrors: [] as string[],
 	}
 	rootGroup?.traverse((object) => {
 		counts.objectCount += 1
@@ -21780,6 +21776,24 @@ function buildPreviewPerformanceSnapshot(): HarmonyPreviewPerformanceSnapshot {
 		if (mesh.isInstancedMesh === true) {
 			counts.instancedMeshCount += 1
 			counts.instancedInstanceCount += Math.max(0, Math.trunc(mesh.count ?? 0))
+		}
+		const userData = object.userData as Record<string, unknown>
+		const isGaussianSplatContainer = typeof userData.__harmonySparkSplatPlaceholder === 'boolean'
+			|| Boolean(userData.__harmonyGaussianSplatConfigAssetId)
+		if (userData.__harmonySparkSplatPlaceholder === true) {
+			counts.gaussianSplatPlaceholderCount += 1
+		}
+		if (isGaussianSplatContainer) {
+			counts.gaussianSplatContainerCount += 1
+			if (userData.__harmonyGaussianSplatConfigAssetId && userData.__harmonySparkSplatPlaceholder === false) {
+				counts.gaussianSplatLoadedCount += 1
+			}
+		}
+		if (typeof userData.__harmonyGaussianSplatError === 'string' && userData.__harmonyGaussianSplatError) {
+			counts.gaussianSplatErrorCount += 1
+			if (counts.gaussianSplatErrors.length < 8) {
+				counts.gaussianSplatErrors.push(userData.__harmonyGaussianSplatError.slice(0, 512))
+			}
 		}
 	})
 	const eligibleInstancingNodes = currentDocument

@@ -10,6 +10,7 @@
       :actor-resolution-mode="actorResolutionMode"
       :controllable-assets="controllableAssets"
       :server-asset-base-url="serverAssetBaseUrl"
+      :server-api-base-url="serverApiBaseUrl"
       :initial-punched-node-ids="initialPunchedNodeIds"
       :reward-simulation="true"
       @loaded="handleViewerLoaded"
@@ -33,7 +34,7 @@ import { computed, ref } from 'vue';
 import { onLoad, onUnload } from '@dcloudio/uni-app';
 import type { ExternalControllableAsset } from './schema/core';
 import { createPunchRecord, getPunchProgress, listControllableAssets } from './utils/miniClient';
-import { getDownloadCdnBaseUrl } from './utils/http';
+import { getApiOrigin, getDownloadCdnBaseUrl } from './utils/http';
 import SceneryViewer from './uni_modules/scenery/components/SceneryViewer.vue?async';
 import { ensureSchemaRuntime } from './uni_modules/scenery/common/schemaRuntime';
 import { useSceneLoadingCopy } from './uni_modules/scenery/composables/useSceneLoadingCopy';
@@ -48,6 +49,7 @@ const selectedVehicleIdentifier = ref<string>('');
 const controllableAssets = ref<ExternalControllableAsset[]>([]);
 const initialPunchedNodeIds = ref<string[]>([]);
 const serverAssetBaseUrl = getDownloadCdnBaseUrl();
+const serverApiBaseUrl = getApiOrigin();
 const loadError = ref<string>('');
 const pageReady = ref(false);
 const actorResolutionMode = ref<'player' | 'local-debug'>('local-debug');

@@ -169,20 +169,6 @@ function removeComponent() {
       </div>
     </v-expansion-panel-title>
     <v-expansion-panel-text>
-      <div class="splat-section">
-        <div class="splat-section__label">配置资产</div>
-        <v-text-field
-          :model-value="props.configAssetId"
-          label="配置资产 ID"
-          density="compact"
-          hide-details
-          readonly
-          persistent-placeholder
-        />
-        <div class="splat-help">由资产面板拖放指定。摆放、旋转和实例缩放统一使用节点 Transform。</div>
-      </div>
-
-      <v-divider class="my-3" />
       <v-switch
         label="覆盖外观（关闭则继承配置）"
         color="primary"
@@ -259,20 +245,6 @@ function removeComponent() {
 .gaussian-splat-panel__title {
   font-weight: 600;
   letter-spacing: 0.02em;
-}
-.splat-section {
-  display: grid;
-  gap: 0.55rem;
-  margin-bottom: 0.75rem;
-}
-.splat-section__label {
-  font-size: 0.82rem;
-  color: rgba(233, 236, 241, 0.72);
-}
-.splat-help {
-  font-size: 0.75rem;
-  line-height: 1.45;
-  color: rgba(233, 236, 241, 0.58);
 }
 .splat-grid {
   display: grid;

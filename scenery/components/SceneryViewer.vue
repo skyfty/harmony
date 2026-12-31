@@ -836,6 +836,7 @@ import { KTX2Loader as PlatformKTX2Loader } from '@minisheep/three-platform-adap
 import { installWechatWorkerShim, isWechatSharedWorkerSupported, terminateWechatSharedWorker } from '@harmony/utils/wechat-shared-worker';
 import { attachSparkRenderer, disposeSparkScene } from '@harmony/schema/sparkRuntimeFacade';
 import { configureGaussianSplatRuntimeFetch } from '@harmony/schema/gaussianSplatRuntime';
+import { HARMONY_RUNTIME_GAUSSIAN_SPLAT_RENDERER_TUNING } from '@harmony/schema/gaussianSplatRendererTuning';
 import {
   SPLAT_TIER_START_LEVEL,
   createSplatLevelState,
@@ -1823,6 +1824,7 @@ type SceneryProps = {
   multiuserIdentity?: MultiuserIdentity | null;
   nominateStateMap?: NominateExternalStateMap;
   serverAssetBaseUrl?: string;
+  serverApiBaseUrl?: string;
   initialPunchedNodeIds?: string[];
   runtimePrefabSpawns?: RuntimePrefabSpawnRequest[];
   /** Maximum rendered FPS. WeChat defaults to 30; zero disables the limit. */
@@ -2620,7 +2622,26 @@ function updateSplatAutoTune(scene: THREE.Scene): void {
   splatFpsWindowFrames = 0;
 }
 
-async function ensureSparkRendererForRoot(root: THREE.Object3D): Promise<void> {
+function sceneDocumentHasGaussianSplat(document: SceneJsonExportDocument | null | undefined): boolean {
+  const stack = [...(document?.nodes ?? [])];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node) continue;
+    const component = node.components?.gaussianSplat as { enabled?: boolean } | undefined;
+    if (component && component.enabled !== false) {
+      return true;
+    }
+    if (node.children?.length) {
+      stack.push(...node.children);
+    }
+  }
+  return false;
+}
+
+async function ensureSparkRendererForRoot(
+  root: THREE.Object3D,
+  document?: SceneJsonExportDocument | null,
+): Promise<void> {
   const scene = renderContext?.scene;
   const renderer = renderContext?.renderer;
   if (!scene || !renderer) {
@@ -2628,17 +2649,24 @@ async function ensureSparkRendererForRoot(root: THREE.Object3D): Promise<void> {
   }
   let hasSplat = false;
   root.traverse((object) => {
-    if (object.userData?.__harmonySparkSplat === true) {
+    if (
+      object.userData?.__harmonySparkSplat === true
+      || object.userData?.__harmonySparkSplatPlaceholder === true
+      || object.userData?.__harmonyGaussianSplatConfigAssetId
+    ) {
       hasSplat = true;
     }
   });
-  if (!hasSplat) {
+  const documentHasSplat = sceneDocumentHasGaussianSplat(document);
+  if (!hasSplat && !documentHasSplat) {
     return;
   }
   await attachSparkRenderer(
     scene,
     renderer,
-    isMiniProgramRuntime ? resolveSplatTuning(SPLAT_TIER_START_LEVEL.balanced) : undefined,
+    isMiniProgramRuntime
+      ? resolveSplatTuning(SPLAT_TIER_START_LEVEL.balanced)
+      : HARMONY_RUNTIME_GAUSSIAN_SPLAT_RENDERER_TUNING,
   );
   configureSplatRuntimeForScene(scene, activeDeviceAdaptationProfile?.quality ?? null);
 }
@@ -2696,6 +2724,29 @@ function handleDebugOverlayTap(): void {
   debugMode.value = debugMode.value === 'full' ? 'fps' : 'full';
 }
 
+function resolvePublicGaussianSplatAssetUrl(value: unknown, downloadBaseUrl?: string): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+    }
+    const base = downloadBaseUrl?.trim().replace(/\/+$/, '');
+    if (base) {
+      const uploadsMarker = '/uploads/';
+      const uploadsIndex = parsed.pathname.indexOf(uploadsMarker);
+      if (uploadsIndex >= 0) {
+        return `${base}${parsed.pathname.slice(uploadsIndex + uploadsMarker.length - 1)}${parsed.search}${parsed.hash}`;
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 const materialTextureCache = new Map<string, THREE.Texture>();
 const pendingMaterialTextureRequests = new Map<string, Promise<THREE.Texture | null>>();
 
@@ -2704,18 +2755,44 @@ function ensureResourceCache(
   document: SceneJsonExportDocument,
   options: SceneGraphBuildOptions,
 ): ResourceCache {
-  configureGaussianSplatRuntimeFetch((input, init) => {
-    const raw = typeof input === 'string'
-      ? input
-      : 'url' in input
-        ? input.url
-        : input.toString();
-    const base = props.serverAssetBaseUrl?.trim();
-    const resolved = raw.startsWith('/') && base
-      ? new URL(raw, base).toString()
-      : raw;
-    return fetch(resolved, init);
-  });
+  configureGaussianSplatRuntimeFetch(
+    (input, init) => {
+      const raw = typeof input === 'string'
+        ? input
+        : 'url' in input
+          ? input.url
+          : input.toString();
+      const isApiRequest = raw.startsWith('/api/');
+      const apiBase = props.serverApiBaseUrl?.trim() || props.serverAssetBaseUrl?.trim();
+      const resolved = isApiRequest && apiBase
+        ? new URL(raw, apiBase).toString()
+        : raw;
+      return fetch(resolved, init);
+    },
+    {
+      resolvePublicConfigUrl: (assetId) => {
+        const registryEntry = document.assetRegistry?.[assetId];
+        if (registryEntry?.sourceType === 'server') {
+          const base = props.serverAssetBaseUrl?.trim().replace(/\/+$/, '');
+          if (base && typeof registryEntry.fileKey === 'string' && registryEntry.fileKey) {
+            return `${base}/${registryEntry.fileKey.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')}`;
+          }
+          return typeof registryEntry.resolvedUrl === 'string' && registryEntry.resolvedUrl
+            ? resolvePublicGaussianSplatAssetUrl(registryEntry.resolvedUrl, base)
+            : null;
+        }
+        if (registryEntry?.sourceType === 'url') {
+          return resolvePublicGaussianSplatAssetUrl(registryEntry.url, props.serverAssetBaseUrl);
+        }
+        const summaryUrl = document.resourceSummary?.assets
+          ?.find((entry) => entry.assetId === assetId)
+          ?.downloadUrl;
+        return summaryUrl
+          ? resolvePublicGaussianSplatAssetUrl(summaryUrl, props.serverAssetBaseUrl)
+          : null;
+      },
+    },
+  );
   if (!sharedResourceCache) {
     sharedResourceCache = new ResourceCache(document, options, sceneAssetLoader);
   } else {
@@ -29722,7 +29799,7 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
   if (graph.warnings.length) {
     graph.warnings.forEach((message) => appendSceneInitWarning(message));
   }
-  await ensureSparkRendererForRoot(graph.root);
+  await ensureSparkRendererForRoot(graph.root, currentDocument);
   if (token !== initializeToken) {
     disposeObject(graph.root);
     return;

@@ -5,6 +5,9 @@ import router from './router'
 import vuetify from './utils/vuetify'
 import { createPersistedStatePlugin } from './utils/piniaPersist'
 import { useAuthStore } from '@/stores/authStore'
+import { useSceneStore } from '@/stores/sceneStore'
+import { configureGaussianSplatRuntimeFetch } from '@schema/gaussianSplatRuntime'
+import { createEditorGaussianSplatRuntimeFetch } from '@/utils/gaussianSplatRuntimeFetch'
 import './style.css'
 import VueViewer from 'v-viewer'
 import 'viewerjs/dist/viewer.css'
@@ -45,7 +48,12 @@ configureScenerySharedWorkers()
 	app.use(VueViewer)
 
 	const authStore = useAuthStore(pinia)
+	const sceneStore = useSceneStore(pinia)
 	await authStore.initialize()
+	configureGaussianSplatRuntimeFetch(
+		createEditorGaussianSplatRuntimeFetch({}),
+		{ resolvePublicConfigUrl: (assetId) => sceneStore.getAsset(assetId)?.downloadUrl },
+	)
 
 
 	// Disable browser right-click context menu everywhere inside the editor

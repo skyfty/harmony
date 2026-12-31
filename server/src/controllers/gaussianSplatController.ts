@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import {
   access,
@@ -38,7 +38,6 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000
 const DEFAULT_CHUNK_SIZE = 8 * 1024 * 1024
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024 * 1024
 const RAD_HEADER_WINDOW = 1024 * 1024
-const SIGNED_URL_BUCKET_MS = 24 * 60 * 60 * 1000
 
 interface GaussianSplatSession {
   id: string
@@ -225,61 +224,16 @@ export async function markGaussianSplatPublic(configAssetId: string): Promise<vo
   }
 }
 
-function signaturePayload(configAssetId: string, relativeStoragePath: string, expires: number): string {
-  return `${configAssetId}\n${relativeStoragePath}\n${expires}`
-}
-
-function signStoragePath(configAssetId: string, relativeStoragePath: string, expires: number): string {
-  return createHmac('sha256', appConfig.jwtSecret)
-    .update(signaturePayload(configAssetId, relativeStoragePath, expires))
-    .digest('hex')
-}
-
-function signedPublicUrl(configAssetId: string, relativeStoragePath: string, publicAsset: boolean): string {
-  const url = publicAssetUrl(relativeStoragePath)
-  if (publicAsset) return url
-  // Stable within a UTC day so an Editor reload reuses immutable browser
-  // range blocks; the URL remains valid for between 24 and 48 hours.
-  const expires = Math.floor(Date.now() / SIGNED_URL_BUCKET_MS) * SIGNED_URL_BUCKET_MS
-    + SIGNED_URL_BUCKET_MS * 2
-  const signature = signStoragePath(configAssetId, relativeStoragePath, expires)
-  return `${url}?expires=${expires}&signature=${signature}`
-}
-
 /**
- * Called by the static file handler before serving any splat blob. Public
- * assets are permanent; private assets require a path-bound signed URL.
+ * Called by the static file handler before serving a splat blob. Gaussian
+ * configuration and RAD files are ordinary public CDN assets.
  */
 export async function authorizeGaussianSplatBlobRequest(
   relativeStoragePath: string,
-  query: URLSearchParams,
+  _query: URLSearchParams,
 ): Promise<boolean> {
   const normalized = relativeStoragePath.replace(/\\/g, '/').replace(/^\/+/, '')
-  const match = /^splats\/assets\/([0-9a-f]{24})\//i.exec(normalized)
-  if (!match) {
-    return normalized.startsWith('splats/covers/')
-  }
-  // Configuration JSON contains no splat payload and is needed by the normal
-  // Editor asset/package pipeline. The large source revisions remain guarded.
-  if (/\/config\.gsplat\.json$/i.test(normalized)) {
-    return true
-  }
-  const configAssetId = match[1]!
-  try {
-    await access(storageMarker(configAssetId))
-    return true
-  } catch {
-    // Private assets fall through to signed URL validation.
-  }
-  const expires = Number(query.get('expires'))
-  const supplied = query.get('signature') ?? ''
-  if (!Number.isSafeInteger(expires) || expires < Date.now() || !/^[0-9a-f]{64}$/i.test(supplied)) {
-    return false
-  }
-  const expected = signStoragePath(configAssetId, normalized, expires)
-  const expectedBytes = Buffer.from(expected, 'hex')
-  const suppliedBytes = Buffer.from(supplied, 'hex')
-  return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes)
+  return normalized.startsWith(`${GAUSSIAN_SPLAT_ROOT}/`)
 }
 
 export async function createGaussianSplatUpload(ctx: Context): Promise<void> {
@@ -486,7 +440,8 @@ export async function completeGaussianSplatUpload(ctx: Context): Promise<void> {
   })
 
   const category = await ensureDefaultSplatCategory()
-  const isPublic = existingSplat?.public === true
+  // Gaussian splat configs and RAD content are always public CDN assets.
+  const isPublic = true
   const metadata: GaussianSplatAssetMetadata = {
     gaussianSplat: {
       sourceAssetId: session.sourceAssetId,
@@ -631,31 +586,20 @@ export async function uploadGaussianSplatCover(ctx: Context): Promise<void> {
   ctx.body = { thumbnailUrl: asset.thumbnailUrl }
 }
 
-function hasResourceRead(ctx: Context): boolean {
-  const permissions = ctx.state.user?.permissions
-  return Array.isArray(permissions) && permissions.includes('resource:read')
-}
-
 export async function getGaussianSplatManifest(ctx: Context): Promise<void> {
   const asset = await findConfigAsset(ctx.params.id, { includeDeleted: true })
   if (!asset) ctx.throw(404, '高斯泼溅资产不存在')
   const metadata = readAssetMetadata(asset)
-  if (asset.isDeleted && !metadata.public) {
-    ctx.throw(404, '高斯泼溅资产不存在')
-  }
-  if (!metadata.public && !hasResourceRead(ctx)) {
-    ctx.throw(401, '该高斯泼溅资产尚未公开')
-  }
   const configKey = asset.fileKey
   const manifest: GaussianSplatManifest = {
     assetId: asset._id.toString(),
     configAssetId: asset._id.toString(),
     configRevision: metadata.configRevision,
-    configUrl: signedPublicUrl(asset._id.toString(), configKey, metadata.public),
-    contentUrl: signedPublicUrl(asset._id.toString(), metadata.fileKey, metadata.public),
+    configUrl: publicAssetUrl(configKey),
+    contentUrl: publicAssetUrl(metadata.fileKey),
     contentRevision: metadata.contentRevision,
   }
-  ctx.set('Cache-Control', metadata.public ? 'no-cache' : 'private, no-store')
+  ctx.set('Cache-Control', 'public, max-age=300')
   ctx.body = manifest
 }
 

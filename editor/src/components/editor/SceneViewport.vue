@@ -183,6 +183,7 @@ import {
 import { flush as flushInstancedBounds, hasPending as instancedBoundsHasPending } from '@schema/instancedBoundsTracker'
 import { loadObjectFromFile } from '@schema/assetImport'
 import { attachSparkRenderer, createPagedRadSplatFromUrl, disposeSparkScene } from '@schema/sparkRuntime'
+import { HARMONY_EDITOR_GAUSSIAN_SPLAT_RENDERER_TUNING } from '@schema/gaussianSplatRendererTuning'
 import { attachTerrainTextureStreamFromUrl, updateAttachedTerrainTextureStreams } from '@schema/terrainTextureStream'
 import { loadTextureFromFile } from '@/utils/textureAsset'
 import { createInstancedBvhFrustumCuller } from '@schema/instancedBvhFrustumCuller'
@@ -18460,7 +18461,7 @@ function initScene() {
   renderer.toneMappingExposure = 1
 
   scene = new THREE.Scene()
-  attachSparkRenderer(scene, renderer)
+  attachSparkRenderer(scene, renderer, HARMONY_EDITOR_GAUSSIAN_SPLAT_RENDERER_TUNING)
   scene.background = new THREE.Color(DEFAULT_BACKGROUND_COLOR)
   scene.fog = null
 

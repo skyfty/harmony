@@ -76,21 +76,11 @@ try {
   assert.equal(sourceAsset?.type, 'gaussian-splat')
   assert.equal(sourceAsset?.assetRole, 'dependant')
 
-  const privateManifest = context({ params: { id: result.assetId } })
-  await assert.rejects(() => controller.getGaussianSplatManifest(privateManifest as never), /尚未公开/)
-  const signedManifest = context({ params: { id: result.assetId }, permissions: ['resource:read'] })
-  await controller.getGaussianSplatManifest(signedManifest as never)
-  const manifest = signedManifest.body as { contentUrl: string }
-  const contentUrl = new URL(manifest.contentUrl)
-  assert.equal(await controller.authorizeGaussianSplatBlobRequest(
-    metadata.gaussianSplat.fileKey,
-    contentUrl.searchParams,
-  ), true)
-
-  await controller.markGaussianSplatPublic(result.assetId)
   const publicManifest = context({ params: { id: result.assetId } })
   await controller.getGaussianSplatManifest(publicManifest as never)
-  assert.doesNotMatch((publicManifest.body as { contentUrl: string }).contentUrl, /signature=/)
+  const manifest = publicManifest.body as { configUrl: string; contentUrl: string }
+  assert.doesNotMatch(manifest.configUrl, /signature=/)
+  assert.doesNotMatch(manifest.contentUrl, /signature=/)
   assert.equal(await controller.authorizeGaussianSplatBlobRequest(
     metadata.gaussianSplat.fileKey,
     new URLSearchParams(),
