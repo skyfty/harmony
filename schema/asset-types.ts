@@ -12,6 +12,8 @@ const AssetTypesList = [
   'video',
   'mesh',
   'behavior',
+  'gaussian-splat',
+  'gaussian-splat-config',
 ] as const
 
 export type AssetType = (typeof AssetTypesList)[number]

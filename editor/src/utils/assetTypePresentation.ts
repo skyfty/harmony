@@ -102,6 +102,18 @@ const ASSET_TYPE_PRESENTATIONS: Record<ProjectAsset['type'], AssetTypePresentati
     icon: 'mdi-script-text-outline',
     color: '#78909C',
   },
+  'gaussian-splat': {
+    label: 'Gaussian Splat Source',
+    shortLabel: 'RAD',
+    icon: 'mdi-cube-scan',
+    color: '#7E57C2',
+  },
+  'gaussian-splat-config': {
+    label: 'Gaussian Splat',
+    shortLabel: 'SPLAT',
+    icon: 'mdi-cube-scan',
+    color: '#7E57C2',
+  },
 }
 
 const PRESET_TYPE_PRESENTATIONS: Record<PresetAssetKind, AssetTypePresentation> = {

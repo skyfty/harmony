@@ -1166,6 +1166,10 @@ function refreshGallery() {
 
 function handleAssetDragStart(event: DragEvent, asset: ProjectAsset) {
   const preparedAsset = prepareAssetForOperations(asset)
+  if (preparedAsset.type === 'gaussian-splat') {
+    event.preventDefault()
+    return
+  }
   if (isLegacyTerrainDemPackAsset(preparedAsset)) {
     event.preventDefault()
     return
@@ -2568,6 +2572,8 @@ const DEFAULT_PREVIEW_COLORS: Record<ProjectAsset['type'], string> = {
   hdri: '#0097A7',
   lod: '#CCCCCC',
   dice: '#8D99AE',
+  'gaussian-splat': '#7E57C2',
+  'gaussian-splat-config': '#7E57C2',
 }
 
 function resolvePreviewColor(type: ProjectAsset['type']): string {
@@ -2705,6 +2711,9 @@ async function importLocalFile(
     onPhase?: (phase: DropImportStage) => void
   } = {},
 ): Promise<DropImportOutcome> {
+  if (/\.rad(?:$|[?#])/i.test(file.name) || file.type.toLowerCase().includes('sparkjs.rad')) {
+    throw new Error('Editor 不再导入 .rad。请由管理员在 Admin 的“上传高斯泼溅”中入库，再从资产面板拖放生成配置资产。')
+  }
   const type = options.type ?? inferAssetType({ mimeType: file.type ?? null, nameOrUrl: file.name ?? null, fallbackType: 'file' })
   const fallbackName = options.displayName ?? (file.name && file.name.trim().length ? file.name : 'Dropped Asset')
   const assetId = await computeBlobHash(file)
@@ -2846,6 +2855,9 @@ async function importDataUrlAsset(dataUrl: string): Promise<DropImportOutcome> {
 
 function importRemoteAssetFromUrl(url: string): DropImportOutcome {
   const normalizedUrl = normalizeRemoteUrl(url)
+  if (/\.rad(?:[?#]|$)/i.test(normalizedUrl)) {
+    throw new Error('不允许从 URL 导入 .rad。请由管理员在 Admin 上传并由配置资产引用。')
+  }
   const existing = sceneStore.getAsset(normalizedUrl)
   if (existing) {
     return { asset: existing, isNew: false }

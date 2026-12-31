@@ -1,6 +1,9 @@
 // #ifdef MP-WEIXIN
 import '@minisheep/mini-program-polyfill-core/wechat-polyfill';
 // import '@minisheep/mini-program-polyfill-core/xml-addon'; // if the project needs DOMParser support later, import it here
+import { installMiniProgramPolyfillGuards } from '@harmony/utils/miniProgramPolyfillGuards';
+
+installMiniProgramPolyfillGuards();
 // #endif
 import { createSSRApp } from 'vue';
 import App from './App.vue';

@@ -139,7 +139,10 @@ import {
 } from '@harmony/physics-core'
 import { resolveKinematicCharacterYawFromWorldQuaternion } from '@schema/kinematicCharacterOrientation'
 import { resolveEditorInstancedLodTarget } from '@/utils/instancedLodTarget'
+import { attachSparkRenderer, disposeSparkScene } from '@schema/sparkRuntime'
 import { resolveGroundCollisionVehicleOwnerNodeId } from '@/utils/groundCollisionVehicleOwner'
+import { configureGaussianSplatRuntimeFetch } from '@schema/gaussianSplatRuntime'
+import { useAuthStore } from '@/stores/authStore'
  
 import {
 	applyMaterialOverrides,
@@ -386,6 +389,7 @@ import {
 	animationComponentDefinition,
 	skinComponentDefinition,
 	generalMeshComponentDefinition,
+	gaussianSplatComponentDefinition,
 	houseRigComponentDefinition,
 	proceduralLandscapeComponentDefinition,
 	landscapeExclusionZoneComponentDefinition,
@@ -1985,6 +1989,14 @@ const resourceAssetInfoMap = new Map<string, { name: string; bytes: number }>()
 
 const assetCacheStore = useAssetCacheStore()
 const previewSceneStore = useSceneStore()
+const previewAuthStore = useAuthStore()
+configureGaussianSplatRuntimeFetch((input, init) => {
+	const headers = new Headers(init?.headers)
+	if (previewAuthStore.authorizationHeader) {
+		headers.set('Authorization', previewAuthStore.authorizationHeader)
+	}
+	return window.fetch(input, { ...init, headers })
+})
 const proceduralLandscapeDemOrthoResolver = createProceduralLandscapeDemOrthoResolver({
 	getAsset: (assetId) => previewSceneStore.getAsset(assetId),
 	ensureAssetFile: (assetId, options) => assetCacheStore.ensureAssetFile(assetId, options),
@@ -2311,6 +2323,7 @@ previewComponentManager.registerDefinition(nominateComponentDefinition)
 previewComponentManager.registerDefinition(preloadableComponentDefinition)
 previewComponentManager.registerDefinition(onlineComponentDefinition)
 previewComponentManager.registerDefinition(generalMeshComponentDefinition)
+previewComponentManager.registerDefinition(gaussianSplatComponentDefinition)
 previewComponentManager.registerDefinition(houseRigComponentDefinition)
 previewComponentManager.registerDefinition(proceduralLandscapeComponentDefinition)
 previewComponentManager.registerDefinition(landscapeExclusionZoneComponentDefinition)
@@ -17028,6 +17041,7 @@ function initRenderer() {
 	host.appendChild(renderer.domElement)
 
 	scene = new THREE.Scene()
+	attachSparkRenderer(scene, renderer)
 	scene.background = new THREE.Color(DEFAULT_BACKGROUND_COLOR)
 	scene.environmentIntensity = SKY_ENVIRONMENT_INTENSITY
 
@@ -17869,6 +17883,10 @@ function stopAnimationLoop() {
 }
 
 function disposeScene(options: { preservePreviewNodeMap?: boolean } = {}) {
+	disposeSparkScene(scene)
+	if (options.preservePreviewNodeMap && scene && renderer) {
+		attachSparkRenderer(scene, renderer)
+	}
 	disposeSceneRenderOptimizer()
 	punchCelebrationRuntime.clear()
 	resetExternalAnimationAssetCache()

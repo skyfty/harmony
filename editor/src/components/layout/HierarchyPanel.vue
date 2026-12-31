@@ -1063,6 +1063,21 @@ async function ensureModelAssetCached(asset: ProjectAsset): Promise<void> {
 async function handleAssetDropOnNode(asset: ProjectAsset, targetId: string): Promise<void> {
   let resolvedParentId: string | null = null
   try {
+    if (asset.type === 'gaussian-splat-config') {
+      const parentId = resolveAssetDropParentId(targetId)
+      if (!parentId) return
+      sceneStore.ensureSceneAssetRegistered(asset)
+      const node = sceneStore.createGaussianSplatNode({
+        configAssetId: asset.id,
+        name: asset.name,
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+        parentId,
+      })
+      if (node) sceneStore.setGroupExpanded(parentId, true, { captureHistory: false })
+      return
+    }
     if (asset.type === 'prefab') {
       // Prefab instances must always be created under the scene root.
       // Keep the inferred world position by spawning near the target (or its group parent) in world space.
@@ -1122,6 +1137,18 @@ async function handleAssetDropOnNode(asset: ProjectAsset, targetId: string): Pro
 
 async function handleAssetDropOnRoot(asset: ProjectAsset): Promise<void> {
   try {
+    if (asset.type === 'gaussian-splat-config') {
+      sceneStore.ensureSceneAssetRegistered(asset)
+      sceneStore.createGaussianSplatNode({
+        configAssetId: asset.id,
+        name: asset.name,
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+        parentId: null,
+      })
+      return
+    }
     if (asset.type === 'prefab') {
       await sceneStore.spawnPrefabWithPlaceholder(asset.id, null)
       return

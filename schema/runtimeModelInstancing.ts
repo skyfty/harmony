@@ -7,6 +7,15 @@ import { PROCEDURAL_LANDSCAPE_COMPONENT_TYPE } from './components/definitions/pr
 import { VEHICLE_COMPONENT_TYPE } from './components/definitions/vehicleComponent'
 import { clampSceneNodeInstanceLayout, resolveInstanceLayoutTemplateAssetId } from './instanceLayout'
 
+const directRenderAssetIds = new Set<string>()
+
+/** RAD splats are Object3D sources and cannot be represented by InstancedMesh handles. */
+export function markRuntimeDirectRenderAsset(assetId: string): void {
+  if (assetId) {
+    directRenderAssetIds.add(assetId)
+  }
+}
+
 const FORCE_REAL_MODEL_INSTANCING = Symbol('harmony.forceRealModelInstancing')
 
 type RuntimeModelInstancingPolicyNode = SceneNode & {
@@ -112,6 +121,12 @@ export function canNodeUseRuntimeModelInstancing(node: SceneNode | null | undefi
     return false
   }
   if ((node as RuntimeModelInstancingPolicyNode)[FORCE_REAL_MODEL_INSTANCING] === true) {
+    return false
+  }
+  if (typeof node.sourceAssetId === 'string' && (
+    directRenderAssetIds.has(node.sourceAssetId.trim())
+    || /\.rad(?:[?#]|$)/i.test(node.sourceAssetId.trim())
+  )) {
     return false
   }
 

@@ -113,6 +113,131 @@ export interface BulkUpdateAssetsPayload {
   tagIds?: string[];
 }
 
+export interface GaussianSplatTuple3 extends Array<number> {
+  0: number;
+  1: number;
+  2: number;
+  length: 3;
+}
+
+export interface GaussianSplatRenderSettings {
+  appearance: {
+    brightness: number;
+    opacity: number;
+    tint: GaussianSplatTuple3;
+  };
+  clip: {
+    enabled: boolean;
+    max: GaussianSplatTuple3;
+    min: GaussianSplatTuple3;
+  };
+  performance: {
+    lod: number | undefined;
+    maxGaussians: number | undefined;
+    quality: 'auto' | 'high' | 'low' | 'medium' | 'ultra';
+  };
+}
+
+export interface GaussianSplatConfigPayload {
+  defaults: GaussianSplatRenderSettings;
+  normalization: {
+    originOffset: GaussianSplatTuple3;
+    sourceForward: '+X' | '+Y' | '+Z' | '-X' | '-Y' | '-Z';
+    sourceUp: '+X' | '+Y' | '+Z' | '-X' | '-Y' | '-Z';
+    unitScale: number;
+  };
+}
+
+export interface GaussianSplatUploadSession {
+  byteLength: number;
+  chunkSize: number;
+  expiresAt: string;
+  receivedBytes: number;
+  uploadId: string;
+}
+
+export interface GaussianSplatConfigStatus {
+  assetId: string;
+  config: GaussianSplatConfigPayload & { source: { filename: string }; technical: Record<string, unknown> };
+  public: boolean;
+  thumbnailUrl: null | string;
+}
+
+export async function createGaussianSplatUploadApi(payload: {
+  byteLength: number;
+  filename: string;
+  name: string;
+  replaceConfigAssetId?: string;
+}) {
+  return requestClient.post<GaussianSplatUploadSession>(
+    '/admin/resources/gaussian-splats/uploads',
+    payload,
+  );
+}
+
+export async function getGaussianSplatUploadApi(uploadId: string) {
+  return requestClient.get<GaussianSplatUploadSession>(
+    `/admin/resources/gaussian-splats/uploads/${encodeURIComponent(uploadId)}`,
+  );
+}
+
+export async function uploadGaussianSplatChunkApi(
+  uploadId: string,
+  index: number,
+  chunk: Blob,
+) {
+  return requestClient.put<{
+    byteLength: number;
+    complete?: boolean;
+    receivedBytes: number;
+  }>(
+    `/admin/resources/gaussian-splats/uploads/${encodeURIComponent(uploadId)}/chunks/${index}`,
+    chunk,
+    {
+      headers: { 'Content-Type': 'application/octet-stream' },
+      timeout: 0,
+    },
+  );
+}
+
+export async function completeGaussianSplatUploadApi(uploadId: string) {
+  return requestClient.post<{
+    assetId: string;
+    contentRevision: string;
+    manifestUrl: string;
+    sourceAssetId: string;
+  }>(
+    `/admin/resources/gaussian-splats/uploads/${encodeURIComponent(uploadId)}/complete`,
+    undefined,
+    { timeout: 0 },
+  );
+}
+
+export async function getGaussianSplatConfigApi(assetId: string) {
+  return requestClient.get<GaussianSplatConfigStatus>(
+    `/admin/resources/gaussian-splats/${encodeURIComponent(assetId)}/status`,
+  );
+}
+
+export async function updateGaussianSplatConfigApi(
+  assetId: string,
+  payload: GaussianSplatConfigPayload,
+) {
+  return requestClient.put(
+    `/admin/resources/gaussian-splats/${encodeURIComponent(assetId)}/config`,
+    payload,
+  );
+}
+
+export async function uploadGaussianSplatCoverApi(assetId: string, cover: File) {
+  const formData = new FormData();
+  formData.append('cover', cover);
+  return requestClient.post<{ thumbnailUrl: string }>(
+    `/admin/resources/gaussian-splats/${encodeURIComponent(assetId)}/cover`,
+    formData,
+  );
+}
+
 export interface ResourceCategoryTreeItem {
   children: ResourceCategoryTreeItem[];
   createdAt: string;

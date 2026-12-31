@@ -15,6 +15,7 @@ import {
   type SceneNode,
   type SceneNodeComponentState,
 } from '@harmony/schema/core'
+import { markGaussianSplatPublic } from '@/controllers/gaussianSplatController'
 
 export type { UploadedFilePayload } from '@/services/uploadStorageService'
 
@@ -74,6 +75,26 @@ type ParsedScenePackageMetadata = {
   checkpointTotal: number
   metadata: Record<string, unknown> | null
   multiuser: ScenePackageMultiuserSummary | null
+  gaussianSplatAssetIds: string[]
+}
+
+function collectGaussianSplatAssetIds(documents: Array<{ document: SceneJsonExportDocument }>): string[] {
+  const assetIds = new Set<string>()
+  const visitNode = (node: SceneNode | null | undefined) => {
+    if (!node) return
+    const component = node.components?.gaussianSplat as
+      | SceneNodeComponentState<{ configAssetId?: unknown }>
+      | undefined
+    if (component && component.enabled !== false) {
+      const assetId = typeof component.props?.configAssetId === 'string'
+        ? component.props.configAssetId.trim()
+        : ''
+      if (Types.ObjectId.isValid(assetId)) assetIds.add(assetId)
+    }
+    node.children?.forEach(visitNode)
+  }
+  documents.forEach(({ document }) => document.nodes?.forEach(visitNode))
+  return [...assetIds]
 }
 
 export type ScenePackageMultiuserSceneSummary = {
@@ -348,7 +369,7 @@ async function parseScenePackageMetadataFromSceneFile(file: UploadedFilePayload)
   try {
     const sourcePath = file.filepath
     if (!sourcePath) {
-      return { checkpointTotal: 0, metadata: null, multiuser: null }
+      return { checkpointTotal: 0, metadata: null, multiuser: null, gaussianSplatAssetIds: [] }
     }
     const zipBytes = await fs.readFile(sourcePath)
     const pkg = unzipScenePackage(zipBytes)
@@ -369,10 +390,20 @@ async function parseScenePackageMetadataFromSceneFile(file: UploadedFilePayload)
     if (mergedMetadata) {
       mergedMetadata.multiuser = multiuser
     } else if (multiuser) {
-      return { checkpointTotal, metadata: { multiuser }, multiuser }
+      return {
+        checkpointTotal,
+        metadata: { multiuser },
+        multiuser,
+        gaussianSplatAssetIds: collectGaussianSplatAssetIds(sceneDocuments),
+      }
     }
     if (metadata) {
-      return { checkpointTotal, metadata: mergedMetadata, multiuser }
+      return {
+        checkpointTotal,
+        metadata: mergedMetadata,
+        multiuser,
+        gaussianSplatAssetIds: collectGaussianSplatAssetIds(sceneDocuments),
+      }
     }
     try {
       const manifestRaw = deserializeScenePackageManifest(readBinaryFileFromScenePackage(pkg, 'manifest.bin'))
@@ -380,12 +411,22 @@ async function parseScenePackageMetadataFromSceneFile(file: UploadedFilePayload)
       if (fallbackMetadata) {
         fallbackMetadata.multiuser = multiuser
       }
-      return { checkpointTotal, metadata: fallbackMetadata, multiuser }
+      return {
+        checkpointTotal,
+        metadata: fallbackMetadata,
+        multiuser,
+        gaussianSplatAssetIds: collectGaussianSplatAssetIds(sceneDocuments),
+      }
     } catch {
-      return { checkpointTotal, metadata: multiuser ? { multiuser } : null, multiuser }
+      return {
+        checkpointTotal,
+        metadata: multiuser ? { multiuser } : null,
+        multiuser,
+        gaussianSplatAssetIds: collectGaussianSplatAssetIds(sceneDocuments),
+      }
     }
   } catch {
-    return { checkpointTotal: 0, metadata: null, multiuser: null }
+    return { checkpointTotal: 0, metadata: null, multiuser: null, gaussianSplatAssetIds: [] }
   }
 }
 
@@ -526,6 +567,15 @@ export async function createScene(payload: SceneCreatePayload): Promise<SceneDat
       publishedBy: new Types.ObjectId(payload.publishedBy),
       publishedByType: payload.publishedByType,
     })
+    await Promise.all(
+      packageMetadata.gaussianSplatAssetIds.map(async (assetId) => {
+        try {
+          await markGaussianSplatPublic(assetId)
+        } catch (error) {
+          console.warn('[SceneService] Failed to publish Gaussian splat dependency', assetId, error)
+        }
+      }),
+    )
     return await mapSceneDocument(created.toObject() as SceneDocLike)
   } catch (error) {
     await deleteSceneFile(stored.fileUploadId, stored.fileKey)
@@ -561,6 +611,17 @@ export async function updateScene(id: string, payload: SceneUpdatePayload): Prom
   }
   try {
     await scene.save()
+    if (newPackageMetadata) {
+      await Promise.all(
+        newPackageMetadata.gaussianSplatAssetIds.map(async (assetId) => {
+          try {
+            await markGaussianSplatPublic(assetId)
+          } catch (error) {
+            console.warn('[SceneService] Failed to publish Gaussian splat dependency', assetId, error)
+          }
+        }),
+      )
+    }
   } catch (error) {
     if (newFile) {
       await deleteSceneFile(newFile.fileUploadId, newFile.fileKey)

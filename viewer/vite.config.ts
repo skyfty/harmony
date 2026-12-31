@@ -4,7 +4,7 @@ import { defineConfig, type PluginOption } from 'vite';
 import uni from '@dcloudio/vite-plugin-uni';
 import bundleOptimizer from '@uni-ku/bundle-optimizer';
 import threePlatformAdapter from '@minisheep/three-platform-adapter/plugin';
-import { emitMpWorkerAssetPlugin, emitMpWorkerBundlePlugin, toCustomChunkPlugin } from '@harmony/tools/vite';
+import { emitMpWorkerAssetPlugin, emitMpWorkerBundlePlugin, sparkWasmExternalPlugin, toCustomChunkPlugin } from '@harmony/tools/vite';
 import glsl from 'vite-plugin-glsl';
 import { visualizer } from 'rollup-plugin-visualizer';
 import {
@@ -49,6 +49,7 @@ const rawVueRuntimeAlias = isMp
 const repoRootPath = fileURLToPath(new URL('..', import.meta.url)).replaceAll('\\', '/');
 const scenerySourcePath = fileURLToPath(new URL('../scenery', import.meta.url)).replaceAll('\\', '/');
 const schemaSourcePath = fileURLToPath(new URL('../schema', import.meta.url)).replaceAll('\\', '/');
+const sparkModulePath = fileURLToPath(new URL('../schema/node_modules/@sparkjsdev/spark/dist/spark.module.js', import.meta.url)).replaceAll('\\', '/');
 const physicsCoreSourcePath = fileURLToPath(new URL('../physics-core/src', import.meta.url)).replaceAll('\\', '/');
 const sceneryPhysicsBridgeSourcePath = fileURLToPath(new URL('../physics-bridge/src', import.meta.url)).replaceAll('\\', '/');
 const utilsSrcPath = fileURLToPath(new URL('../utils/src', import.meta.url)).replaceAll('\\', '/');
@@ -143,6 +144,14 @@ function resolveManualChunk(id: string): string | undefined {
   }
 
   const normalizedId = id.replaceAll('\\', '/');
+  if (
+    normalizedId.includes('@sparkjsdev/spark')
+    || normalizedId.includes('@sparkjsdev_spark')
+    || normalizedId.includes('/sparkRuntime.ts')
+    || normalizedId.includes('/sparkRuntimeMiniEntry.ts')
+  ) {
+    return 'pages/spark/chunks/spark';
+  }
   if (isScenerySchemaAggregatorVirtualId(normalizedId)) {
     return scenerySchemaChunk;
   }
@@ -304,6 +313,12 @@ export default defineConfig({
       '@minisheep/three-platform-adapter',
     ],
     alias: [
+      {
+        find: '@harmony/schema/sparkRuntimeMiniEntry',
+        replacement: useWorkspaceSourceForH5
+          ? `${schemaSourcePath}/sparkRuntime.ts`
+          : fileURLToPath(new URL('./src/pages/spark/sparkRuntime.ts', import.meta.url)),
+      },
       { find: /^@harmony\/schema-source$/, replacement: `${schemaSourcePath}/index.ts` },
       { find: /^@harmony\/schema-source\/(.*)$/, replacement: `${schemaSourcePath}/$1` },
       { find: /^@harmony\/schema$/, replacement: 'virtual:harmony-scenery-schema-runtime' },
@@ -434,6 +449,10 @@ export default defineConfig({
         'pages/scenery-schema/chunks/schema': [
           '**/pages/scenery/schema/**',
         ],
+        'pages/spark/chunks/spark': [
+          '**/pages/scenery/schema/sparkRuntime.ts',
+          '**/@sparkjsdev/spark/**',
+        ],
         'common/vendor': [
           '**/node_modules/vue/**',
           '**/node_modules/@vue/**',
@@ -461,6 +480,16 @@ export default defineConfig({
         },
       },
     }),
+    ...(isMp
+      ? [
+          sparkWasmExternalPlugin({
+            sparkModulePath,
+            wasmAssetFileName: 'pages/spark/spark_rs_bg.wasm',
+            workerAssetFileName: 'pages/scenery/workers/spark.worker.js',
+          }),
+        ]
+      : []),
+    emitMpWorkerBundlePlugin({ enabled: isMp }),
     emitMpWorkerAssetPlugin({
       sourceChunkName: 'instancedLodCulling.worker',
       fileName: 'pages/scenery/workers/instancedLodCulling.worker.js',

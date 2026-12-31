@@ -93,7 +93,6 @@ export function getImportedObjectBounds(object: THREE.Object3D): THREE.Box3 {
   if (!bounds.isEmpty()) {
     return bounds
   }
-
   const rawBounds = object.userData?.__harmonyLocalBounds as
     | { min?: number[]; max?: number[] }
     | null
@@ -118,6 +117,11 @@ function createLoadTimeoutError(fileName: string): Error {
 }
 
 export function cloneImportedObject(source: THREE.Object3D): THREE.Object3D {
+  if (source.userData?.__harmonySparkSplat === true) {
+    const cloned = source.clone(true)
+    cloned.userData = { ...source.userData }
+    return cloned
+  }
   const cloned = cloneSkinned(source)
   const sourceAnimations = (source as unknown as { animations?: THREE.AnimationClip[] })?.animations ?? []
 

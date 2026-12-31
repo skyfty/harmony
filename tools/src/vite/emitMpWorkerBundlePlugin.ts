@@ -15,12 +15,48 @@ export type MpWorkerBundleAlias = {
 
 export type EmitMpWorkerBundlePluginOptions = {
   enabled?: boolean
-  entryPath: string
-  outputFileName: string
+  /** Optional extra CJS worker to bundle before the shared dispatcher is written. */
+  entryPath?: string
+  outputFileName?: string
   aliases?: MpWorkerBundleAlias[]
 }
 
-const SHARED_WORKER_TEMPLATE = `'use strict';
+/**
+ * WeChat mini programs keep a single `worker.onMessage` listener, so every
+ * logical worker (physics / instanced LOD / asset download / Spark / basis
+ * transcoder) is require()d into one physical worker file. The minisheep
+ * adapter replaces `WXWebAssembly.instantiate` with a mapper that rewrites the
+ * requested path; Basis installs a mapper which always returns its own wasm.
+ * Capture the pristine method before the adapter is loaded so Spark can opt
+ * out and instantiate its own module without changing Basis.
+ */
+export function createSharedWorkerTemplate(): string {
+  return `'use strict';
+
+var __harmonyRawWasmInstantiate = typeof globalThis !== 'undefined'
+  && typeof globalThis.__harmonyRawWasmInstantiate === 'function'
+  ? globalThis.__harmonyRawWasmInstantiate
+  : null;
+if (!__harmonyRawWasmInstantiate) {
+  try {
+    if (
+      typeof WXWebAssembly !== 'undefined'
+      && WXWebAssembly
+      && typeof WXWebAssembly.instantiate === 'function'
+    ) {
+      var __harmonyWasmHost = WXWebAssembly;
+      var __harmonyWasmInstantiate = __harmonyWasmHost.instantiate;
+      __harmonyRawWasmInstantiate = function (path, imports) {
+        return __harmonyWasmInstantiate.call(__harmonyWasmHost, path, imports);
+      };
+      if (typeof globalThis !== 'undefined') {
+        globalThis.__harmonyRawWasmInstantiate = __harmonyRawWasmInstantiate;
+      }
+    }
+  } catch (error) {
+    console.warn('[harmony-shared-worker] failed to capture raw WXWebAssembly.instantiate', error);
+  }
+}
 
 var worker = typeof worker !== 'undefined' ? worker : (typeof globalThis !== 'undefined' ? globalThis.worker : undefined);
 if (!worker || typeof worker.onMessage !== 'function' || typeof worker.postMessage !== 'function') {
@@ -45,6 +81,26 @@ try {
   if (sharedWorkerAdapter && sharedWorkerAdapter.proxySelf) {
     sharedSelf = sharedWorkerAdapter.proxySelf;
     globalThis.__harmonyWorkerSelf = sharedSelf;
+    if (globalThis.self !== sharedSelf) {
+      try {
+        Object.defineProperty(globalThis, 'self', {
+          value: sharedSelf,
+          configurable: true,
+          enumerable: false,
+          writable: true,
+        });
+      } catch (defineError) {
+        try {
+          globalThis.self = sharedSelf;
+        } catch (assignError) {
+          console.warn(
+            '[harmony-shared-worker] failed to expose proxy self globally; sub-workers bind it locally',
+            defineError,
+            assignError,
+          );
+        }
+      }
+    }
   } else {
     console.warn('[harmony-shared-worker] worker adapter loaded without proxySelf');
   }
@@ -65,11 +121,18 @@ try {
 }
 
 try {
+  require('./spark.worker.js');
+} catch (error) {
+  console.error('[harmony-shared-worker] spark worker init failed', error);
+}
+
+try {
   require('./basis/basis_transcoder.js');
 } catch (error) {
   console.error('[harmony-shared-worker] basis transcoder init failed', error);
 }
 `
+}
 
 // The minisheep worker-adapter decoder does not guard against null:
 // `typeof null === 'object'`, so deep-decoding a message that contains a null
@@ -115,44 +178,69 @@ export function emitMpWorkerBundlePlugin(options: EmitMpWorkerBundlePluginOption
       try {
         const viteModule = await import('vite') as unknown as {
           build?: (config: Record<string, unknown>) => Promise<unknown>
+          transformWithEsbuild?: (
+            code: string,
+            filename: string,
+            options?: { target?: string; loader?: string },
+          ) => Promise<{ code: string }>
           default?: {
             build?: (config: Record<string, unknown>) => Promise<unknown>
+            transformWithEsbuild?: (
+              code: string,
+              filename: string,
+              options?: { target?: string; loader?: string },
+            ) => Promise<{ code: string }>
           }
         }
         const viteBuild = viteModule.build ?? viteModule.default?.build
-        if (!viteBuild) {
+        const transformWithEsbuild = viteModule.transformWithEsbuild
+          ?? viteModule.default?.transformWithEsbuild
+        const shouldBuildEntry = Boolean(options.entryPath && options.outputFileName)
+        if (shouldBuildEntry && !viteBuild) {
           throw new Error('vite build API is not available')
         }
-        await viteBuild({
-          configFile: false,
-          logLevel: 'error',
-          resolve: {
-            alias: options.aliases ?? [],
-          },
-          esbuild: {
-            target: 'es2018',
-          },
-          build: {
-            outDir: workersDir,
-            emptyOutDir: false,
-            minify: false,
-            sourcemap: false,
-            lib: {
-              entry: options.entryPath,
-              formats: ['cjs'],
-              fileName: () => options.outputFileName,
+        if (shouldBuildEntry && viteBuild) {
+          await viteBuild({
+            configFile: false,
+            logLevel: 'error',
+            resolve: {
+              alias: options.aliases ?? [],
             },
-            rollupOptions: {
-              output: {
-                exports: 'named',
-                inlineDynamicImports: true,
+            esbuild: {
+              target: 'es2018',
+            },
+            build: {
+              outDir: workersDir,
+              emptyOutDir: false,
+              target: 'es2018',
+              minify: true,
+              sourcemap: false,
+              lib: {
+                entry: options.entryPath,
+                formats: ['cjs'],
+                fileName: () => options.outputFileName!,
+              },
+              rollupOptions: {
+                output: {
+                  exports: 'named',
+                  inlineDynamicImports: true,
+                },
               },
             },
-          },
-        })
-        fs.writeFileSync(path.join(workersDir, 'index.js'), SHARED_WORKER_TEMPLATE, 'utf8')
+          })
+        }
+        fs.writeFileSync(path.join(workersDir, 'index.js'), createSharedWorkerTemplate(), 'utf8')
         patchWechatWorkerAdapter(workersDir)
-        console.info(`[harmony-worker] emitted ${options.outputFileName} and pages/scenery/workers/index.js`)
+        const sparkWorkerPath = path.join(workersDir, 'spark.worker.js')
+        if (transformWithEsbuild && fs.existsSync(sparkWorkerPath)) {
+          const sparkWorkerSource = fs.readFileSync(sparkWorkerPath, 'utf8')
+          const transformed = await transformWithEsbuild(sparkWorkerSource, sparkWorkerPath, {
+            target: 'es2018',
+            loader: 'js',
+          })
+          fs.writeFileSync(sparkWorkerPath, transformed.code, 'utf8')
+        }
+        console.info(`[harmony-worker] emitted ${options.outputFileName ?? 'shared dispatcher'} and pages/scenery/workers/index.js`)
       } catch (error) {
         console.error('[harmony-worker] failed to build WeChat shared worker', error)
         throw error

@@ -99,6 +99,19 @@ export function createScenerySchemaRuntimeVitePlugin(
         : undefined
       output.manualChunks = (id, meta) => {
         const normalizedId = id.replaceAll('\\', '/')
+        // Spark is deliberately isolated in its own lazy subpackage. Its
+        // modules live under ../schema too, so they must bypass the generic
+        // schema chunk classification below.
+        if (
+          normalizedId.includes('@sparkjsdev/spark')
+          || normalizedId.includes('/schema/sparkRuntime.ts')
+          || normalizedId.includes('/schema/sparkRuntimeMiniEntry.ts')
+          || normalizedId.includes('/schema/radRangeResponse.ts')
+          || normalizedId.includes('/schema/responseBodyShim.ts')
+          || normalizedId.includes('/pages/spark/sparkRuntime.ts')
+        ) {
+          return 'pages/spark/chunks/spark'
+        }
         if (isScenerySchemaAggregatorVirtualId(normalizedId)) {
           return SCHEMA_CHUNK_NAME
         }

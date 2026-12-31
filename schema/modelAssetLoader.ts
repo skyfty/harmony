@@ -7,6 +7,8 @@ import type { SceneNodeImportMetadata } from './core'
 import { getExtensionFromMimeType, getLastExtensionFromFilenameOrUrl } from './assetTypeConversion'
 import { attachTerrainTextureStreamFromUrl } from './terrainTextureStream'
 import { SharedTemplateCache } from './sharedTemplateCache'
+import { createPagedRadSplatFromUrl, isSparkWasmInitFailure } from './sparkRuntimeFacade'
+import { markRuntimeDirectRenderAsset } from './runtimeModelInstancing'
 
 // GLB/FBX parsing (GLTFLoader.parse + geometry/material construction) is CPU
 // bound and runs on the render main thread. Serialize parses so a burst of LOD
@@ -121,6 +123,27 @@ export async function loadParsedModelTemplate(
   if (!normalizedAssetId) {
     return null
   }
+
+  // RAD files can be read directly through Spark's ranged loader. This avoids
+  // downloading a potentially very large file into the normal asset cache.
+  try {
+    const radUrl = await resourceCache.resolveRemoteRadUrl(normalizedAssetId)
+    if (radUrl) {
+      const filename = radUrl.split(/[?#]/, 1)[0]?.split('/').pop() || normalizedAssetId
+      const streamed = await createPagedRadSplatFromUrl(radUrl, filename)
+      if (streamed) {
+        markRuntimeDirectRenderAsset(normalizedAssetId)
+        return streamed
+      }
+    }
+  } catch (error) {
+    const wasmInitFailed = isSparkWasmInitFailure(error)
+    console.warn('[ModelAssetLoader] Progressive RAD loading unavailable; falling back to full download', normalizedAssetId, error)
+    if (wasmInitFailed) {
+      return null
+    }
+  }
+
   const entry = await resourceCache.acquireAssetEntry(normalizedAssetId)
   if (!entry) {
     return null

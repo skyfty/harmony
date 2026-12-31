@@ -16,6 +16,7 @@ import {
 import { addMesh as markInstancedBoundsDirty } from './instancedBoundsTracker'
 import { createWallRepeatScaleMaterialVariant, ensureWallMaterialRepeatWrapU } from './material'
 import { shouldUseReceiverOnlyForDenseInstancedMesh } from './instancedShadowPolicy'
+import { disposeSparkObject, getSparkSplatBounds } from './sparkRuntimeFacade'
 
 // three.js InstancedMesh allocates its whole instanceMatrix up front (capacity *
 // 16 floats = 128KB at the old capacity of 2048), even for the common single-
@@ -625,6 +626,7 @@ export function clearModelObjectCache(): void {
     entry.handles.forEach((handle) => {
       handle.mesh.dispose()
     })
+    disposeSparkObject(entry.object)
   })
   modelObjectCache.clear()
   pendingLoads.clear()
@@ -715,6 +717,13 @@ export function evictUnboundModelObjectCache(maxBytes: number): number {
 }
 
 function mapEntryToGroup(entry: ModelAssetEntry): ModelInstanceGroup {
+  if (entry.object.userData?.__harmonySparkSplat === true && entry.boundingBox.isEmpty()) {
+    const splatBounds = getSparkSplatBounds(entry.object)
+    if (splatBounds) {
+      entry.boundingBox.copy(splatBounds)
+      entry.radius = splatBounds.getSize(new Vector3()).length() * 0.5
+    }
+  }
   return {
     assetId: entry.assetId,
     object: entry.object,
@@ -767,6 +776,21 @@ function inspectModelAnimations(root: Object3D): {
 
 function buildModelAssetEntry(assetId: string, prepared: Object3D): ModelAssetEntry {
   prepared.updateMatrixWorld(true)
+  if (prepared.userData?.__harmonySparkSplat === true) {
+    const splatBounds = getSparkSplatBounds(prepared) ?? new Box3().makeEmpty()
+    return {
+      assetId,
+      object: prepared,
+      boundingBox: splatBounds,
+      radius: splatBounds.isEmpty() ? 0 : splatBounds.getSize(new Vector3()).length() * 0.5,
+      handles: [],
+      meshes: [],
+      hasSkinnedMesh: false,
+      hasAnimations: false,
+      staticInstancingEligible: false,
+      animationClipNames: [],
+    }
+  }
   let hasSkinnedMesh = false
   prepared.traverse((child) => {
     if ((child as Mesh & { isSkinnedMesh?: boolean }).isSkinnedMesh === true) {

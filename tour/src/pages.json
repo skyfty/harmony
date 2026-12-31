@@ -37,6 +37,11 @@
       "root": "pages/scenery-schema",
       "name": "scenery-schema",
       "pages": []
+    },
+    {
+      "root": "pages/spark",
+      "name": "spark",
+      "pages": []
     }
   ],
   "globalStyle": {

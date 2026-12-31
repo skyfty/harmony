@@ -3,7 +3,6 @@ import Koa from 'koa'
 import cors from '@koa/cors'
 import logger from 'koa-logger'
 import jsonError from 'koa-json-error'
-import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { DefaultContext, DefaultState } from 'koa'
@@ -21,6 +20,11 @@ import { koaBody } from '@/utils/bodyParser'
 import { MultiuserService, setActiveMultiuserService } from '@/services/multiuserService'
 import { ensureCouponProductCategory, ensureSkinProductCategory, ensureTransportProductCategory } from '@/services/productCategoryService'
 import { ensureDefaultSkinCategories } from '@/services/skinCategoryService'
+import { serveFileWithRange } from '@/utils/httpRange'
+import {
+  authorizeGaussianSplatBlobRequest,
+  cleanupExpiredGaussianSplatUploads,
+} from '@/controllers/gaussianSplatController'
 
 type HarmonyKoa = Koa<DefaultState, DefaultContext>
 
@@ -41,6 +45,7 @@ async function bootstrap(): Promise<void> {
   await ensureCouponProductCategory()
   await ensureSkinProductCategory()
   await ensureDefaultSkinCategories()
+  await cleanupExpiredGaussianSplatUploads()
 
   const app: HarmonyKoa = new Koa()
   // Trust the reverse proxy so ctx.origin reflects X-Forwarded-* headers.
@@ -51,6 +56,7 @@ async function bootstrap(): Promise<void> {
     cors({
       origin: (ctx) => ctx.get('Origin') || appConfig.editorPublicUrl,
       credentials: true,
+      exposeHeaders: ['Accept-Ranges', 'Content-Range', 'Content-Length', 'ETag', 'Cache-Control'],
     }),
   )
   app.use(
@@ -95,6 +101,9 @@ async function bootstrap(): Promise<void> {
   const uploadsRoot = path.resolve(appConfig.assetStoragePath)
 
   app.use(async (ctx, next) => {
+    if (ctx.method !== 'GET' && ctx.method !== 'HEAD') {
+      return next()
+    }
     if (!ctx.path.startsWith(uploadsPrefix)) {
       return next()
     }
@@ -113,9 +122,26 @@ async function bootstrap(): Promise<void> {
     }
 
     const filePath = path.resolve(uploadsRoot, decodedPath)
-    if (!filePath.startsWith(uploadsRoot)) {
+    const relativeToUploads = path.relative(uploadsRoot, filePath)
+    if (relativeToUploads.startsWith('..') || path.isAbsolute(relativeToUploads)) {
       ctx.status = 403
       return
+    }
+
+    if (decodedPath.replace(/\\/g, '/').startsWith('splats/')) {
+      let query: URLSearchParams
+      try {
+        query = new URL(ctx.url, 'http://harmony.local').searchParams
+      } catch {
+        ctx.status = 400
+        return
+      }
+      const authorized = await authorizeGaussianSplatBlobRequest(decodedPath, query)
+        .catch(() => false)
+      if (!authorized) {
+        ctx.status = 403
+        return
+      }
     }
 
     try {
@@ -125,15 +151,19 @@ async function bootstrap(): Promise<void> {
         return
       }
 
-      ctx.type = path.extname(filePath)
-      ctx.length = fileStat.size
       const cacheControl = relativePath === 'asset-manifest.json'
         ? 'no-store'
         : appConfig.isDevelopment
           ? 'no-store'
           : 'public, max-age=604800'
-      ctx.set('Cache-Control', cacheControl)
-      ctx.body = createReadStream(filePath)
+      serveFileWithRange(ctx, filePath, fileStat, {
+        contentType: path.extname(filePath).toLowerCase() === '.rad'
+          ? 'application/vnd.sparkjs.rad'
+          : path.extname(filePath),
+        cacheControl: relativePath.includes('/revisions/')
+          ? 'private, max-age=31536000, immutable'
+          : cacheControl,
+      })
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
         ctx.status = 404

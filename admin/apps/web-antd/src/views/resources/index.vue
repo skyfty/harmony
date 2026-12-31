@@ -35,6 +35,7 @@ import {
   type ResourceTagItem,
 } from '#/api';
 import { formatAssetRole, formatFileSize } from '#/utils/format';
+import GaussianSplatUploadModal from './GaussianSplatUploadModal.vue';
 
 import { Alert, Button, Form, Image, Input, InputNumber, message, Modal, Progress, Select, Space, Table, Upload, Tooltip, Tag } from 'ant-design-vue';
 import {
@@ -97,6 +98,7 @@ const typeOptions = [
   { label: '预制体', value: 'prefab' },
   { label: '视频', value: 'video' },
   { label: '文件', value: 'file' },
+  { label: '高斯泼溅配置', value: 'gaussian-splat-config' },
 ];
 
 const modalOpen = ref(false);
@@ -151,11 +153,22 @@ const packProgress = ref(0);
 const packFileList = ref<UploadFile[]>([]);
 const packError = ref<null | string>(null);
 const packResult = ref<null | ResourcePackUploadResult>(null);
+const splatModalOpen = ref(false);
+const splatModalAsset = ref<null | ResourceAssetItem>(null);
 const packFormModel = reactive<PackFormModel>({
   description: '',
   name: '',
   tagIds: [],
 });
+
+function openGaussianSplatModal(asset: null | ResourceAssetItem = null) {
+  splatModalAsset.value = asset;
+  splatModalOpen.value = true;
+}
+
+async function handleGaussianSplatUploaded() {
+  await loadCurrentDirectoryEntries();
+}
 
 const categoryOptions = computed(() => {
   const output: Array<{ label: string; value: string }> = [];
@@ -1288,6 +1301,10 @@ onMounted(async () => {
               <UploadOutlined />
               上传资源包
             </Button>
+            <Button v-access:code="'resource:write'" @click="openGaussianSplatModal()" :disabled="showDeletedOnly">
+              <UploadOutlined />
+              上传高斯泼溅
+            </Button>
             <Button v-access:code="'resource:write'" :loading="refreshingManifest" @click="handleRefreshManifest">
               <ReloadOutlined />
               刷新缓存
@@ -1401,6 +1418,15 @@ onMounted(async () => {
               </Button>
             </Tooltip>
             <template v-if="!asAssetRecord(record).deletedAt">
+              <Button
+                v-if="record.type === 'gaussian-splat-config'"
+                v-access:code="'resource:write'"
+                type="text"
+                size="small"
+                @click="openGaussianSplatModal(asAssetRecord(record))"
+              >
+                泼溅配置
+              </Button>
               <Tooltip title="编辑">
                 <Button v-access:code="'resource:write'" type="text" size="small" @click="openEditModal(asAssetRecord(record))">
                   <EditOutlined />
@@ -1518,6 +1544,12 @@ onMounted(async () => {
         </Form.Item>
       </Form>
     </Modal>
+
+    <GaussianSplatUploadModal
+      v-model:open="splatModalOpen"
+      :asset="splatModalAsset"
+      @uploaded="handleGaussianSplatUploaded"
+    />
 
     <Modal :open="previewVisible" :title="previewTitle" :footer="null" @cancel="previewVisible = false">
       <img alt="preview" style="width: 100%" :src="previewImage" />

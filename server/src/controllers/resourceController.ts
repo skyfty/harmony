@@ -19,6 +19,7 @@ import type {
   AssetTagSummary,
 } from '@harmony/schema/core'
 import { TerrainScatterCategories } from '@harmony/schema/terrain-scatter'
+import { GAUSSIAN_SPLAT_SOURCE_ASSET_TYPE } from '@harmony/schema/gaussianSplatConfig'
 import type { TerrainScatterCategory } from '@harmony/schema/terrain-scatter'
 import type { Context } from 'koa'
 import path from 'node:path'
@@ -71,6 +72,7 @@ import {
   TERRAIN_DEM_STORAGE_LAYOUT,
   readTerrainPackAssetMetadata,
 } from '@harmony/schema/terrainPack'
+import { serveFileWithRange } from '@/utils/httpRange'
 const MANIFEST_FILENAME = 'asset-manifest.json'
 const MANIFEST_ROOT_DIRECTORY_ID = 'asset-root'
 const THUMBNAIL_PREFIX = 'thumb-'
@@ -3005,6 +3007,9 @@ export async function uploadAsset(ctx: Context): Promise<void> {
     ctx.throw(400, 'Asset file is required')
   }
   const uploadedFile = file!
+  if (/\.rad$/i.test(String(uploadedFile.originalFilename ?? uploadedFile.newFilename ?? ''))) {
+    ctx.throw(400, 'Editor 普通资产上传不再接收 .rad；请使用 Admin 的高斯泼溅上传接口')
+  }
 
   const payload = extractMutationPayload(ctx)
   enforceManagedCategorySelection(ctx, payload)
@@ -3145,6 +3150,13 @@ export async function uploadAssetBundle(ctx: Context): Promise<void> {
   const uploadedBundleFile = bundleFile!
 
   const { manifest, archiveEntries } = await readUploadedAssetBundle(uploadedBundleFile)
+  if (manifest.files.some((entry) => (
+    /\.rad$/i.test(String(entry.filename ?? ''))
+    || entry.assetType === 'gaussian-splat'
+    || entry.assetType === 'gaussian-splat-config'
+  ))) {
+    ctx.throw(400, '普通资产包不再接收 .rad；高斯泼溅必须由 Admin 独立上传并在线引用')
+  }
   const primaryBundleFile = resolveBundleFileBytes(manifest, archiveEntries, manifest.primaryAsset.logicalId)
   if (!primaryBundleFile) {
     ctx.throw(400, 'Primary asset file is missing from bundle')
@@ -3475,6 +3487,9 @@ export async function updateAsset(ctx: Context): Promise<void> {
   const payload = extractMutationPayload(ctx)
   const files = ctx.request.files as Record<string, unknown> | undefined
   const file = extractUploadedFile(files, 'file')
+  if (file && /\.rad$/i.test(String(file.originalFilename ?? file.newFilename ?? ''))) {
+    ctx.throw(400, '不能通过普通资产更新接口替换 .rad')
+  }
   const thumbnailFile = extractUploadedFile(files, 'thumbnail')
 
   const updates: Partial<AssetDocument> & Record<string, unknown> = {}
@@ -3613,6 +3628,16 @@ export async function deleteAsset(ctx: Context): Promise<void> {
   }
   const asset = await AssetModel.findById(id).lean().exec()
   if (asset) {
+    if (asset.deletedAt && asset.type === GAUSSIAN_SPLAT_SOURCE_ASSET_TYPE) {
+      ctx.throw(409, '高斯泼溅源文件由专用上传链路管理，不能在普通资产回收站中彻底删除')
+    }
+    if (
+      asset.deletedAt
+      && asset.type === 'gaussian-splat-config'
+      && Boolean((asset.metadata as { gaussianSplat?: { public?: boolean } } | undefined)?.gaussianSplat?.public)
+    ) {
+      ctx.throw(409, '该高斯泼溅资产已永久公开，只能隐藏，不能彻底删除')
+    }
     // Terrain packs own a whole storage folder (GLB + textures + manifest, or
     // dem.json + private TIFs + runtime grid); it goes away with the hard delete.
     const packMetadata = readTerrainPackAssetMetadata(
@@ -3683,10 +3708,12 @@ export async function downloadAsset(ctx: Context): Promise<void> {
   if (!(await fs.pathExists(filePath))) {
     ctx.throw(404, 'Asset file not found')
   }
-  ctx.set('Cache-Control', 'no-store')
-  ctx.type = asset.mimeType ?? path.extname(asset.url) ?? 'application/octet-stream'
-  ctx.attachment(asset.originalFilename ?? asset.name)
-  ctx.body = fs.createReadStream(filePath)
+  const fileStat = await fs.stat(filePath)
+  serveFileWithRange(ctx, filePath, fileStat, {
+    cacheControl: 'no-store',
+    contentType: asset.mimeType ?? path.extname(asset.url) ?? 'application/octet-stream',
+    attachmentName: asset.originalFilename ?? asset.name,
+  })
 }
 
 export async function listAssetTags(ctx: Context): Promise<void> {

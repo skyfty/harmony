@@ -63,6 +63,8 @@ export const SERVER_ASSET_PREVIEW_COLORS: Record<ProjectAsset['type'], string> =
   video: '#FF7043',
   mesh: '#26C6DA',
   file: '#546E7A',
+  'gaussian-splat': '#7E57C2',
+  'gaussian-splat-config': '#7E57C2',
 }
 
 const SERVER_ASSET_TYPE_ALIASES: Partial<Record<string, ServerAssetType>> = {

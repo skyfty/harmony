@@ -4,7 +4,7 @@ import { Group } from 'three'
 import type { SceneAssetRegistryEntry, SceneNode } from '@schema/core'
 import { cloneImportedObject } from '@schema/assetImport'
 import { isExpandedImportedModelRoot, isLightweightImportNode } from '@schema/core'
-import { canNodeUseRuntimeModelInstancing } from '@schema/runtimeModelInstancing'
+import { canNodeUseRuntimeModelInstancing, markRuntimeDirectRenderAsset } from '@schema/runtimeModelInstancing'
 import {
   buildAssetRegistryAliasMap,
   withCatalogContentHashes,
@@ -100,6 +100,7 @@ export async function updateSceneAssets(args: {
   getCachedModelObject: (assetId: string) => ModelInstanceGroup | null
   getOrLoadModelObject: (assetId: string, loader: () => Promise<Object3D>) => Promise<ModelInstanceGroup>
   loadObjectFromFile: (file: File, extension?: string) => Promise<Object3D>
+  createPagedRadSplatFromUrl?: (url: string, filename: string) => Promise<Object3D | null>
 
   // runtime building helpers
   createInstancedRuntimeProxy: (node: SceneNode, group: ModelInstanceGroup, sourceAssetId?: string) => Object3D | null
@@ -124,6 +125,7 @@ export async function updateSceneAssets(args: {
     getCachedModelObject,
     getOrLoadModelObject,
     loadObjectFromFile,
+    createPagedRadSplatFromUrl,
     createInstancedRuntimeProxy,
     findObjectByPath,
     pruneCloneByRelativePaths,
@@ -436,6 +438,24 @@ export async function updateSceneAssets(args: {
     return directCandidate
   }
 
+  const resolveProgressiveRadUrl = (
+    assetId: string,
+    asset: ProjectAsset | null,
+    registryEntry: SceneAssetRegistryEntry | null,
+  ): string | null => {
+    const url = resolveAssetDownloadUrlCandidate(asset, registryEntry)
+    const radHint = asset?.extension?.toLowerCase() === 'rad'
+      || /\.rad(?:[?#]|$)/i.test(asset?.name ?? '')
+      || /\.rad(?:[?#]|$)/i.test(url ?? '')
+      || (registryEntry?.sourceType === 'server' && /\.rad(?:[?#]|$)/i.test(registryEntry.fileKey ?? ''))
+      || (registryEntry?.sourceType === 'url' && /\.rad(?:[?#]|$)/i.test(registryEntry.url))
+    if (!radHint) {
+      return null
+    }
+    markRuntimeDirectRenderAsset(assetId)
+    return url && /^https?:\/\//i.test(url) && !assetCache.hasCache(assetId) ? url : null
+  }
+
   const ensureAssetCached = async (resolveArgs: {
     assetId: string
     assetLabel: string
@@ -483,8 +503,10 @@ export async function updateSceneAssets(args: {
   const resolveAssetBaseObject = async (resolveArgs: {
     assetId: string
     shouldCacheModelObject: boolean
+    progressiveRadUrl?: string | null
+    downloadIfProgressiveUnavailable?: () => Promise<void>
   }): Promise<{ baseObjectResolved: Object3D; modelGroup: ModelInstanceGroup | null; canUseInstancing: boolean }> => {
-    const { assetId, shouldCacheModelObject } = resolveArgs
+    const { assetId, shouldCacheModelObject, progressiveRadUrl, downloadIfProgressiveUnavailable } = resolveArgs
 
     let modelGroup: ModelInstanceGroup | null = null
     let baseObject: Object3D | null = null
@@ -496,6 +518,27 @@ export async function updateSceneAssets(args: {
         baseObject = cachedGroup.object
         assetCache.touch(assetId)
       }
+    }
+
+    if (!baseObject && progressiveRadUrl && createPagedRadSplatFromUrl) {
+      const filename = progressiveRadUrl.split(/[?#]/, 1)[0]?.split('/').pop() || assetId
+      try {
+        const streamedObject = await createPagedRadSplatFromUrl(progressiveRadUrl, filename)
+        if (streamedObject) {
+          if (shouldCacheModelObject) {
+            modelGroup = await getOrLoadModelObject(assetId, async () => streamedObject)
+            baseObject = modelGroup.object
+          } else {
+            baseObject = streamedObject
+          }
+        }
+      } catch (error) {
+        console.warn('[SceneAssets] Progressive RAD loading unavailable; falling back to full download', assetId, error)
+      }
+    }
+
+    if (!baseObject && progressiveRadUrl) {
+      await downloadIfProgressiveUnavailable?.()
     }
 
     if (!baseObject) {
@@ -671,12 +714,19 @@ export async function updateSceneAssets(args: {
         const completedBeforeAsset = completed
         const overlayTotal = total > 0 ? total : 1
 
-        await ensureAssetCached({
+        const registryEntry = getSceneRegistryEntry(assetId)
+        const progressiveRadUrl = shouldBuildRuntime
+          ? resolveProgressiveRadUrl(assetId, asset, registryEntry)
+          : null
+        const ensureFullAsset = () => ensureAssetCached({
           assetId,
           assetLabel,
           completedBeforeAsset,
           overlayTotal,
         })
+        if (!progressiveRadUrl) {
+          await ensureFullAsset()
+        }
 
         // Component/material dependencies should be prefetched but do not produce runtime objects.
         if (!shouldBuildRuntime) {
@@ -694,6 +744,8 @@ export async function updateSceneAssets(args: {
         const { baseObjectResolved, modelGroup, canUseInstancing } = await resolveAssetBaseObject({
           assetId,
           shouldCacheModelObject,
+          progressiveRadUrl,
+          downloadIfProgressiveUnavailable: ensureFullAsset,
         })
 
         const runtimeObjects = buildRuntimeObjectsForAssetNodes({

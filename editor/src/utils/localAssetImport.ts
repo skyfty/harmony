@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { createFbxLoader, createGltfLoader } from '@schema/loader'
+import { attachSparkRenderer, disposeSparkObject, disposeSparkScene, getSparkSplatBounds } from '@schema/sparkRuntime'
 import {
   createThumbnailFromCanvas,
   generateAssetThumbnail,
@@ -248,6 +249,11 @@ async function loadModelObject(file: File, signal?: AbortSignal): Promise<THREE.
 function measureObjectDimensions(object: THREE.Object3D): { length: number; width: number; height: number } {
   const rawBounds = object.userData?.__harmonyLocalBounds as { min?: number[]; max?: number[] } | null | undefined
   const box = new THREE.Box3().setFromObject(object)
+  const splatBounds = getSparkSplatBounds(object)
+  if (box.isEmpty() && splatBounds) {
+    object.updateMatrixWorld(true)
+    box.copy(splatBounds).applyMatrix4(object.matrixWorld)
+  }
   if (box.isEmpty() && rawBounds?.min?.length === 3 && rawBounds.max?.length === 3) {
     box.set(
       new THREE.Vector3(rawBounds.min[0], rawBounds.min[1], rawBounds.min[2]),
@@ -270,6 +276,9 @@ function roundDimension(value: number): number {
 }
 
 function collectModelStats(object: THREE.Object3D): ProjectAssetModelStats {
+  if (object.userData?.__harmonySparkSplat === true) {
+    return { vertexCount: 0, faceCount: 0, meshCount: 0 }
+  }
   let vertexCount = 0
   let faceCount = 0
   let meshCount = 0
@@ -321,6 +330,7 @@ async function renderModelThumbnail(asset: ProjectAsset, object: THREE.Object3D,
   scene.add(directional)
   scene.add(fill)
   scene.add(object)
+  attachSparkRenderer(scene, renderer)
 
   try {
     fitCameraToObject(camera, object)
@@ -332,12 +342,18 @@ async function renderModelThumbnail(asset: ProjectAsset, object: THREE.Object3D,
     })
   } finally {
     scene.remove(object)
+    disposeSparkScene(scene)
     renderer.dispose()
   }
 }
 
 function fitCameraToObject(camera: THREE.PerspectiveCamera, object: THREE.Object3D): void {
   const box = new THREE.Box3().setFromObject(object)
+  const splatBounds = getSparkSplatBounds(object)
+  if (box.isEmpty() && splatBounds) {
+    object.updateMatrixWorld(true)
+    box.copy(splatBounds).applyMatrix4(object.matrixWorld)
+  }
   const size = box.getSize(new THREE.Vector3())
   const center = box.getCenter(new THREE.Vector3())
   const maxDim = Math.max(size.x, size.y, size.z)
@@ -353,6 +369,7 @@ function fitCameraToObject(camera: THREE.PerspectiveCamera, object: THREE.Object
 
 function disposeObject(object: THREE.Object3D): void {
   object.traverse((child) => {
+    disposeSparkObject(child)
     const mesh = child as THREE.Mesh
     if (!mesh.isMesh) {
       return

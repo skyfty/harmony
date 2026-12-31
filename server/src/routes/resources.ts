@@ -38,10 +38,13 @@ import {
   listResourceCategoryEntries,
 } from '@/controllers/resourceController'
 import { koaBody } from '@/utils/bodyParser'
+import { optionalAuthMiddleware } from '@/middleware/auth'
+import { getGaussianSplatManifest } from '@/controllers/gaussianSplatController'
 
 const resourceRouter = new Router({ prefix: '/api/resources' })
 
 resourceRouter.get('/assets/manifest', getAssetManifest)
+resourceRouter.get('/gaussian-splats/:id/manifest', optionalAuthMiddleware, getGaussianSplatManifest)
 resourceRouter.get('/categories', listResourceCategories)
 resourceRouter.get('/categories/search', searchAssetCategories)
 

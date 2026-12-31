@@ -43,6 +43,7 @@ import './definitions/skinComponent'
 import './definitions/proceduralLandscapeComponent'
 import './definitions/landscapeExclusionZoneComponent'
 import './definitions/terrainFlatteningComponent'
+import './definitions/gaussianSplatComponent'
 
 export {
 	componentManager,
@@ -103,3 +104,4 @@ export * from './definitions/skinComponent'
 export * from './definitions/proceduralLandscapeComponent'
 export * from './definitions/landscapeExclusionZoneComponent'
 export * from './definitions/terrainFlatteningComponent'
+export * from './definitions/gaussianSplatComponent'

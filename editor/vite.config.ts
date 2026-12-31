@@ -28,6 +28,14 @@ export default defineConfig({
         replacement: resolveDir('./src'),
       },
       {
+        find: '@harmony/schema/sparkRuntimeFacade',
+        replacement: resolveDir('../schema/sparkRuntime.ts'),
+      },
+      {
+        find: '@harmony/schema/sparkRuntimeMiniEntry',
+        replacement: resolveDir('../schema/sparkRuntime.ts'),
+      },
+      {
         find: '@schema',
         replacement: resolveDir('../schema'),
       },

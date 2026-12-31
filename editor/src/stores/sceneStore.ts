@@ -211,6 +211,7 @@ import { useUiStore } from './uiStore'
 import { useScenesStore, type SceneWorkspaceType } from './scenesStore'
 import { updateSceneAssets } from './ensureSceneAssetsReady'
 import { refreshRuntimeModelInstancingPolicy } from '@schema/runtimeModelInstancing'
+import { createPagedRadSplatFromUrl } from '@schema/sparkRuntime'
 import { useClipboardStore } from './clipboardStore'
 import { cloneImportedObject, getImportedObjectBounds, loadObjectFromFile } from '@schema/assetImport'
 import { createFileFromEntry } from '@schema/modelAssetLoader'
@@ -391,6 +392,7 @@ import type {
   ParticleSystemComponentProps,
   WarpGateComponentProps,
   WaterComponentProps,
+  GaussianSplatComponentProps,
 } from '@schema/components'
 import {
   ANIMATION_COMPONENT_TYPE,
@@ -409,6 +411,8 @@ import {
   COLLIDER_MESH_COMPONENT_TYPE,
   VEHICLE_COMPONENT_TYPE,
   AUTO_TOUR_COMPONENT_TYPE,
+  GAUSSIAN_SPLAT_COMPONENT_TYPE,
+  createGaussianSplatComponentState,
   WALL_DEFAULT_HEIGHT,
   WALL_DEFAULT_REPEAT_INSTANCE_STEP,
   WALL_DEFAULT_THICKNESS,
@@ -562,6 +566,7 @@ type NodeComponentPropsByType = {
   [AUTO_TOUR_COMPONENT_TYPE]: AutoTourComponentProps
   [LOD_COMPONENT_TYPE]: LodComponentProps
   [NOMINATE_COMPONENT_TYPE]: NominateComponentProps
+  [GAUSSIAN_SPLAT_COMPONENT_TYPE]: GaussianSplatComponentProps
 }
 
 type NodeComponentPropsOf<T extends NodeComponentType> = T extends keyof NodeComponentPropsByType
@@ -14095,6 +14100,7 @@ export const useSceneStore = defineStore('scene', {
         getCachedModelObject,
         getOrLoadModelObject,
         loadObjectFromFile,
+        createPagedRadSplatFromUrl,
         createInstancedRuntimeProxy,
         findObjectByPath,
         pruneCloneByRelativePaths,
@@ -14450,6 +14456,22 @@ export const useSceneStore = defineStore('scene', {
           rotation: { x: localEuler.x, y: localEuler.y, z: localEuler.z } as Vector3Like,
           scale: toPlainVector(localScale),
         })
+      }
+
+      if (placementAsset.type === 'gaussian-splat-config') {
+        const node = this.createGaussianSplatNode({
+          configAssetId: placementAsset.id,
+          name: placementAsset.name,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+          parentId: targetParentId,
+        })
+        if (!node) {
+          throw new Error('Failed to create Gaussian splat node')
+        }
+        await this.withHistorySuppressed(() => adjustNodeWorldTransform(node.id))
+        return { asset: placementAsset, node: findNodeById(this.nodes, node.id) ?? node }
       }
 
       if (placementAsset.type === 'prefab') {
@@ -19777,6 +19799,46 @@ export const useSceneStore = defineStore('scene', {
         }
 
         return findNodeById(this.nodes, node.id) ?? node
+      } finally {
+        this.endHistoryCaptureSuppression()
+      }
+    },
+
+    createGaussianSplatNode(payload: {
+      configAssetId: string
+      name?: string
+      position?: Vector3Like
+      rotation?: Vector3Like
+      scale?: Vector3Like
+      parentId?: string | null
+    }): SceneNode | null {
+      const configAssetId = payload.configAssetId.trim()
+      if (!configAssetId) return null
+      const runtime = new THREE.Group()
+      runtime.name = 'Gaussian Splat'
+      const requestedName = payload.name?.trim()
+      const sameTypeCount = this.nodes.filter(
+        (node) => Boolean(node.components?.[GAUSSIAN_SPLAT_COMPONENT_TYPE]),
+      ).length
+      const name = requestedName || `高斯泼溅 ${sameTypeCount + 1}`
+      this.captureHistorySnapshot()
+      this.beginHistoryCaptureSuppression()
+      try {
+        const temporaryNode = { id: '' } as SceneNode
+        const component = createGaussianSplatComponentState(temporaryNode, { configAssetId })
+        const node = this.addSceneNode({
+          nodeType: 'Group',
+          object: runtime,
+          name,
+          position: payload.position ?? { x: 0, y: 0, z: 0 },
+          rotation: payload.rotation ?? { x: 0, y: 0, z: 0 },
+          scale: payload.scale ?? { x: 1, y: 1, z: 1 },
+          parentId: payload.parentId ?? null,
+          components: {
+            [GAUSSIAN_SPLAT_COMPONENT_TYPE]: component,
+          },
+        })
+        return node ? findNodeById(this.nodes, node.id) ?? node : null
       } finally {
         this.endHistoryCaptureSuppression()
       }

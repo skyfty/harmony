@@ -7,6 +7,7 @@
     "dev": "tsx watch --tsconfig tsconfig.dev.json --env-file=.env.development src/index.ts",
     "dev:local-rewards": "tsx --env-file=.env.development src/scripts/rewardLocalServer.ts",
     "build": "tsc -p tsconfig.json && tsc-alias -p tsconfig.json && harmony-tools fix-esm-extensions --root dist",
+    "test:http-range": "tsx --test src/utils/httpRange.test.ts",
     "start": "node dist/index.js",
     "seed": "tsx --env-file=.env.development src/scripts/seed.ts",
     "seed:prod": "node --env-file=.env.production dist/scripts/seed.js",

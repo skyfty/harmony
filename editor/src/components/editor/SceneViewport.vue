@@ -182,6 +182,7 @@ import {
 } from '@schema/continuousInstancedModel'
 import { flush as flushInstancedBounds, hasPending as instancedBoundsHasPending } from '@schema/instancedBoundsTracker'
 import { loadObjectFromFile } from '@schema/assetImport'
+import { attachSparkRenderer, createPagedRadSplatFromUrl, disposeSparkScene } from '@schema/sparkRuntime'
 import { attachTerrainTextureStreamFromUrl, updateAttachedTerrainTextureStreams } from '@schema/terrainTextureStream'
 import { loadTextureFromFile } from '@/utils/textureAsset'
 import { createInstancedBvhFrustumCuller } from '@schema/instancedBvhFrustumCuller'
@@ -196,6 +197,7 @@ import { createPrimitiveMesh } from '@schema/import'
 import {
   canNodeUseRuntimeModelInstancing,
   hasEnabledHouseRigComponent,
+  markRuntimeDirectRenderAsset,
 } from '@schema/runtimeModelInstancing'
 import { resolveEditorInstancedLodTarget } from '@/utils/instancedLodTarget'
 
@@ -13344,6 +13346,20 @@ async function ensureModelObjectCached(assetId: string): Promise<void> {
     if (getCachedModelObject(asset.id)) {
       return
     }
+    const extension = (asset.extension ?? asset.name.split('.').pop() ?? '').toLowerCase()
+    const remoteUrl = asset.downloadUrl ?? ''
+    if (extension === 'rad' && /^https?:\/\//i.test(remoteUrl)) {
+      markRuntimeDirectRenderAsset(asset.id)
+      try {
+        const streamed = await createPagedRadSplatFromUrl(remoteUrl, asset.name)
+        if (streamed) {
+          await getOrLoadModelObject(asset.id, async () => streamed)
+          return
+        }
+      } catch (error) {
+        console.warn('[SceneViewport] Progressive RAD loading failed; falling back to full download', asset.id, error)
+      }
+    }
     const file = await assetCacheStore.ensureAssetFile(asset.id, { asset })
     if (!file) {
       return
@@ -18444,6 +18460,7 @@ function initScene() {
   renderer.toneMappingExposure = 1
 
   scene = new THREE.Scene()
+  attachSparkRenderer(scene, renderer)
   scene.background = new THREE.Color(DEFAULT_BACKGROUND_COLOR)
   scene.fog = null
 
@@ -18953,6 +18970,7 @@ function animate() {
 }
 
 function disposeScene() {
+  disposeSparkScene(scene)
   quickPlacementPointerDown = null
   quickPlacementActive.value = false
   clearQuickPlacementNotice()
@@ -26566,6 +26584,31 @@ async function handleViewportDrop(event: DragEvent) {
     updateGridHighlight(null)
     restoreGridHighlightForSelection()
     snapController.resetPlacementSideSnap()
+    return
+  }
+
+  if (assetType === 'gaussian-splat-config') {
+    const placement = computeDropPlacement(event)
+    const worldPosition = computePreviewPointForPlacement(placement) ?? new THREE.Vector3(0, 0, 0)
+    const parentId = resolveSelectedGroupDropParent()
+    try {
+      await sceneStore.spawnAssetAtWorldTransform(assetId, {
+        position: worldPosition,
+        rotation: new THREE.Vector3(0, 0, 0),
+        scale: new THREE.Vector3(1, 1, 1),
+        parentId,
+        preserveWorldPosition: Boolean(parentId),
+      })
+    } catch (error) {
+      console.warn('Failed to create Gaussian splat node', assetId, error)
+    } finally {
+      clearAssetPlacementPreviewSnapshot()
+      dragPreview.dispose()
+      sceneStore.setDraggingAssetObject(null)
+      updateGridHighlight(null)
+      restoreGridHighlightForSelection()
+      snapController.resetPlacementSideSnap()
+    }
     return
   }
 

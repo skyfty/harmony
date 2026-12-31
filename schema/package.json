@@ -9,7 +9,8 @@
     "build": "npm run build:asset-types && node ./node_modules/typescript/bin/tsc -p tsconfig.build.json",
     "build:asset-types": "node ./node_modules/typescript/bin/tsc -p tsconfig.asset-types.json",
     "type-check": "node ./node_modules/typescript/bin/tsc -p tsconfig.build.json --noEmit",
-    "type-check:asset-types": "node ./node_modules/typescript/bin/tsc -p tsconfig.asset-types.json --noEmit"
+    "type-check:asset-types": "node ./node_modules/typescript/bin/tsc -p tsconfig.asset-types.json --noEmit",
+    "test:spark": "node --experimental-strip-types --test radRangeResponse.test.ts responseBodyShim.test.ts splatQuality.test.ts"
   },
   "engines": {
     "pnpm": ">=10.0.0"
@@ -70,6 +71,7 @@
     "@harmony/physics-bridge": "file:../physics-bridge",
     "@harmony/physics-core": "file:../physics-core",
     "@msgpack/msgpack": "^3.1.3",
+    "@sparkjsdev/spark": "file:../vendor/sparkjsdev-spark-2.3.0-mp.tgz",
     "@tweenjs/tween.js": "25.0.0",
     "fflate": "^0.8.2",
     "lodash": "^4.17.21",

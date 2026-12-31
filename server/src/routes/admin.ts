@@ -195,6 +195,15 @@ import {
   uploadTerrainPack,
   restoreAsset,
 } from '@/controllers/resourceController'
+import {
+  completeGaussianSplatUpload,
+  createGaussianSplatUpload,
+  getGaussianSplatUpload,
+  getGaussianSplatUploadStatusForConfig,
+  updateGaussianSplatConfig,
+  uploadGaussianSplatChunk,
+  uploadGaussianSplatCover,
+} from '@/controllers/gaussianSplatController'
 import { deleteFileUpload, getFileUpload, listFileUploads, uploadFile } from '@/controllers/fileUploadController'
 import {
   createProject,
@@ -455,6 +464,42 @@ adminRouter.put(
   updateAsset,
 )
 adminRouter.delete('/resources/assets/:id', requireAnyPermission(['resource:write']), deleteAsset)
+adminRouter.post(
+  '/resources/gaussian-splats/uploads',
+  requireAnyPermission(['resource:write']),
+  createGaussianSplatUpload,
+)
+adminRouter.get(
+  '/resources/gaussian-splats/uploads/:id',
+  requireAnyPermission(['resource:write']),
+  getGaussianSplatUpload,
+)
+adminRouter.put(
+  '/resources/gaussian-splats/uploads/:id/chunks/:index',
+  requireAnyPermission(['resource:write']),
+  uploadGaussianSplatChunk,
+)
+adminRouter.post(
+  '/resources/gaussian-splats/uploads/:id/complete',
+  requireAnyPermission(['resource:write']),
+  completeGaussianSplatUpload,
+)
+adminRouter.get(
+  '/resources/gaussian-splats/:id/status',
+  requireAnyPermission(['resource:read']),
+  getGaussianSplatUploadStatusForConfig,
+)
+adminRouter.put(
+  '/resources/gaussian-splats/:id/config',
+  requireAnyPermission(['resource:write']),
+  updateGaussianSplatConfig,
+)
+adminRouter.post(
+  '/resources/gaussian-splats/:id/cover',
+  requireAnyPermission(['resource:write']),
+  koaBody({ multipart: true, formidable: { keepExtensions: true, maxFileSize: 20 * 1024 * 1024 } }),
+  uploadGaussianSplatCover,
+)
 adminRouter.post('/resources/assets/:id/restore', requireAnyPermission(['resource:write']), restoreAsset)
 adminRouter.post(
   '/resources/terrain-packs',

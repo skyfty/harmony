@@ -834,6 +834,17 @@ import type { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import type { UseCanvasResult } from '@minisheep/three-platform-adapter';
 import { KTX2Loader as PlatformKTX2Loader } from '@minisheep/three-platform-adapter/override/jsm/loaders/KTX2Loader';
 import { installWechatWorkerShim, isWechatSharedWorkerSupported, terminateWechatSharedWorker } from '@harmony/utils/wechat-shared-worker';
+import { attachSparkRenderer, disposeSparkScene } from '@harmony/schema/sparkRuntimeFacade';
+import { configureGaussianSplatRuntimeFetch } from '@harmony/schema/gaussianSplatRuntime';
+import {
+  SPLAT_TIER_START_LEVEL,
+  createSplatLevelState,
+  resolveSplatLevelDecision,
+  resolveSplatLevelTuning,
+  resolveSplatStartLevel,
+  resolveSplatTuning,
+  type SplatLevelState,
+} from '@harmony/schema/splatQuality';
 
 import PlatformCanvas from './PlatformCanvas.vue';
 import LanternImageFrame from './LanternImageFrame.vue';
@@ -1514,6 +1525,9 @@ import {
 import {
   generalMeshComponentDefinition,
 } from '@harmony/schema/components/definitions/generalMeshComponent';
+import {
+  gaussianSplatComponentDefinition,
+} from '@harmony/schema/components/definitions/gaussianSplatComponent';
 import {
   houseRigComponentDefinition,
 } from '@harmony/schema/components/definitions/houseRigComponent';
@@ -2390,6 +2404,18 @@ function resolveWeChatMiniProgramRuntime(): boolean {
 }
 
 const isWeChatMiniProgram = resolveWeChatMiniProgramRuntime();
+const isMiniProgramRuntime = (() => {
+  try {
+    const platform = uni.getSystemInfoSync()?.uniPlatform;
+    if (typeof platform === 'string' && platform.trim().length) {
+      return platform.trim().toLowerCase().startsWith('mp-');
+    }
+  } catch {
+    // Fall through to host capability detection.
+  }
+  const host = globalThis as typeof globalThis & { tt?: unknown; qq?: unknown; swan?: unknown; my?: unknown };
+  return isWeChatMiniProgram || Boolean(host.tt || host.qq || host.swan || host.my);
+})();
 const effectiveViewerMaxFps = resolveViewerMaxFps(
   props.maxFps,
   isWeChatMiniProgram ? 30 : 0,
@@ -2486,6 +2512,137 @@ const {
 
 const debugOverlayAriaLabel = computed(() => (debugMode.value === 'full' ? '调试信息，当前 full 模式，点击切换为 fps 模式' : '调试信息，当前 fps 模式，点击切换为 full 模式'));
 
+type SparkRendererTuningProbe = {
+  lodSplatCount?: number | null;
+  lodRenderScale?: number;
+};
+
+let splatAutoTuneState: SplatLevelState | null = null;
+let splatAutoTuneReady = false;
+let splatAutoTuneLastStepAtMs = 0;
+let splatAutoTunePreviousSplatLive: number | null = null;
+let splatFpsWindowStartMs = 0;
+let splatFpsWindowFrames = 0;
+
+function resolveSparkRendererProbe(scene: THREE.Scene | null | undefined): SparkRendererTuningProbe | null {
+  if (!scene) {
+    return null;
+  }
+  const keyed = (scene as unknown as { __harmonySparkRenderer?: SparkRendererTuningProbe }).__harmonySparkRenderer;
+  return keyed ?? ((scene.getObjectByName('HarmonySparkRenderer') as unknown as SparkRendererTuningProbe | undefined) ?? null);
+}
+
+function collectSplatStats(scene: THREE.Scene): { meshes: number; live: number } {
+  const stats = { meshes: 0, live: 0 };
+  scene.traverse((object) => {
+    if (object.userData?.__harmonySparkSplat !== true) {
+      return;
+    }
+    stats.meshes += 1;
+    const live = Number((object as unknown as { numSplats?: number }).numSplats);
+    if (Number.isFinite(live) && live > 0) {
+      stats.live += live;
+    }
+  });
+  return stats;
+}
+
+function splatClockNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function configureSplatRuntimeForScene(
+  scene: THREE.Scene,
+  sceneQuality: 'low' | 'balanced' | 'high' | null,
+): void {
+  if (!isMiniProgramRuntime) {
+    return;
+  }
+  const systemInfo = readDeviceAdaptationSystemInfo();
+  const startLevel = resolveSplatStartLevel({
+    platform: systemInfo.platform,
+    memoryMb: systemInfo.memoryMb,
+    cpuCores: systemInfo.cpuCores,
+    benchmarkLevel: systemInfo.benchmarkLevel,
+    maxTextureSize: systemInfo.maxTextureSize,
+  }, sceneQuality);
+  const tuning = resolveSplatTuning(startLevel);
+  const spark = resolveSparkRendererProbe(scene);
+  if (spark) {
+    spark.lodSplatCount = tuning.lodSplatCount;
+    spark.lodRenderScale = tuning.lodRenderScale;
+  }
+  splatAutoTuneState = createSplatLevelState(startLevel);
+  splatAutoTuneReady = true;
+  splatAutoTuneLastStepAtMs = splatClockNow();
+  splatAutoTunePreviousSplatLive = null;
+  splatFpsWindowStartMs = 0;
+  splatFpsWindowFrames = 0;
+}
+
+function updateSplatAutoTune(scene: THREE.Scene): void {
+  const now = splatClockNow();
+  if (splatFpsWindowStartMs === 0) {
+    splatFpsWindowStartMs = now;
+  }
+  splatFpsWindowFrames += 1;
+  const elapsedMs = now - splatFpsWindowStartMs;
+  if (elapsedMs < 1000) {
+    return;
+  }
+  if (isMiniProgramRuntime && splatAutoTuneReady && splatAutoTuneState) {
+    const stats = collectSplatStats(scene);
+    if (stats.meshes > 0) {
+      const decision = resolveSplatLevelDecision({
+        state: splatAutoTuneState,
+        fps: (splatFpsWindowFrames * 1000) / Math.max(1, elapsedMs),
+        frames: splatFpsWindowFrames,
+        splatLive: stats.live,
+        previousSplatLive: splatAutoTunePreviousSplatLive,
+        sinceLastStepMs: now - splatAutoTuneLastStepAtMs,
+      });
+      splatAutoTuneState = decision.state;
+      splatAutoTunePreviousSplatLive = stats.live;
+      if (decision.transition) {
+        const next = resolveSplatLevelTuning(decision.transition.toLevel);
+        const spark = resolveSparkRendererProbe(scene);
+        if (spark) {
+          spark.lodSplatCount = next.lodSplatCount;
+          spark.lodRenderScale = next.lodRenderScale;
+        }
+        splatAutoTuneLastStepAtMs = now;
+      }
+    }
+  }
+  splatFpsWindowStartMs = now;
+  splatFpsWindowFrames = 0;
+}
+
+async function ensureSparkRendererForRoot(root: THREE.Object3D): Promise<void> {
+  const scene = renderContext?.scene;
+  const renderer = renderContext?.renderer;
+  if (!scene || !renderer) {
+    return;
+  }
+  let hasSplat = false;
+  root.traverse((object) => {
+    if (object.userData?.__harmonySparkSplat === true) {
+      hasSplat = true;
+    }
+  });
+  if (!hasSplat) {
+    return;
+  }
+  await attachSparkRenderer(
+    scene,
+    renderer,
+    isMiniProgramRuntime ? resolveSplatTuning(SPLAT_TIER_START_LEVEL.balanced) : undefined,
+  );
+  configureSplatRuntimeForScene(scene, activeDeviceAdaptationProfile?.quality ?? null);
+}
+
 type InstancedTransformCacheEntry = {
   assetId: string | null;
   visible: boolean;
@@ -2547,6 +2704,18 @@ function ensureResourceCache(
   document: SceneJsonExportDocument,
   options: SceneGraphBuildOptions,
 ): ResourceCache {
+  configureGaussianSplatRuntimeFetch((input, init) => {
+    const raw = typeof input === 'string'
+      ? input
+      : 'url' in input
+        ? input.url
+        : input.toString();
+    const base = props.serverAssetBaseUrl?.trim();
+    const resolved = raw.startsWith('/') && base
+      ? new URL(raw, base).toString()
+      : raw;
+    return fetch(resolved, init);
+  });
   if (!sharedResourceCache) {
     sharedResourceCache = new ResourceCache(document, options, sceneAssetLoader);
   } else {
@@ -3446,6 +3615,7 @@ previewComponentManager.registerDefinition(cameraBlockerComponentDefinition);
 previewComponentManager.registerDefinition(cameraAvoidanceComponentDefinition);
 previewComponentManager.registerDefinition(cameraZoneComponentDefinition);
 previewComponentManager.registerDefinition(generalMeshComponentDefinition);
+previewComponentManager.registerDefinition(gaussianSplatComponentDefinition);
 previewComponentManager.registerDefinition(houseRigComponentDefinition);
 previewComponentManager.registerDefinition(proceduralLandscapeComponentDefinition);
 previewComponentManager.registerDefinition(landscapeExclusionZoneComponentDefinition);
@@ -27964,6 +28134,13 @@ function teardownRenderer() {
   disposeSceneRenderOptimizer();
   clearInstancedMeshes();
   clearSceneryCompiledGroundRenderRuntime();
+  if (typeof disposeSparkScene === 'function') {
+    disposeSparkScene(renderContext?.scene ?? null);
+  }
+  splatAutoTuneReady = false;
+  splatAutoTunePreviousSplatLive = null;
+  splatFpsWindowStartMs = 0;
+  splatFpsWindowFrames = 0;
   disposeObject(scene);
   disposeMaterialTextureCache();
   renderer.dispose();
@@ -29155,6 +29332,7 @@ function startRenderLoop(
           });
         }
         renderer.render(scene, camera);
+        updateSplatAutoTune(scene);
         presentationFramePending = true;
         markPerformanceStage('render');
         // Pull renderer.info after rendering so calls/triangles reflect the current frame.
@@ -29543,6 +29721,11 @@ async function initializeRenderer(payload: ScenePreviewPayload, result: UseCanva
   const { graph, resourceCache } = buildResult;
   if (graph.warnings.length) {
     graph.warnings.forEach((message) => appendSceneInitWarning(message));
+  }
+  await ensureSparkRendererForRoot(graph.root);
+  if (token !== initializeToken) {
+    disposeObject(graph.root);
+    return;
   }
 
   const instancingSkipNodeIds = collectInstancingSkipNodeIdsForLazyPlaceholders(graph.root);

@@ -7,6 +7,7 @@ import {
   LOD_COMPONENT_TYPE,
   PROCEDURAL_LANDSCAPE_COMPONENT_TYPE,
   WALL_COMPONENT_TYPE,
+  GAUSSIAN_SPLAT_COMPONENT_TYPE,
   type BillboardComponentProps,
   type DisplayBoardComponentProps,
   type LodComponentProps,
@@ -134,6 +135,12 @@ export function visitExplicitComponentAssetReferences(
   visit: (reference: ExplicitSceneAssetReference) => void,
 ): void {
   switch (componentType) {
+    case GAUSSIAN_SPLAT_COMPONENT_TYPE:
+      visit({
+        assetId: typeof props?.configAssetId === 'string' ? props.configAssetId : null,
+        path: 'configAssetId',
+      })
+      return
     case LOD_COMPONENT_TYPE:
       visitLodAssetReferences(props as Partial<LodComponentProps> | null | undefined, visit)
       return

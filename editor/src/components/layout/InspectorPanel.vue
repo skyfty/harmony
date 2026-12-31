@@ -46,6 +46,7 @@ import CouponPanel from '@/components/inspector/CouponPanel.vue'
 import ProceduralCityPanel from '@/components/inspector/ProceduralCityPanel.vue'
 import CityGeneratorPanel from '@/components/inspector/CityGeneratorPanel.vue'
 import GeneralMeshPanel from '@/components/inspector/GeneralMeshPanel.vue'
+import GaussianSplatPanel from '@/components/inspector/GaussianSplatPanel.vue'
 import HouseRigPanel from '@/components/inspector/HouseRigPanel.vue'
 import ProceduralLandscapePanel from '@/components/inspector/ProceduralLandscapePanel.vue'
 import LandscapeExclusionZonePanel from '@/components/inspector/LandscapeExclusionZonePanel.vue'
@@ -103,6 +104,7 @@ import {
   CITY_GENERATOR_COMPONENT_TYPE,
   GENERAL_MESH_COMPONENT_TYPE,
   HOUSE_RIG_COMPONENT_TYPE,
+  GAUSSIAN_SPLAT_COMPONENT_TYPE,
   PROCEDURAL_LANDSCAPE_COMPONENT_TYPE,
   LANDSCAPE_EXCLUSION_ZONE_COMPONENT_TYPE,
   TERRAIN_FLATTENING_COMPONENT_TYPE,
@@ -814,6 +816,7 @@ watch(
               <ProceduralCityPanel v-else-if="component.type === PROCEDURAL_CITY_COMPONENT_TYPE" />
               <CityGeneratorPanel v-else-if="component.type === CITY_GENERATOR_COMPONENT_TYPE" />
               <GeneralMeshPanel v-else-if="component.type === GENERAL_MESH_COMPONENT_TYPE" />
+              <GaussianSplatPanel v-else-if="component.type === GAUSSIAN_SPLAT_COMPONENT_TYPE" />
               <HouseRigPanel
                 v-else-if="component.type === HOUSE_RIG_COMPONENT_TYPE"
                 v-model:active-material-key="activeHouseRigPartKey"
