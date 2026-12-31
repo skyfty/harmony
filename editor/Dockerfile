@@ -33,6 +33,10 @@ RUN pnpm --dir /app/tools install --frozen-lockfile --registry=${NPM_REGISTRY_UR
 RUN pnpm --dir /app/physics-core install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/physics-core run build
 RUN pnpm --dir /app/physics-bridge install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/physics-bridge run build
 
+# Schema's Spark dependency is a local tarball outside the schema directory.
+# Copy it before either editor or schema runs pnpm install.
+COPY vendor /app/vendor
+
 # Install editor dependencies.
 RUN pnpm install --frozen-lockfile --registry=${NPM_REGISTRY_URL}
 

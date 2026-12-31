@@ -33,6 +33,10 @@ RUN node /app/tools/dist/cli-bin.js fix-esm-extensions --root /app/physics-core/
 RUN pnpm --dir /app/physics-bridge install --frozen-lockfile --registry=${NPM_REGISTRY_URL} && pnpm --dir /app/physics-bridge run build
 RUN node /app/tools/dist/cli-bin.js fix-esm-extensions --root /app/physics-bridge/dist || true
 
+# Schema depends on the checked-in Spark package through a file:../vendor/ path.
+# It must exist before pnpm resolves the server/schema dependency graphs.
+COPY vendor ./vendor
+
 # Install deps for server (use pnpm with lockfile for reproducibility)
 WORKDIR /app/server
 COPY server/package.json server/pnpm-lock.yaml ./
