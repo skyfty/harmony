@@ -12,11 +12,11 @@ import {
   type ScenePackageCacheMetadata,
   writeScenePackageCacheMetaSyncAtPath,
   writeScenePackageZipSyncAtPath,
-} from './scenePackageFs';
+} from './scenePackageFs.ts';
 import {
   ScenePackageCacheLifecycle,
   type ScenePackageCacheLifecycleHost,
-} from './scenePackageCacheLifecycle';
+} from './scenePackageCacheLifecycle.ts';
 
 export type ScenePackagePointer =
   | { kind: 'wxfs'; ref: string }

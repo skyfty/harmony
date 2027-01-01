@@ -1,6 +1,8 @@
 import { ref, type Ref } from 'vue';
-import type { ScenePackagePointer } from '@/lib/mainScenePackageStorage';
-import { discardScenePackageZip } from '@/lib/mainScenePackageStorage';
+import {
+  removeScenePackageZip,
+  type ScenePackagePointer,
+} from '@harmony/utils/scene-package-storage';
 
 export interface ProjectConfig {
   id: string;
@@ -174,7 +176,7 @@ function clearProject(): void {
   const entry = currentProject.value;
   currentProject.value = null;
   persistProject(null);
-  void discardScenePackageZip(entry?.scenePackage);
+  void removeScenePackageZip(entry?.scenePackage);
 }
 
 function getProject(): StoredProjectEntry | undefined {

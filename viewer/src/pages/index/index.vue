@@ -48,7 +48,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { saveScenePackageZip } from '@/lib/mainScenePackageStorage';
+import { saveScenePackageZip } from '@harmony/utils/scene-package-storage';
 import { getMiniPlatformAdapter } from '@/platform/adapter';
 import { useProjectStore } from '@/stores/projectStore';
 
